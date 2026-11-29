@@ -17,6 +17,13 @@
 // J5-image-viewer: J5-T-GALLERY-VIEWER — просмотр галереи использует
 // тот же FullscreenImageViewer, что и чат: двойной тап зумит до ~2x,
 // повторный двойной тап возвращает к fit.
+//
+// J5-fix-tests-heal2 (по логу CI run 46278151832): события TestGesture
+// по умолчанию несут timeStamp = Duration.zero и НЕ продвигаются
+// tester.pump, а распознаватель двойного тапа FullscreenImageViewer
+// отсекает дельту между тапами < 40 мс как «дребезг». Симуляция задаёт
+// явные нарастающие метки времени (см. тест ниже); продакшн-код не
+// менялся — на устройстве метки ставит платформа.
 
 import 'dart:convert';
 
@@ -258,28 +265,41 @@ void main() {
           reason: 'просмотр открывается с исходным масштабом (fit)');
 
       // Первый двойной тап — зум in до ~2x.
+      //
+      // J5-fix-tests-heal2: события TestGesture по умолчанию несут нулевые
+      // метки времени и не продвигаются tester.pump — распознаватель
+      // отсекает дельту < 40 мс как дребезг. Явные нарастающие метки
+      // задают реалистичную паузу ~120 мс между тапами.
       final Finder tapTarget =
           find.byKey(const ValueKey('fullscreen_image_double_tap'));
       final Offset center = tester.getCenter(tapTarget);
       final TestGesture gesture = await tester.startGesture(center);
-      await gesture.up();
+      await gesture.up(timeStamp: const Duration(milliseconds: 1040));
       await tester.pump(const Duration(milliseconds: 100));
-      await gesture.down(center);
-      await gesture.up();
+      await gesture.down(
+        center,
+        timeStamp: const Duration(milliseconds: 1160),
+      );
+      await gesture.up(timeStamp: const Duration(milliseconds: 1200));
       await tester.pump();
       await tester.pumpAndSettle();
 
       expect(controller.value.getMaxScaleOnAxis(), closeTo(2.0, 0.01),
           reason: 'двойной тап зумит до ~2x — так же, как в чате');
 
-      // Повторный двойной тап — зум out к fit (масштаб 1).
+      // Повторный двойной тап — зум out к fit (масштаб 1). Метки времени
+      // второй пары продолжают нарастать (2040 → 2200 мс): дельта между
+      // парами (840 мс) больше окна 300 мс — пары не склеиваются.
       final TestGesture gesture2 = await tester.startGesture(
         tester.getCenter(tapTarget),
       );
-      await gesture2.up();
+      await gesture2.up(timeStamp: const Duration(milliseconds: 2040));
       await tester.pump(const Duration(milliseconds: 100));
-      await gesture2.down(tester.getCenter(tapTarget));
-      await gesture2.up();
+      await gesture2.down(
+        tester.getCenter(tapTarget),
+        timeStamp: const Duration(milliseconds: 2160),
+      );
+      await gesture2.up(timeStamp: const Duration(milliseconds: 2200));
       await tester.pump();
       await tester.pumpAndSettle();
 

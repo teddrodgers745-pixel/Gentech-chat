@@ -76,6 +76,19 @@
 // (`state..failFirstGet = false`), а не передают значение в конструктор.
 // Исправление минимальное: параметр удалён, поле инициализируется значением
 // по умолчанию `true` через инициализатор поля; логика тестов не менялась.
+//
+// J5-fix-tests-heal2 (по логу CI run 46278151832, HEAD b3f9d1e):
+// J5-T-DOUBLE-TAP падал на ожидании «зум до ~2x» с фактическим 1.0.
+// Причина — СИМУЛЯЦИЯ жеста, не продакшн-код: события TestGesture по
+// умолчанию несут timeStamp = Duration.zero и НЕ продвигаются
+// tester.pump (метки задаёт сам тест), а распознаватель двойного тапа
+// FullscreenImageViewer отсекает дельту между тапами меньше
+// kDoubleTapMinTime (40 мс) как «дребезг». Пара тапов с нулевыми метками
+// неотличима от дребезга и корректно не распознаётся. На устройстве
+// метки ставит платформа (между тапами реального двойного тапа ~100 мс),
+// поэтому продакшн-код не менялся: _doubleTapAt передаёт явные
+// нарастающие метки времени (up первого тапа -> down второго — 120 мс,
+// внутри окна 40..300 мс).
 
 import 'dart:async';
 import 'dart:convert';
@@ -256,16 +269,25 @@ class _MockHttpHeaders implements HttpHeaders {
   dynamic noSuchMethod(Invocation invocation) => null;
 }
 
-/// Двойной тап в фиксированной точке: два down/up с паузой 100 мс —
-/// внутри kDoubleTapMinTime..kDoubleTapTimeout, распознаётся как
-/// double-tap.
+/// Нарастающая база меток времени двойных тапов файла (J5-fix-tests-heal2):
+/// события TestGesture по умолчанию несут timeStamp = Duration.zero и НЕ
+/// продвигаются tester.pump. Каждая пара тапов сдвигает «часы» на 1 с,
+/// внутри пары метки идут +40 → +160 → +200 мс относительно базы.
+int _doubleTapClockMs = 0;
+
+/// Двойной тап в фиксированной точке: два down/up; между меткой up первого
+/// тапа и меткой down второго — 120 мс (внутри окна
+/// kDoubleTapMinTime..kDoubleTapTimeout) — распознаётся как double-tap.
+/// Явные метки времени обязательны (см. J5-fix-tests-heal2 в шапке).
 Future<void> _doubleTapAt(WidgetTester tester, Finder finder) async {
   final Offset center = tester.getCenter(finder);
+  _doubleTapClockMs += 1000;
+  final int t = _doubleTapClockMs;
   final TestGesture gesture = await tester.startGesture(center);
-  await gesture.up();
+  await gesture.up(timeStamp: Duration(milliseconds: t + 40));
   await tester.pump(const Duration(milliseconds: 100));
-  await gesture.down(center);
-  await gesture.up();
+  await gesture.down(center, timeStamp: Duration(milliseconds: t + 160));
+  await gesture.up(timeStamp: Duration(milliseconds: t + 200));
   await tester.pump();
 }
 
