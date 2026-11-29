@@ -118,8 +118,13 @@ abstract final class PolzaParser {
     // Модальности входа: архитектура записи — основной источник
     // (ModelArchitecturePresenter.input_modalities). Фоллбэки — корневые
     // `input_modalities` и `modalities` (форма других провайдеров).
+    //
+    // A5-heal1 (CI 46283463812): список обязан быть РАСТУЩИМ — asStrList
+    // возвращает const <String>[] для значений не-List (архитектуры у
+    // записи может не быть), и addAll на неизменяемом списке бросает
+    // «Cannot add to an unmodifiable list». Копируем через spread.
     final arch = asMap(m['architecture']);
-    final modalities = asStrList(arch?['input_modalities']);
+    final modalities = <String>[...asStrList(arch?['input_modalities'])];
     if (modalities.isEmpty) modalities.addAll(asStrList(m['input_modalities']));
     if (modalities.isEmpty) modalities.addAll(asStrList(m['modalities']));
 
