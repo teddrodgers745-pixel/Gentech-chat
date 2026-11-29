@@ -1,8 +1,10 @@
 // Copyright (c) 2026 Minkail. All rights reserved.
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 
@@ -15,6 +17,13 @@ import 'artifact_repository.dart';
 /// Зачем: ссылки на картинки у провайдеров часто временные (истекают
 /// через часы), а чат хранится долго. Локальная копия гарантирует, что
 /// сгенерированное изображение останется видимым в истории.
+///
+/// L1-video-player-init-timeout: молчаливые отказы materializeVideo
+/// (без единого лога) не позволяли понять, почему скачивание видео не
+/// удалось: не-200 статус, пустое тело, превышение лимита, неподходящий
+/// Content-Type, таймаут или ошибка записи. Теперь каждая причина
+/// пишется в debugPrint; поведение для вызывающего кода НЕ изменилось
+/// (null -> fallback на удалённый URL).
 abstract final class ArtifactMaterializer {
   static const Duration _timeout = Duration(seconds: 90);
 
@@ -211,6 +220,12 @@ abstract final class ArtifactMaterializer {
   /// Скачивает видео [url] и сохраняет в Documents/GenTech/videos.
   /// Возвращает абсолютный путь файла либо null: сеть недоступна,
   /// содержимое не похоже на видео, ошибка записи.
+  ///
+  /// L1-video-player-init-timeout: каждая причина отказа пишется в лог
+  /// (debugPrint) — HTTP-статус, Content-Type, размер тела, истёкший
+  /// таймаут, ошибка записи. Поведение для вызывающего кода не
+  /// изменилось: null -> вызывающий код продолжает работать с
+  /// исходной удалённой ссылкой.
   static Future<String?> materializeVideo(
     String url, {
     http.Client? client,
@@ -233,10 +248,42 @@ abstract final class ArtifactMaterializer {
     final c = client ?? http.Client();
     try {
       final resp = await c.get(u).timeout(_videoTimeout);
-      if (resp.statusCode < 200 || resp.statusCode >= 300) return null;
+      final ct = (resp.headers['content-type'] ?? '').toLowerCase();
+      if (resp.statusCode < 200 || resp.statusCode >= 300) {
+        debugPrint(
+          '[ArtifactMaterializer] materializeVideo: HTTP '
+          '${resp.statusCode} (content-type: ${ct.isEmpty ? '<нет>' : ct}) '
+          'для ${u.host}${u.path} — возвращаю null',
+        );
+        return null;
+      }
       final bytes = resp.bodyBytes;
-      if (bytes.isEmpty || bytes.length > _maxVideoBytes) return null;
-      if (!_looksLikeVideo(bytes, resp)) return null;
+      if (bytes.isEmpty) {
+        debugPrint(
+          '[ArtifactMaterializer] materializeVideo: пустое тело ответа '
+          '(HTTP ${resp.statusCode}, content-type: '
+          '${ct.isEmpty ? '<нет>' : ct}) для ${u.host}${u.path} — '
+          'возвращаю null',
+        );
+        return null;
+      }
+      if (bytes.length > _maxVideoBytes) {
+        debugPrint(
+          '[ArtifactMaterializer] materializeVideo: файл слишком большой '
+          '(${bytes.length} байт > лимита $_maxVideoBytes) для '
+          '${u.host}${u.path} — возвращаю null',
+        );
+        return null;
+      }
+      if (!_looksLikeVideo(bytes, resp)) {
+        debugPrint(
+          '[ArtifactMaterializer] materializeVideo: содержимое не похоже '
+          'на видео (content-type: ${ct.isEmpty ? '<нет>' : ct}, первые '
+          'байты: ${_firstBytesHex(bytes)}) для ${u.host}${u.path} — '
+          'возвращаю null',
+        );
+        return null;
+      }
       final docs = await getApplicationDocumentsDirectory();
       final folder = Directory('${docs.path}/GenTech/videos');
       await folder.create(recursive: true);
@@ -252,11 +299,34 @@ abstract final class ArtifactMaterializer {
         cost: cost,
       );
       return file.path;
-    } catch (_) {
+    } on TimeoutException {
+      debugPrint(
+        '[ArtifactMaterializer] materializeVideo: истёк таймаут '
+        '${_videoTimeout.inSeconds}s скачивания ${u.host}${u.path} — '
+        'возвращаю null',
+      );
+      return null;
+    } catch (e, st) {
+      // L1: раньше здесь было молчаливое `catch (_) { return null; }` —
+      // причина падения скачивания (сеть, DNS, ошибка записи) была
+      // невидима ни в логе, ни в debugSnippets.
+      debugPrint(
+        '[ArtifactMaterializer] materializeVideo: ошибка скачивания/'
+        'записи ${u.host}${u.path}: $e\n$st',
+      );
       return null;
     } finally {
       if (own) c.close();
     }
+  }
+
+  /// Первые байты ответа в hex — для диагностики «не похоже на видео».
+  static String _firstBytesHex(List<int> b) {
+    final n = b.length < 16 ? b.length : 16;
+    return b
+        .sublist(0, n)
+        .map((x) => x.toRadixString(16).padLeft(2, '0'))
+        .join(' ');
   }
 
   /// Сохраняет data URL вида data:video/mp4;base64,... в локальный файл.

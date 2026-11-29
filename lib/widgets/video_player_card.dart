@@ -62,6 +62,17 @@ import '../theme.dart';
 /// J3-download-mediastore: скачивание регистрирует видео в системной
 /// галерее (insert в MediaStore через gal) — файл виден в галерее сразу;
 /// при недоступной галерее — фолбэки и честное сообщение.
+///
+/// L1-video-player-init-timeout: инициализация плеера ограничена
+/// таймаутом (30 с). Раньше зависший initialize() (сервер принял
+/// соединение, но не отдаёт данные / очень медленная сеть) не бросал
+/// исключение — `_loading` оставался true навсегда и карточка вечно
+/// показывала «Загрузка видео…». Теперь по истечении таймаута
+/// контроллер dispose'ится и карточка переходит в УЖЕ СУЩЕСТВУЮЩЕЕ
+/// состояние ошибки («Не удалось загрузить видео» + кнопка «Повторить»).
+/// Повторная попытка (_retry) стартует инициализацию заново, а счётчик
+/// эпох (_initEpoch) отсекает «запоздалые» завершения старой попытки —
+/// висячего старого контроллера не остаётся.
 class VideoPlayerCard extends StatefulWidget {
   const VideoPlayerCard({super.key, required this.source, this.fullscreen = false});
 
@@ -106,6 +117,21 @@ class _VideoPlayerCardState extends State<VideoPlayerCard> {
   /// Задержка исчезновения нижних контролов (как было: 4 секунды
   /// во время воспроизведения, на паузе не прячутся).
   static const Duration _controlsHideDelay = Duration(seconds: 4);
+
+  /// L1-video-player-init-timeout: таймаут инициализации плеера.
+  /// 30 с достаточно для старта воспроизведения даже на медленной сети,
+  /// но это не «вечность»: зависший initialize() (сервер принял
+  /// соединение, но не отдаёт данные) больше не держит карточку
+  /// в бесконечном «Загрузка видео…».
+  static const Duration _initTimeout = Duration(seconds: 30);
+
+  /// L1-video-player-init-timeout: счётчик попыток инициализации.
+  /// Только самая свежая попытка может менять состояние карточки.
+  /// Защищает от «запоздалого» завершения старой инициализации после
+  /// _retry / смены источника / dispose виджета: устаревшая попытка
+  /// dispose'ит СВОЙ контроллер и не трогает состояние карточки —
+  /// висячего старого контроллера не остаётся.
+  int _initEpoch = 0;
 
   @override
   void initState() {
@@ -208,9 +234,13 @@ class _VideoPlayerCardState extends State<VideoPlayerCard> {
   }
 
   Future<void> _initController() async {
+    // L1: каждая попытка инициализации получает свою «эпоху» —
+    // результат устаревшей попытки (после retry / смены источника)
+    // состояние карточки не меняет.
+    final epoch = ++_initEpoch;
     final src = widget.source.trim();
     if (!isPlayableVideoSource(src)) {
-      if (mounted) {
+      if (mounted && epoch == _initEpoch) {
         setState(() {
           _loading = false;
           _failed = true;
@@ -218,20 +248,39 @@ class _VideoPlayerCardState extends State<VideoPlayerCard> {
       }
       return;
     }
-    if (mounted) {
+    if (mounted && epoch == _initEpoch) {
       setState(() {
         _loading = true;
         _failed = false;
       });
     }
     final c = createVideoPlayerController(src);
+    var initialized = false;
+    var timedOut = false;
     try {
-      await c.initialize();
-    } catch (_) {
+      // L1: initialize() без таймаута висел вечно, если сервер принял
+      // соединение, но не отдаёт данные. По TimeoutException — тот же
+      // путь, что и при исключении initialize(): dispose контроллера,
+      // _loading = false, _failed = true (кнопка «Повторить»).
+      await c.initialize().timeout(_initTimeout);
+      initialized = true;
+    } on TimeoutException {
+      timedOut = true;
+    } catch (_) {}
+    if (!initialized) {
+      if (timedOut) {
+        debugPrint(
+          'VideoPlayerCard: initialize() не завершился за '
+          '${_initTimeout.inSeconds}s '
+          '(источник: ${videoDisplayName(src)}) — состояние ошибки',
+        );
+      }
+      // Контроллер, чья инициализация не удалась (в том числе по
+      // таймауту), не оставляется висеть.
       try {
         await c.dispose();
       } catch (_) {}
-      if (mounted) {
+      if (mounted && epoch == _initEpoch) {
         setState(() {
           _loading = false;
           _failed = true;
@@ -239,7 +288,9 @@ class _VideoPlayerCardState extends State<VideoPlayerCard> {
       }
       return;
     }
-    if (!mounted) {
+    if (!mounted || epoch != _initEpoch) {
+      // L1: попытка устарела (retry / смена источника / dispose) —
+      // свежесозданный контроллер не «подсовывается» карточке.
       try {
         await c.dispose();
       } catch (_) {}
@@ -260,6 +311,10 @@ class _VideoPlayerCardState extends State<VideoPlayerCard> {
   }
 
   void _retry() {
+    // L1: повтор — новая инициализация с новой эпохой (_initController
+    // инкрементирует _initEpoch), поэтому «запоздалое» завершение
+    // предыдущей попытки не перезапишет состояние и не подменит новый
+    // контроллер. Старый контроллер (если был) dispose'ится здесь.
     _disposeController();
     _initController();
   }
@@ -878,7 +933,7 @@ Future<Uint8List> readVideoBytes(String source) async {
 /// MediaStore через gal): файл виден в галерее сразу, без
 /// пересканирования. При недоступной галерее — прежние фолбэки
 /// (raw Downloads -> FilePicker -> Downloads/Documents) и честное
-/// сообщение «…в галерею не добавлено», а не ложное обещание.
+/// сообщение.
 ///
 /// J3-download-mediastore-heal2 (CI 46256960926): в J3-тестах хук
 /// галереи (saveToGalleryHook) не вызывался вовсе (hookedIsVideo ==
