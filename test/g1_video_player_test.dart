@@ -55,6 +55,11 @@
 //  - J3-T-VIDEO-FALLBACK: галерея недоступна (хук false) — файл всё
 //    равно записан на диск, а сообщение честное («в галерею не
 //    добавлено»), а не ложное обещание «в галерее».
+//
+// J3-download-mediastore-heal1 (CI 46256588017): в J3-тестах
+// `saveVideoToDevice(context, ...)` использовал имя `context` вне
+// BuildContext — обёрнуто в Builder (тот же паттерн, что в
+// f5_gallery_media_test.dart / J3-T-IMAGE-GALLERY).
 
 import 'dart:async';
 import 'dart:io';
@@ -490,12 +495,16 @@ void main() {
       final src = File('${_tempDir!.path}/vid_gallery.mp4')
         ..writeAsBytesSync(List<int>.filled(96, 5));
 
+      // J3-download-mediastore-heal1: `context` недоступен снаружи
+      // виджет-дерева — получаем его через Builder (как в J3-T-IMAGE-GALLERY).
       await tester.pumpWidget(MaterialApp(
         home: Scaffold(
-          body: Center(
-            child: TextButton(
-              onPressed: () => saveVideoToDevice(context, src.path),
-              child: const Text('save'),
+          body: Builder(
+            builder: (context) => Center(
+              child: TextButton(
+                onPressed: () => saveVideoToDevice(context, src.path),
+                child: const Text('save'),
+              ),
             ),
           ),
         ),
@@ -570,12 +579,15 @@ void main() {
         );
       }
 
+      // J3-download-mediastore-heal1: `context` — через Builder.
       await tester.pumpWidget(MaterialApp(
         home: Scaffold(
-          body: Center(
-            child: TextButton(
-              onPressed: () => saveVideoToDevice(context, src.path),
-              child: const Text('save'),
+          body: Builder(
+            builder: (context) => Center(
+              child: TextButton(
+                onPressed: () => saveVideoToDevice(context, src.path),
+                child: const Text('save'),
+              ),
             ),
           ),
         ),

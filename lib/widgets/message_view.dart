@@ -340,7 +340,7 @@ class MessageView extends StatelessWidget {
                   ),
               ],
             ),
-          ),
+          ],
         ),
       ),
     ];
