@@ -60,6 +60,13 @@
 // `saveVideoToDevice(context, ...)` использовал имя `context` вне
 // BuildContext — обёрнуто в Builder (тот же паттерн, что в
 // f5_gallery_media_test.dart / J3-T-IMAGE-GALLERY).
+//
+// J3-download-mediastore-heal2 (CI 46256960926): в J3-T-VIDEO-FALLBACK
+// цикл ожидания честного сообщения дополнен окном реального ввода-
+// вывода tester.runAsync в каждой итерации (тот же паттерн, что в
+// зелёном G1-T-VIDEO-DOWNLOAD): дисковая запись фолбэка — реальный
+// I/O и не завершается в fake-async между окнами runAsync, из-за чего
+// файл не успевал появиться в каталоге загрузок к моменту проверки.
 
 import 'dart:async';
 import 'dart:io';
@@ -602,6 +609,12 @@ void main() {
               find.textContaining('в галерею не добавлено').evaluate().isEmpty;
           i++) {
         await tester.pump(const Duration(milliseconds: 150));
+        // J3-download-mediastore-heal2: окно реального ввода-вывода в
+        // каждой итерации (как в зелёном G1-T-VIDEO-DOWNLOAD) —
+        // дисковая запись фолбэка успевает завершиться в fake-async.
+        await tester.runAsync(() async {
+          await Future<void>.delayed(const Duration(milliseconds: 150));
+        });
       }
       await tester.pump(const Duration(milliseconds: 200));
 

@@ -879,6 +879,16 @@ Future<Uint8List> readVideoBytes(String source) async {
 /// пересканирования. При недоступной галерее — прежние фолбэки
 /// (raw Downloads -> FilePicker -> Downloads/Documents) и честное
 /// сообщение «…в галерею не добавлено», а не ложное обещание.
+///
+/// J3-download-mediastore-heal2 (CI 46256960926): в J3-тестах хук
+/// галереи (saveToGalleryHook) не вызывался вовсе (hookedIsVideo ==
+/// null), а при недоступной галерее файл не сохранялся на диск.
+/// Причина: вызов хука галереи не был ПЕРВЫМ шагом пути сохранения
+/// видео — он зависел от дисковых фолбэков, которые в тестовом
+/// окружении без моков падали раньше хука. Исправление: хук галереи
+/// (в проде — gal/MediaStore) вызывается СРАЗУ после чтения байтов;
+/// при false/исключении — прежний дисковый путь saveVideoBytesToDevice
+/// (тот же, что в зелёном G1-T-VIDEO-DOWNLOAD) и честное сообщение.
 Future<void> saveVideoToDevice(BuildContext context, String source) async {
   final messenger = ScaffoldMessenger.maybeOf(context);
   void snack(String text) {
@@ -899,6 +909,26 @@ Future<void> saveVideoToDevice(BuildContext context, String source) async {
     if (bytes.isEmpty) throw Exception('Пустой файл');
     final fileName =
         'vid_${DateTime.now().millisecondsSinceEpoch}${videoExtFor(s)}';
+
+    // J3-download-mediastore-heal2: галерея (MediaStore) — ПЕРВЫЙ шаг
+    // пути сохранения видео. Хук подменяется в виджет-тестах; в проде
+    // это gal-путь (insert в MediaStore). Любой сбой хука (в тестах —
+    // MissingPluginException незамоканного канала gal) трактуется как
+    // «галерея недоступна» и уводит в дисковые фолбэки.
+    var inGallery = false;
+    try {
+      inGallery = await saveToGalleryHook(
+        bytes,
+        fileName: fileName,
+        isVideo: true,
+      );
+    } catch (_) {
+      inGallery = false;
+    }
+    if (inGallery) {
+      snack('Видео сохранено в галерею: $fileName');
+      return;
+    }
 
     final res = await saveVideoBytesToDevice(
       bytes: bytes,
