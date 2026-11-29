@@ -1150,7 +1150,23 @@ class _ChatScreenState extends State<ChatScreen> {
     required Map<String, dynamic> parameters,
     GenerationSnapshot? snapshot,
   }) async {
-    final reply = ChatMessage(id: newId(), role: 'assistant');
+    // L2-image-pending-indicator: карточка ожидания появляется СРАЗУ
+    // после отправки промпта (по образцу _generateVideo) — во время
+    // генерации картинки (30-60 с у Flux) пользователь видит спиннер
+    // «Создание изображения…», а не пустое место. Карточка видна весь
+    // период генерации, включая скачивание результата через
+    // _toDisplayUri.
+    final reply = ChatMessage(
+      id: newId(),
+      role: 'assistant',
+      parts: <MessagePart>[
+        PendingPart(
+          name: 'Создание изображения',
+          jobId: snapshot?.jobId ?? '',
+          indeterminate: true,
+        ),
+      ],
+    );
     chat.messages.add(reply);
     setState(() => _streaming = true);
     store.touch(chat);
@@ -1192,14 +1208,38 @@ class _ChatScreenState extends State<ChatScreen> {
     try {
       await for (final ev in executor.run(request)) {
         if (ev is GenerationDelta) {
+          // L2-image-pending-indicator: первый контент (markdown-ссылка
+          // на картинку либо текстовый ответ вместо картинки —
+          // A5-media-content) снимает карточку ожидания ДО добавления
+          // контента — «Создание изображения…» не висит рядом с
+          // результатом, дублей нет.
+          _clearPendingParts(reply);
           reply.content += ev.content;
           if (snapshot != null) snapshot.jobId = '';
         } else if (ev is SourcesReceived) {
           _mergeSources(sources, ev.sources);
         } else if (ev is GenProgress) {
           if (ev.jobId.isNotEmpty && snapshot != null) {
-            snapshot.jobId = ev.jobId;
+            if (snapshot.jobId.trim() != ev.jobId.trim()) {
+              snapshot.jobId = ev.jobId;
+              // F1-seedance-restore (как у видео): jobId известен —
+              // немедленно сохраняем чат, чтобы повтор после убийства
+              // приложения продолжил опрос той же задачи без новой оплаты.
+              unawaited(store.save());
+            }
           }
+          // Прогресс опроса обновляет карточку ожидания. Пока реальный
+          // процент от провайдера не пришёл (percent <= 0 и не
+          // indeterminate), остаётся неопределённая индикация —
+          // «0%» не выдумывается (R6, п.8).
+          _updatePending(
+            reply,
+            jobId: ev.jobId,
+            progress: ev.percent,
+            indeterminate: ev.indeterminate || ev.percent <= 0,
+            debugSnippets: ev.debugSnippets,
+            debugLogPath: ev.debugLogPath,
+          );
         } else if (ev is GenCompleted) {
           // J1-media-cost: фактическая стоимость из usage задачи.
           mediaUsageCost = ev.cost;
@@ -1232,12 +1272,19 @@ class _ChatScreenState extends State<ChatScreen> {
     _uiTimer?.cancel();
     _uiTimer = null;
     if (genError != null) {
+      // L2-image-pending-indicator: карточка ожидания снимается —
+      // вместо неё рендерится карточка ошибки (errorCode/errorText).
+      reply.parts.removeWhere((p) => p is PendingPart);
       reply
         ..errorCode = genError.code
         ..errorText = GenErrorMapper.detailsOf(genError);
     } else if (reply.content.isEmpty) {
       chat.messages.remove(reply);
     } else {
+      // L2-image-pending-indicator: страховка от висячей карточки —
+      // в сохранённый чат PendingPart изображений не попадает ни в
+      // каком исходе (картинка/текст уже в контенте, стоимость — ниже).
+      reply.parts.removeWhere((p) => p is PendingPart);
       // J1-media-cost: фактический usage провайдера (из GenCompleted)
       // имеет приоритет над оценкой каталога — оценка это прогноз,
       // а не списание. Если usage не пришёл, остаётся прежнее поведение:
@@ -1431,7 +1478,7 @@ class _ChatScreenState extends State<ChatScreen> {
           // Диагностика и indeterminate доставляются до UI (R6, п.8):
           // PendingPart хранит и то, и другое; придуманный процент не
           // выдаётся за процент провайдера.
-          _updateVideoPending(
+          _updatePending(
             reply,
             jobId: ev.jobId,
             progress: ev.percent,
@@ -1513,10 +1560,11 @@ class _ChatScreenState extends State<ChatScreen> {
     await store.save();
   }
 
-  /// Обновляет ожидающую часть видео-задачи в сообщении [reply].
-  /// Уже накопленная диагностика части сохраняется, если событие не
-  /// принесло новую; indeterminate фиксируется в PendingPart (R6, п.8).
-  void _updateVideoPending(
+  /// Обновляет ожидающую часть асинхронной медиа-задачи (видео либо
+  /// изображение) в сообщении [reply]. Уже накопленная диагностика
+  /// части сохраняется, если событие не принесло новую; indeterminate
+  /// фиксируется в PendingPart (R6, п.8).
+  void _updatePending(
     ChatMessage reply, {
     required String jobId,
     required double progress,
@@ -1539,6 +1587,14 @@ class _ChatScreenState extends State<ChatScreen> {
         return;
       }
     }
+  }
+
+  /// Убирает карточки ожидания из сообщения [reply]: результат
+  /// (изображение, видео либо текст) или ошибка пришли — «Создание
+  /// изображения…»/«Генерация видео» больше не нужна. Idempotent:
+  /// повторные вызовы безопасны.
+  static void _clearPendingParts(ChatMessage reply) {
+    reply.parts.removeWhere((p) => p is PendingPart);
   }
 
   /// Материализует файлы из блоков ответа модели.
@@ -2468,7 +2524,7 @@ class _ChatScreenState extends State<ChatScreen> {
                     ),
                 ],
               ),
-            ],
+            ),
           ),
         ),
       ),

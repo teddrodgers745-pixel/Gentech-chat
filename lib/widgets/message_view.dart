@@ -1414,15 +1414,23 @@ class _PartVideo extends StatelessWidget {
   }
 }
 
-/// Ожидающая часть: индикация асинхронной задачи (генерация видео)
-/// и кнопка отмены по jobId. Стиль карточки — как у VideoPart.
-/// Когда провайдер не сообщил числовой прогресс
+/// Ожидающая часть: индикация асинхронной задачи (генерация видео или
+/// изображения) и кнопка отмены по jobId. Стиль карточки — как у
+/// VideoPart. Когда провайдер не сообщил числовой прогресс
 /// (PendingPart.indeterminate == true), показывается неопределённая
 /// индикация (вращающийся индикатор, подпись «в процессе…»), а не
 /// выдуманный процент (R6, п.8). При наличии диагностики задачи
 /// (debugSnippets либо debugLogPath) под прогрессом показывается
 /// сворачиваемый блок отладки: последние события моноширинным шрифтом,
 /// путь JSONL-лога и кнопка копирования.
+///
+/// L2-image-pending-indicator: иконка и подпись зависят от типа
+/// ожидающей задачи — «Создание изображения»/«Генерация изображения»
+/// рисуют иконку картинки (image_outlined), остальное (видео, медиа
+/// инструментов) — иконку видео (movie_outlined). PendingPart не хранит
+/// тип явно, поэтому тип различается по имени части; для части с пустым
+/// именем сохраняется прежнее поведение видео (иконка movie + подпись
+/// «Генерация видео»).
 class _PartPending extends StatelessWidget {
   final PendingPart part;
   final Palette p;
@@ -1433,6 +1441,17 @@ class _PartPending extends StatelessWidget {
   bool get _hasDebug =>
       (part.debugSnippets != null && part.debugSnippets!.isNotEmpty) ||
       part.debugLogPath != null;
+
+  /// Иконка по типу ожидающей задачи (см. док-комментарий класса).
+  static IconData _iconFor(PendingPart part) {
+    final n = part.name.trim().toLowerCase();
+    if (n.contains('изображен') ||
+        n.contains('image') ||
+        n.contains('картин')) {
+      return Icons.image_outlined;
+    }
+    return Icons.movie_outlined;
+  }
 
   /// Сниппет для показа: обрезается до 500 символов.
   static String _clipSnippet(String s) {
@@ -1474,7 +1493,7 @@ class _PartPending extends StatelessWidget {
                         color: p.accent,
                       ),
                     ),
-                    Icon(Icons.movie_outlined, size: 18, color: p.accent),
+                    Icon(_iconFor(part), size: 18, color: p.accent),
                   ],
                 ),
               ),
