@@ -1,38 +1,11 @@
 НЕДОСТАЮЩИЕ ФАЙЛЫ: нет
 
-## Причина бага
+HEAL L2-image-pending-indicator (по логу CI run 46300738228, коммит 4e4a6c3).
 
-`_generateImage` (lib/screens/chat_screen.dart) создавал ПУСТОЕ сообщение ассистента
-(`ChatMessage(id: newId(), role: 'assistant')` — без частей и без контента) и ждал
-markdown-дельту `![изображение](...)` в самом конце генерации. `MessageView` для такого
-сообщения рендерил literally ничего: `_partsWidgets` пуст (частей нет), `_contentWidgets('')`
-пуст, `_costWidgets`/`_sourcesWidgets` при streaming возвращают `[]`, а плашка «Думает...»
-показывается только при reasoning != off — у image-моделей reasoning выключен. Пользователь
-30–60 с (Flux) видел пустое место и не знал, идёт ли генерация. Механизм карточки ожидания
-уже существовал (PendingPart + `_PartPending`, используется видео в `_generateVideo`) —
-для картинок он просто не задействовался.
+1) lib/screens/chat_screen.dart — синтаксическая ошибка (7 errors expected_token/missing_identifier на 2527–2531): в коммите 4e4a6c3 случайно изменён закрывающий токен списка `children` Column в `_showPresetsSheet` — строка `            ],` стала `            ),` (видно в диффе: `-            ],` / `+            ),`). Из-за лишней закрывающей скобки парсер ожидал `]`, получал `)`, и ошибки каскадом падали на закрывающие `);` метода и тела класса. Исправление минимальное, строго по логу: возвращён `],` на место (закрытие списка `children: [` Column внутри SafeArea → Padding → Column шторки пресетов). Логика L2 (PendingPart «Создание изображения», `_updatePending`, `_clearPendingParts`) не тронута.
 
-## Что изменено по слоям
+2) test/l2_image_pending_test.dart — warning `unused_import` на `dart:convert` (warnings фатальны для `flutter analyze --no-fatal-infos`). Тест нигде не декодирует base64: PNG передаётся строкой data-URL в `ImagePart.fromUrl`, декодирование выполняет `_PartImage`. Импорт удалён — минимальный фикс по логу.
 
-1. **State (`lib/screens/chat_screen.dart`, `_generateImage`)**
-   - Reply теперь создаётся сразу с `PendingPart(name: 'Создание изображения', jobId: snapshot?.jobId ?? '', indeterminate: true)` — карточка видна с момента отправки промпта, весь период генерации, включая скачивание результата через `_toDisplayUri`.
-   - Первый `GenerationDelta` снимает PendingPart ДО добавления контента (новый хелпер `_clearPendingParts`, idempotent) — карточка не висит рядом с картинкой и корректно работает для пути «текстовый ответ вместо картинки» (A5-media-content).
-   - `GenProgress` обновляет карточку: jobId, прогресс, диагностика (общий `_updatePending`, переименован из `_updateVideoPending` — он и был общим для любых PendingPart). Пока реальный процент не пришёл — indeterminate («в процессе…»), «0%» не выдумывается (R6, п.8). При первом известном jobId чат немедленно сохраняется (как у видео в F1-seedance-restore) — повтор после убийства приложения продолжает опрос той же задачи без новой оплаты.
-   - `GenerationFailure`/исключение: PendingPart снят, вместо него — карточка ошибки (errorCode/errorText), как раньше.
-   - Финальные ветки: успех — removeWhere(PendingPart) перед добавлением TextPart стоимости (в сохранённый чат висячая карточка не попадает); пусто без ошибки — reply удаляется целиком. В `_generateVideo` вызов переименован (`_updateVideoPending` → `_updatePending`), поведение видео не изменено.
+3) test/l1_video_timeout_test.dart — два info (unnecessary_import, prefer_const_constructors) НЕ исправлялись: шаг Analyze запускается с `--no-fatal-infos`, infos нефатальны, файл этим коммитом не менялся (правило HEAL — минимальный фикс строго по логу ошибки).
 
-2. **UI (`lib/widgets/message_view.dart`, `_PartPending`)**
-   - Иконка выбирается по имени части (`_iconFor`): «Создание изображения»/«Генерация изображения» → `Icons.image_outlined`; остальное (видео, «Медиа инструмента», пустое имя) → `Icons.movie_outlined` как раньше. Fallback-подпись «Генерация видео» для пустого имени сохранена — регрессии у видео и старой истории нет.
-
-3. **Storage/Serialization**
-   - PendingPart изображения транзиентен: во всех терминальных ветках `_generateImage` (успех/ошибка/пусто) части очищаются от PendingPart до `store.save()` — в сохранённый чат карточка не попадает, как у видео.
-
-4. **Тесты (`test/l2_image_pending_test.dart`)** — именованные живые widget-тесты по таблице приёмки: L2-T-PENDING-SHOWS, L2-T-PENDING-CLEARS, L2-T-FAILURE, L2-T-VIDEO-UNTOUCHED + L2-T-PENDING-TEXT-ANSWER (текстовый путь A5).
-
-## Как проверить живым тестом
-
-1. Выбрать image-модель (Flux), отправить промпт с референсом и без — в чате сразу появляется карточка «Создание изображения» со спиннером и иконкой картинки (L2-T-PENDING-SHOWS).
-2. Дождаться результата — карточка исчезает, показывается картинка, дублей нет (L2-T-PENDING-CLEARS).
-3. Сломать генерацию (нет средств/невалиный ключ) — вместо карточки ожидания появляется карточка ошибки с кнопкой повтора (L2-T-FAILURE).
-4. Видео-модель (Seedance) — карточка «Генерация видео» с иконкой видео, прогресс, отмена — как раньше (L2-T-VIDEO-UNTOUCHED).
-5. Перезапуск приложения во время генерации — в сохранённом чате нет висячей карточки ожидания изображения.
+Остальные файлы (message_view.dart и пр.) не менялись и не возвращаются.

@@ -18,8 +18,11 @@
 //   выставлены — рендер показывает ErrorBubble, карточки ожидания нет;
 // - L2-T-VIDEO-UNTOUCHED: карточка видео «Генерация видео» рендерится
 //   как раньше, с иконкой video (movie_outlined) — регрессии нет.
-
-import 'dart:convert';
+//
+// L2-image-pending-indicator-heal1: импорт dart:convert удалён — тест
+// нигде не декодирует base64 (PNG передаётся как data-URL строка в
+// ImagePart.fromUrl, декодирование делает _PartImage), аналазатор
+// справедливо помечал импорт как unused_import (warning = fatal в CI).
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
