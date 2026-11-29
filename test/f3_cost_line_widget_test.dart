@@ -32,6 +32,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gentech_chat/app_state.dart';
 import 'package:gentech_chat/core/models/message_part.dart';
@@ -40,19 +41,25 @@ import 'package:gentech_chat/widgets/message_view.dart';
 
 /// Платформенный канал video_player (video_player_card): в тестовом
 /// окружении нативного плеера нет, а VideoPlayerCard создаёт контроллер.
+///
+/// J1-media-cost-heal1: метод-канал мокается через setMockMethodCallHandler
+/// (канал видео-плагина — MethodChannel с MethodCodec), а не
+/// setMockDecodedMessageHandler: тот принимает MessageCodec<T>, поэтому
+/// вывод T падал (could_not_infer), а имя MethodChannel отсутствовало
+/// без импорта flutter/services.
 void mockVideoPlayerChannel(WidgetTester tester) {
-  tester.binding.defaultBinaryMessenger.setMockDecodedMessageHandler(
-    _kVideoPlayerChannel,
+  tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+    _kVideoPlayerChannel.name,
     // «Висящий» ответ: контроллер остаётся неинициализированным, никакие
     // вызовы не декодируются в ошибки, строка стоимости рендерится
     // независимо от состояния плеера.
-    (Object? message) async => Completer<Object?>().future,
+    (MethodCall message) async => Completer<Object?>().future,
   );
 }
 
 void unmockVideoPlayerChannel(WidgetTester tester) {
-  tester.binding.defaultBinaryMessenger.setMockDecodedMessageHandler(
-    _kVideoPlayerChannel,
+  tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+    _kVideoPlayerChannel.name,
     null,
   );
 }
@@ -210,9 +217,9 @@ void main() {
         role: 'assistant',
         content: '',
         parts: <MessagePart>[
-          ImagePart.fromUrl(
+          const ImagePart.fromUrl(
             pngDataUrl,
-            cost: const MessageCost(
+            cost: MessageCost(
               cost: 1.875,
               currency: 'RUB',
               promptTokens: 10,
@@ -243,9 +250,9 @@ void main() {
         role: 'assistant',
         content: '',
         parts: <MessagePart>[
-          VideoPart.fromUrl(
+          const VideoPart.fromUrl(
             'https://example.com/seedance.mp4',
-            cost: const MessageCost(
+            cost: MessageCost(
               cost: 2.5,
               currency: 'RUB',
               promptTokens: 10,
@@ -273,9 +280,9 @@ void main() {
         role: 'assistant',
         content: '',
         parts: <MessagePart>[
-          ImagePart.fromUrl(
+          const ImagePart.fromUrl(
             pngDataUrl,
-            cost: const MessageCost(
+            cost: MessageCost(
               cost: 1.875,
               currency: 'RUB',
               promptTokens: 10,
@@ -306,7 +313,7 @@ void main() {
         role: 'assistant',
         content: '',
         parts: <MessagePart>[
-          VideoPart.fromUrl('https://example.com/seedance.mp4'),
+          const VideoPart.fromUrl('https://example.com/seedance.mp4'),
         ],
       );
       await tester.pumpWidget(host(msg));

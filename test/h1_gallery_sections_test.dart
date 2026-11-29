@@ -35,8 +35,8 @@ class _FakeVideoPlatform extends VideoPlayerPlatform {
   Stream<VideoEvent> videoEventsFor(int playerId) =>
       Stream<VideoEvent>.value(VideoEvent(
         eventType: VideoEventType.initialized,
-        duration: Duration(seconds: 6),
-        size: Size(640, 360),
+        duration: const Duration(seconds: 6),
+        size: const Size(640, 360),
       ));
 
   // Без `@override`: в зафиксированной версии video_player_platform_interface

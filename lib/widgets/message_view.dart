@@ -262,7 +262,9 @@ class MessageView extends StatelessWidget {
       ];
     }
 
-    final c = cost!;
+    // После ранних return выше cost непременно не null — flow analysis
+    // уже повышает тип; «!» лишний (unnecessary_non_null_assertion).
+    final c = cost;
     final currency = c.currency.trim().toUpperCase();
     // «Суммы нет» — это null cost и/или пустая валюта, а не ноль.
     // F3-cost-toggle: выключенный тумблер showCost гейтит здесь —
@@ -339,7 +341,7 @@ class MessageView extends StatelessWidget {
                   ),
               ],
             ),
-          ],
+          ),
         ),
       ),
     ];

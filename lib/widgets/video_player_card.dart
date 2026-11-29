@@ -3,7 +3,6 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
@@ -783,6 +782,8 @@ Future<void> shareViaSharePlus(List<XFile> files) =>
     Share.shareXFiles(files);
 
 /// Читает байты видео из локального файла, data URL или по http(s).
+/// Uint8List берётся из flutter/services (dart:typed_data дублирует
+/// импорт — unnecessary_import, лог CI 46253113179).
 Future<Uint8List> readVideoBytes(String source) async {
   final s = source.trim();
   if (s.startsWith('data:')) {
