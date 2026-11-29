@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Minkail. All rights reserved.
 //
-// G2-media-references: именованные тесты референсов медиа-моделей.
+// G2/K1-media-references: именованные тесты референсов медиа-моделей.
 //
 // Трассируемый путь UI -> сервис -> исполнитель -> API:
 //  1. Скрепка в медиа-композере видна/скрыта строго по каталогу
@@ -8,7 +8,9 @@
 //  2. Полоса миниатюр референсов: удаление по кнопке, счётчик «N / max»,
 //     отбор файлов по типу (jpg/jpeg/png/webp) и лимиту каталога;
 //  3. ParameterTranslator: images из параметров запроса попадают в
-//     input тела POST /v1/media как список строк (URL / data-URI).
+//     input тела POST /v1/media как список ОБЪЕКТОВ MediaFileDto
+//     {type: "url"|"base64", data: ...} (api-reference/media/create.md;
+//     K1-media-references-format).
 //
 // google_fonts в тестах без сети: allowRuntimeFetching = false (см.
 // комментарий в test/g1_video_player_test.dart).
@@ -192,14 +194,15 @@ void main() {
   );
 
   test(
-    'G2-T-TRANSLATOR-IMAGES-IN-MEDIA-INPUT: images уходят в input '
-    'тела POST /v1/media',
+    'K1-T-VIDEO-OBJECTS / K1-T-IMAGE-OBJECTS: data-URI референсы уходят '
+    'в input.images как объекты MediaFileDto {type, data}, а не строки',
     () {
       const images = <String>[
         'data:image/jpeg;base64,AAA',
         'data:image/png;base64,BBB',
       ];
-      final out = ParameterTranslator.toPolzaMediaInput(
+      // K1-T-VIDEO-OBJECTS: видео-модель (Грок), JPEG-референс.
+      final videoOut = ParameterTranslator.toPolzaMediaInput(
         'портрет кота',
         <String, dynamic>{
           'aspect_ratio': '16:9',
@@ -207,12 +210,56 @@ void main() {
         },
         isVideo: true,
       );
-      expect(out['prompt'], 'портрет кота');
-      expect(out['aspect_ratio'], '16:9');
-      expect(out['images'], images,
-          reason: 'референсы обязаны присутствовать в input.images');
+      expect(videoOut['prompt'], 'портрет кота');
+      expect(videoOut['aspect_ratio'], '16:9');
+      expect(videoOut['images'], <Map<String, String>>[
+        {'type': 'base64', 'data': 'data:image/jpeg;base64,AAA'},
+        {'type': 'base64', 'data': 'data:image/png;base64,BBB'},
+      ], reason: 'input.images — объекты MediaFileDto, не строки');
 
-      // Лимит каталога (если он задан исполнителю) обрезает список.
+      // K1-T-IMAGE-OBJECTS: картинка-модель (Флюкс), PNG-референс.
+      final imageOut = ParameterTranslator.toPolzaMediaInput(
+        'портрет кота',
+        <String, dynamic>{
+          'images': <String>['data:image/png;base64,BBB'],
+        },
+        isVideo: false,
+      );
+      expect(imageOut['images'], <Map<String, String>>[
+        {'type': 'base64', 'data': 'data:image/png;base64,BBB'},
+      ]);
+
+      // Каждое — объект с обязательными полями type и data
+      // (доки Polza: оба required у MediaFileDto).
+      final list = videoOut['images'] as List;
+      for (final e in list) {
+        expect(e, isA<Map>());
+        expect((e as Map)['type'], anyOf('url', 'base64'));
+        expect(e['data'], isA<String>());
+        expect((e['data'] as String).isNotEmpty, isTrue);
+      }
+    },
+  );
+
+  test(
+    'K1-T-URL: URL-референс превращается в {"type": "url", "data": "<url>"}',
+    () {
+      final out = ParameterTranslator.toPolzaMediaInput(
+        'промпт',
+        <String, dynamic>{
+          'images': <String>['https://example.com/photo.jpg'],
+        },
+      );
+      expect(out['images'], <Map<String, String>>[
+        {'type': 'url', 'data': 'https://example.com/photo.jpg'},
+      ]);
+    },
+  );
+
+  test(
+    'K1-T-MAX: 9 референсов при maxReferenceImages: 7 — обрезка до 7 '
+    'объектов MediaFileDto',
+    () {
       final truncated = ParameterTranslator.toPolzaMediaInput(
         'промпт',
         <String, dynamic>{
@@ -223,14 +270,34 @@ void main() {
         isVideo: false,
         maxReferenceImages: 7,
       );
-      expect(truncated['images'], hasLength(7));
+      final list = truncated['images'] as List;
+      expect(list, hasLength(7));
+      for (final e in list) {
+        expect(e, isA<Map>());
+        expect((e as Map)['type'], 'base64');
+        expect(e['data'], isA<String>());
+      }
+      // Порядок сохранён, обрезаны «лишние» последние.
+      expect((list.first as Map)['data'], 'data:image/png;base64,IMG0');
+      expect((list.last as Map)['data'], 'data:image/png;base64,IMG6');
+    },
+  );
 
-      // Референсов нет — ключа images в input нет.
+  test(
+    'K1-T-NO-REFS: референсов нет — ключа images в input нет',
+    () {
       final absent = ParameterTranslator.toPolzaMediaInput(
         'промпт',
         <String, dynamic>{},
       );
       expect(absent.containsKey('images'), isFalse);
+
+      // Пустой список тоже не создаёт ключ.
+      final empty = ParameterTranslator.toPolzaMediaInput(
+        'промпт',
+        <String, dynamic>{'images': <String>[]},
+      );
+      expect(empty.containsKey('images'), isFalse);
     },
   );
 

@@ -354,9 +354,11 @@ abstract final class ParameterTranslator {
     final isHeuristicVid = ActiveModelController.isHeuristicVideo(modelId);
     final p = UniversalParams.fromRaw(rawParams, useControllerFallback: true);
 
-    // G2-media-references: референсные изображения — ДАННЫЕ запроса,
+    // G2/K1-media-references: референсные изображения — ДАННЫЕ запроса,
     // а не параметр генерации: они проходят через трансляцию как есть
-    // (список строк URL/data-URI). Лимит каталога контролирует слой,
+    // (в промежуточном формате — список URL/base64 строк; в объекты
+    // MediaFileDto {type, data} их приводит [toPolzaMediaInput] при
+    // сборке тела POST /v1/media). Лимит каталога контролирует слой,
     // собравший запрос (ChatScreen), поэтому здесь не обрезается.
     final refs = _referenceImagesFrom(rawParams['images']);
 
@@ -408,13 +410,18 @@ abstract final class ParameterTranslator {
   /// нормализует имена и типы, но не фильтрует поля по схеме модели —
   /// фильтрация выполняется в [toImageBody]/[toVideoBody] до вызова.
   ///
-  /// G2-media-references: референсные изображения передаются во входе
-  /// `input.images` — список строк, где каждая строка это URL либо
-  /// data-URI вида `data:image/jpeg;base64,...` (доки Polza:
-  /// gaidy/media-input.md, api-reference/media/create.md). Список
-  /// берётся из `translated['images']` (туда его сохраняет
-  /// [translateWithCatalog]); если задан [maxReferenceImages] — список
-  /// обрезается до лимита каталога. Референсов нет — ключ не создаётся.
+  /// K1-media-references: референсные изображения передаются во входе
+  /// `input.images` как список ОБЪЕКТОВ MediaFileDto вида
+  /// `{"type": "url"|"base64", "data": "<URL либо base64-строка>"}` —
+  /// api-reference/media/create.md (оба поля обязательны; простая строка
+  /// не является валидным MediaFileDto). Тип определяется по самой строке:
+  /// `http(s)://` — "url"; `data:`-URI или «голый» base64 — "base64"
+  /// (дока допускает base64 как с data URI, так и без; если провайдер
+  /// не поддерживает base64 напрямую, Polza сам загрузит файл в
+  /// хранилище и передаст как URL). Список берётся из `translated['images']`
+  /// (туда его сохраняет [translateWithCatalog]); если задан
+  /// [maxReferenceImages] — список обрезается до лимита каталога.
+  /// Референсов нет — ключ `images` не создаётся.
   static Map<String, dynamic> toPolzaMediaInput(
     String prompt,
     Map<String, dynamic> translated, {
@@ -427,7 +434,7 @@ abstract final class ParameterTranslator {
     );
     if (ratio != null) out['aspect_ratio'] = ratio;
 
-    final images = _referenceImagesFrom(
+    final images = _mediaFileReferencesFrom(
       translated['images'],
       maxReferenceImages,
     );
@@ -463,20 +470,58 @@ abstract final class ParameterTranslator {
     return out;
   }
 
-  /// Список референсных изображений (input.images POST /v1/media) из
-  /// параметров запроса: непустые строки (URL либо data-URI), не более
-  /// [max] элементов при заданном лимите. null — референсов нет.
+  /// Список референсных изображений из параметров запроса в промежуточном
+  /// (строковом) формате: непустые URL либо base64/data-URI строки, не
+  /// более [max] элементов при заданном лимите. null — референсов нет.
+  ///
+  /// Элементы-объекты MediaFileDto (`{type, data}`) тоже принимаются —
+  /// из них берётся поле `data`; тип всё равно восстанавливается по
+  /// самой строке в [_mediaFileReferencesFrom], потерь нет.
   static List<String>? _referenceImagesFrom(Object? raw, [int? max]) {
     if (raw is! List) return null;
     final out = <String>[];
     for (final e in raw) {
-      if (e == null) continue;
-      final s = e.toString().trim();
-      if (s.isEmpty) continue;
+      String? s;
+      if (e is Map) {
+        final data = e['data'];
+        if (data is String && data.trim().isNotEmpty) {
+          s = data.trim();
+        }
+      } else if (e != null) {
+        final t = e.toString().trim();
+        if (t.isNotEmpty) s = t;
+      }
+      if (s == null) continue;
       out.add(s);
       if (max != null && max > 0 && out.length >= max) break;
     }
     return out.isEmpty ? null : out;
+  }
+
+  /// Референсы как объекты MediaFileDto для `input.images`
+  /// (POST /v1/media): `{"type": "url"|"base64", "data": ...}`.
+  /// null — референсов нет (тогда ключ `images` не создаётся).
+  static List<Map<String, String>>? _mediaFileReferencesFrom(
+    Object? raw, [
+    int? max,
+  ]) {
+    final strings = _referenceImagesFrom(raw, max);
+    if (strings == null) return null;
+    return <Map<String, String>>[
+      for (final s in strings) _mediaFileDto(s),
+    ];
+  }
+
+  /// Один MediaFileDto: тип определяется по строке `data` —
+  /// `http(s)://` → "url"; `data:`-URI или «голый» base64 → "base64"
+  /// (api-reference/media/create.md: base64 допустим как с data URI,
+  /// так и без; строки без префиксов считаются «голым» base64).
+  static Map<String, String> _mediaFileDto(String value) {
+    final t = value.trim();
+    final type = (t.startsWith('http://') || t.startsWith('https://'))
+        ? 'url'
+        : 'base64';
+    return <String, String>{'type': type, 'data': t};
   }
 
   /// Разрешение вида «1K»/«2K»/«4K» — это image_resolution, а не
