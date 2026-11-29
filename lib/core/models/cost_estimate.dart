@@ -53,9 +53,21 @@ class _PriceTier {
 /// Консервативный оценщик по сырым ценам каталога.
 ///
 /// Условия, которых этот контракт не умеет проверить, делают оценку
-/// недоступной. При наличии одновременно model и top-provider pricing
-/// источник не выбирается автоматически: вызывающий код пока не передаёт
-/// доказательство выбранного провайдера.
+/// недоступной.
+///
+/// Понимает схему ModelPricingPresenter каталога Polza:
+/// - вложенный список `tiers` (наследуя `unit`/`unitParam`/`currency`
+///   с верхнего уровня `pricing`);
+/// - цену тира под ключом `cost_rub` (валюта RUB по умолчанию, даже если
+///   поле `currency` не передано — все цены Polza в рублях);
+/// - условия `conditions` в виде списка строк `key=value`
+///   (например `["image_resolution=1K"]`, `["resolution=720p"]`,
+///   `["has_video=true"]`).
+///
+/// При наличии одновременно model- и top-provider цен приоритет у
+/// top_provider: в каталоге Polza `top_provider.pricing` — основной
+/// источник цены `PublicModelPresenter`, поэтому используется
+/// `providerPrices ?? modelPrices`, а не отказ от оценки.
 ///
 /// Сырые цены передаются ЯВНО ([modelPricingRaw]/[providerPricingRaw]);
 /// поиск тех же ключей внутри mediaParams остаётся запасным каналом,
@@ -82,11 +94,10 @@ abstract final class CostEstimator {
     final modelPrices = modelPricingRaw ?? media?['model_pricing_raw'];
     final providerPrices =
         providerPricingRaw ?? media?['top_provider_pricing_raw'];
-    if (modelPrices != null && providerPrices != null) {
-      return CostEstimate.unknown;
-    }
-
-    final raw = modelPrices ?? providerPrices;
+    // top_provider — приоритетный источник цены каталога. Раньше при
+    // наличии обоих блоков (catalog_parsing сохраняет и model_pricing_raw,
+    // и top_provider_pricing_raw) оценка всегда падала в unknown.
+    final raw = providerPrices ?? modelPrices;
     if (raw == null) return CostEstimate.unknown;
 
     final tiers = <_PriceTier>[];
@@ -94,7 +105,11 @@ abstract final class CostEstimator {
       return CostEstimate.unknown;
     }
 
-    final selectedResolution = _nonEmptyString(resolution);
+    // Каталог-дефолт разрешения: когда пользователь не задал явное
+    // значение, фактический тариф определяется дефолтом каталога
+    // (catalog_parsing сохраняет его как `resolution_default`).
+    final selectedResolution = _nonEmptyString(resolution) ??
+        _nonEmptyString(media?['resolution_default']);
     final applicable = <_PriceTier>[];
 
     for (final tier in tiers) {
@@ -163,11 +178,26 @@ abstract final class CostEstimator {
   }
 
   /// Возвращает false, если структура цен не распознана полностью.
-  static bool _collectTiers(Object? node, List<_PriceTier> out) {
+  ///
+  /// [inheritedUnit]/[inheritedCurrency] — значения, унаследованные с
+  /// верхнего уровня `pricing` (для вложенного списка `tiers` Polza).
+  static bool _collectTiers(
+    Object? node,
+    List<_PriceTier> out, {
+    String? inheritedUnit,
+    String? inheritedCurrency,
+  }) {
     if (node is List) {
       if (node.isEmpty) return false;
       for (final item in node) {
-        if (!_collectTiers(item, out)) return false;
+        if (!_collectTiers(
+          item,
+          out,
+          inheritedUnit: inheritedUnit,
+          inheritedCurrency: inheritedCurrency,
+        )) {
+          return false;
+        }
       }
       return true;
     }
@@ -175,13 +205,40 @@ abstract final class CostEstimator {
     final map = _asMap(node);
     if (map == null || map.isEmpty) return false;
 
+    // Вложенные тиры Polza: цена живёт в списке `tiers`, а
+    // `unit`/`unitParam`/`currency` заданы на верхнем уровне `pricing`.
+    // Наследуем их в каждый тир.
+    final nested = map['tiers'];
+    if (nested is List && nested.isNotEmpty) {
+      final unit = inheritedUnit ??
+          _unit(map['unit']) ??
+          _unitParamUnit(map['unitParam'] ?? map['unit_param']);
+      final currency = inheritedCurrency ?? _currency(map['currency']);
+      for (final item in nested) {
+        if (!_collectTiers(
+          item,
+          out,
+          inheritedUnit: unit,
+          inheritedCurrency: currency,
+        )) {
+          return false;
+        }
+      }
+      return true;
+    }
+
     final priceKeys = <String>[
-      for (final key in const <String>['price', 'amount', 'cost'])
+      for (final key in const <String>['price', 'amount', 'cost', 'cost_rub'])
         if (map.containsKey(key)) key,
     ];
     if (priceKeys.isNotEmpty) {
       if (priceKeys.length != 1) return false;
-      out.add(_parseTier(map, priceKeys.single));
+      out.add(_parseTier(
+        map,
+        priceKeys.single,
+        inheritedUnit: inheritedUnit,
+        inheritedCurrency: inheritedCurrency,
+      ));
       return true;
     }
 
@@ -216,11 +273,17 @@ abstract final class CostEstimator {
     return found;
   }
 
-  static _PriceTier _parseTier(Map<String, dynamic> map, String priceKey) {
+  static _PriceTier _parseTier(
+    Map<String, dynamic> map,
+    String priceKey, {
+    String? inheritedUnit,
+    String? inheritedCurrency,
+  }) {
     const allowed = <String>{
       'price',
       'amount',
       'cost',
+      'cost_rub',
       'currency',
       'unit',
       'unit_type',
@@ -238,10 +301,27 @@ abstract final class CostEstimator {
     }
 
     final rawConditions = map['conditions'] ?? map['when'];
-    final conditions = rawConditions == null
-        ? <String, dynamic>{}
-        : _asMap(rawConditions);
-    if (conditions == null) valid = false;
+    Map<String, dynamic>? conditions;
+    if (rawConditions == null) {
+      conditions = <String, dynamic>{};
+    } else if (rawConditions is List) {
+      // Polza: conditions — список строк `key=value`
+      // (например ["image_resolution=1K"]).
+      conditions = <String, dynamic>{};
+      for (final item in rawConditions) {
+        final text = item is String ? item.trim() : '';
+        final eq = text.indexOf('=');
+        if (eq <= 0 || eq == text.length - 1) {
+          valid = false;
+          continue;
+        }
+        conditions[text.substring(0, eq).trim()] =
+            text.substring(eq + 1).trim();
+      }
+    } else {
+      conditions = _asMap(rawConditions);
+      if (conditions == null) valid = false;
+    }
 
     const conditionKeys = <String>{
       'resolution',
@@ -317,6 +397,13 @@ abstract final class CostEstimator {
         currencies.add(parsed);
       }
     }
+    if (currencies.isEmpty && inheritedCurrency != null) {
+      currencies.add(inheritedCurrency);
+    }
+    // Polza: цена в `cost_rub` — рубли даже без поля `currency`.
+    if (currencies.isEmpty && priceKey == 'cost_rub') {
+      currencies.add('RUB');
+    }
     if (currencies.isEmpty ||
         currencies.any((value) => value != currencies.first)) {
       valid = false;
@@ -340,14 +427,17 @@ abstract final class CostEstimator {
     final unitParams = <String>[];
     for (final value in <Object?>[map['unitParam'], map['unit_param']]) {
       if (value == null) continue;
-      final parsed = _nonEmptyString(value)?.toLowerCase();
-      if (parsed == 'duration' || parsed == 'duration_seconds') {
-        unitParams.add('second');
-      } else {
+      final parsed = _unitParamUnit(value);
+      if (parsed == null) {
         valid = false;
+      } else {
+        unitParams.add(parsed);
       }
     }
     units.addAll(unitParams);
+    if (units.isEmpty && inheritedUnit != null) {
+      units.add(inheritedUnit);
+    }
     if (units.isEmpty || units.any((value) => value != units.first)) {
       valid = false;
     }
@@ -403,6 +493,15 @@ abstract final class CostEstimator {
       default:
         return null;
     }
+  }
+
+  /// Единица измерения из `unitParam`/`unit_param` (`duration` -> `second`).
+  static String? _unitParamUnit(Object? value) {
+    final raw = _nonEmptyString(value)?.toLowerCase();
+    if (raw == 'duration' || raw == 'duration_seconds') {
+      return 'second';
+    }
+    return null;
   }
 
   static double? _number(Object? value) {
