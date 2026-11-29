@@ -29,10 +29,10 @@
 //  1) google_fonts: fontStyle(..., weight: FontWeight.w600) в карточке
 //     запрашивал вариант JetBrainsMono-SemiBold у google_fonts; в
 //     виджет-тестах сеть заглушена binding'ом (HTTP 400 на всё), попытка
-//     загрузки шрифта кидала необработанное исключение «Failed to load
-//     font ...» — оно падает на ТЕКУЩИЙ тест, даже если инициировано
-//     более ранним тестом файла (исключение «after the test had
-//     completed» атрибутируется выполняющемуся тесту). Исправлено в
+//     загрузки шрифта кидала необработанное исключение «Failed to load font ...»
+//     — оно падает на ТЕКУЩИЙ тест, даже если инициировано более ранним
+//     тестом файла (исключение «after the test had completed»
+//     атрибутируется выполняющемуся тесту). Исправлено в
 //     lib/widgets/video_player_card.dart: моно-подписи имени файла без
 //     weight-варианта (fontStyle без weight provably безопасен — те же
 //     вызовы в f3/f4 зелёные; weight-варианты у fontStyle в
@@ -199,6 +199,18 @@
 //  затухания НЕ появляется НОВЫХ pause, а значок после затухания
 //  остаётся в дереве иконкой паузы (isPlaying == true) — видео
 //  продолжает играть.
+//
+// J2-gallery-video (портретный путь галереи + центрирование полного
+// экрана):
+//  - G1-T-GALLERY-VIDEO-OPENS-PLAYER переведён на новый контракт:
+//    тап по видео-плитке галереи открывает ПОРТРЕТНЫЙ просмотр
+//    (единый VideoPlayerCard, ландшафт не форсируется), полный экран —
+//    кнопкой «На весь экран» (J2-T-* тесты — в
+//    test/j2_gallery_video_test.dart);
+//  - полноэкранная страница больше не смещает видео: AppBar/SafeArea
+//    перед Center центрировали видео в области НИЖЕ AppBar; теперь
+//    видеослой занимает весь экран (Positioned.fill), а имя и кнопки
+//    скачивания/шеринга — оверлеем в SafeArea.
 
 import 'dart:async';
 import 'dart:io';
@@ -826,7 +838,8 @@ void main() {
 
   testWidgets(
     'G1-T-GALLERY-VIDEO-OPENS-PLAYER: видео в галерее открывает тот же '
-    'плеер с воспроизведением, скачиванием и шарингом',
+    'плеер: тап по плитке — портретный просмотр, полный экран — '
+    'по кнопке «На весь экран» (J2-gallery-video)',
     (tester) async {
       final fake = _FakeVideoPlatform();
       vpi.VideoPlayerPlatform.instance = fake;
@@ -854,12 +867,27 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(seconds: 1));
 
+      // J2-gallery-video: тап по плитке — ПОРТРЕТНЫЙ просмотр с единым
+      // плеером (контролы, скачивание, шеринг), ландшафт НЕ форсируется.
+      expect(find.byKey(const ValueKey('g1_fullscreen_video')), findsNothing,
+          reason: 'тап по плитке не открывает полноэкранную страницу');
+      expect(find.byType(VideoPlayerCard), findsOneWidget,
+          reason: 'видео из галереи играет в том же едином плеере');
+      expect(find.byTooltip('На весь экран'), findsOneWidget,
+          reason: 'в портретном просмотре доступна кнопка полного экрана');
+      expect(fake.calls, isNot(contains('play')),
+          reason: 'портретный просмотр не автоплеит — как карточка в чате');
+
+      // Кнопка «На весь экран» открывает полноэкранную страницу.
+      await tester.tap(find.byTooltip('На весь экран'));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+
       expect(find.byKey(const ValueKey('g1_fullscreen_video')), findsOneWidget,
-          reason: 'видео из галереи открывает полноэкранный плеер');
-      expect(find.byType(VideoPlayerCard), findsOneWidget);
+          reason: 'полный экран открывается кнопкой плеера');
       // Плеер в галерее тот же: автоплей, скачивание и шаринг доступны.
       expect(fake.calls, contains('play'),
-          reason: 'видео в галерее воспроизводится');
+          reason: 'видео в полном экране воспроизводится (автоплей)');
       expect(find.byTooltip('Скачать'), findsOneWidget,
           reason: 'скачивание доступно из полноэкранного плеера');
       expect(find.byTooltip('Поделиться'), findsOneWidget,

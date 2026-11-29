@@ -24,9 +24,11 @@ import '../theme.dart';
 ///  - полоса перемотки (VideoProgressIndicator с scrubbing) и время
 ///    «позиция / длительность»;
 ///  - кнопка «На весь экран» — тот же плеер в полноэкранном Scaffold
-///    с автоплеем, скачиванием и шерингом в AppBar (H2-player: полный
-///    экран — горизонтальная/ландшафтная ориентация, при выходе
-///    прежняя ориентация восстанавливается);
+///    с автоплеем, скачиванием и шерингом (H2-player: полный экран —
+///    горизонтальная/ландшафтная ориентация, при выходе прежняя
+///    ориентация восстанавливается; J2-gallery-video: видеослой занимает
+///    ВЕСЬ экран и центрируется, имя файла и кнопки скачивания/шеринга —
+///    оверлеем сверху, AppBar больше не смещает видео вниз);
 ///  - звук / без звука (setVolume);
 ///  - повтор после конца (isCompleted -> seekTo(0) + play);
 ///  - постер-заглушка «Загрузка видео…», пока плеер инициализируется;
@@ -346,6 +348,11 @@ class _VideoPlayerCardState extends State<VideoPlayerCard> {
         child: _videoStack(),
       );
     }
+    // J2-gallery-video: центр здесь центрирует контент ВНУТРИ
+    // предоставленных ограничений. Пока страница даёт видеослою весь
+    // экран (Positioned.fill без AppBar/SafeArea-смещений), центр
+    // ограничений совпадает с центром экрана — видео отцентрировано
+    // вертикально и горизонтально.
     return ColoredBox(
       color: Colors.black,
       child: Center(child: content),
@@ -587,6 +594,12 @@ class _VideoPlayerCardState extends State<VideoPlayerCard> {
           const SizedBox(width: 12),
           Expanded(
             child: Column(
+              // J2-gallery-video: mainAxisSize.min — в полном экране
+              // (только там ограничения по высоте конечны и «запас»
+              // поглощался Column) плашка не растягивается на весь экран:
+              // её высота = содержимому, и Center центрирует её как есть.
+              // В карточке чата (неограниченная высота) поведение прежнее.
+              mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
@@ -618,20 +631,25 @@ class _VideoPlayerCardState extends State<VideoPlayerCard> {
               icon: Icon(Icons.refresh_rounded, size: 20, color: p.muted),
               onPressed: _retry,
             ),
-          IconButton(
-            tooltip: 'Скачать',
-            visualDensity: VisualDensity.compact,
-            iconSize: 22,
-            icon: Icon(Icons.download_rounded, size: 22, color: p.muted),
-            onPressed: () => saveVideoToDevice(context, widget.source),
-          ),
-          IconButton(
-            tooltip: 'Поделиться',
-            visualDensity: VisualDensity.compact,
-            iconSize: 22,
-            icon: Icon(Icons.share_outlined, size: 20, color: p.muted),
-            onPressed: () => shareVideo(context, widget.source),
-          ),
+          // J2-gallery-video: в полном экране «Скачать»/«Поделиться» даёт
+          // оверлей полноэкранной страницы — здесь дублей не нужно (в
+          // период загрузки было два набора одних и тех же кнопок).
+          if (!widget.fullscreen) ...[
+            IconButton(
+              tooltip: 'Скачать',
+              visualDensity: VisualDensity.compact,
+              iconSize: 22,
+              icon: Icon(Icons.download_rounded, size: 22, color: p.muted),
+              onPressed: () => saveVideoToDevice(context, widget.source),
+            ),
+            IconButton(
+              tooltip: 'Поделиться',
+              visualDensity: VisualDensity.compact,
+              iconSize: 22,
+              icon: Icon(Icons.share_outlined, size: 20, color: p.muted),
+              onPressed: () => shareVideo(context, widget.source),
+            ),
+          ],
         ],
       ),
     );
@@ -639,13 +657,23 @@ class _VideoPlayerCardState extends State<VideoPlayerCard> {
 }
 
 /// Полноэкранный просмотр видео: тот же плеер (автоплей, перемотка,
-/// звук, повтор) плюс скачивание и шеринг в AppBar. Используется и из
-/// карточки в чате, и из галереи — один код, один дизайн.
+/// звук, повтор) плюс скачивание и шеринг. Используется и из карточки
+/// в чате, и из галереи — один код, один дизайн.
 ///
 /// H2-player: на время просмотра ориентация фиксируется в ландшафт
 /// (горизонтальный вид), при выходе прежняя (портретная) ориентация
 /// восстанавливается в dispose страницы — в том числе при выходе
 /// системной кнопкой «назад».
+///
+/// J2-gallery-video: раньше тело страницы было
+/// `SafeArea > Center > VideoPlayerCard` ПОД AppBar — центр области
+/// центрирования лежал НИЖЕ центра экрана на высоту AppBar и верхних
+/// системных отступов (вложенный Center из _fullscreenBody повторял
+/// это смещение), из-за чего видео «спускалось вниз». Теперь видеослой
+/// занимает ВЕСЬ экран (Positioned.fill, Center из _fullscreenBody
+/// работает в ограничениях всего экрана), а имя файла и кнопки
+/// скачивания/шеринга наложены оверлеем в SafeArea поверх видео и на
+/// центрирование не влияют.
 class _FullscreenVideoPage extends StatefulWidget {
   final String source;
   final String name;
@@ -680,34 +708,68 @@ class _FullscreenVideoPageState extends State<_FullscreenVideoPage> {
 
   @override
   Widget build(BuildContext context) {
+    // AppBar больше не резервирует вертикальное место: он был причиной
+    // смещения центра центрирования вниз (J2-gallery-video).
     return Scaffold(
       key: const ValueKey('g1_fullscreen_video'),
       backgroundColor: Colors.black,
-      appBar: AppBar(
-        backgroundColor: Colors.black,
-        foregroundColor: Colors.white,
-        title: Text(widget.name, maxLines: 1, overflow: TextOverflow.ellipsis),
-        actions: [
-          IconButton(
-            tooltip: 'Скачать',
-            icon: const Icon(Icons.download),
-            onPressed: () => saveVideoToDevice(context, widget.source),
+      body: Stack(
+        children: [
+          // Видеослой: весь экран без вычетов. Внутри VideoPlayerCard
+          // fullscreen-режима Center центрирует видео в ограничениях
+          // всего экрана — и по вертикали, и по горизонтали.
+          Positioned.fill(
+            child: VideoPlayerCard(
+              key: const ValueKey('g1_fullscreen_video_player'),
+              source: widget.source,
+              fullscreen: true,
+            ),
           ),
-          IconButton(
-            tooltip: 'Поделиться',
-            icon: const Icon(Icons.share),
-            onPressed: () => shareVideo(context, widget.source),
+          // Верхний оверлей: имя файла + скачивание/шеринг (прежде —
+          // actions AppBar). SafeArea сверху — кнопки не под вырезом/
+          // статус-баром; bottom: false — нижние отступы не влияют на
+          // верхний оверлей и на центрирование видео.
+          Positioned(
+            left: 0,
+            right: 0,
+            top: 0,
+            child: SafeArea(
+              bottom: false,
+              child: Container(
+                color: Colors.black.withValues(alpha: 0.35),
+                padding: const EdgeInsets.symmetric(horizontal: 4),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        widget.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 15,
+                          color: Colors.white,
+                        ),
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: 'Скачать',
+                      icon: const Icon(Icons.download),
+                      color: Colors.white,
+                      onPressed: () =>
+                          saveVideoToDevice(context, widget.source),
+                    ),
+                    IconButton(
+                      tooltip: 'Поделиться',
+                      icon: const Icon(Icons.share),
+                      color: Colors.white,
+                      onPressed: () => shareVideo(context, widget.source),
+                    ),
+                  ],
+                ),
+              ),
+            ),
           ),
         ],
-      ),
-      body: SafeArea(
-        child: Center(
-          child: VideoPlayerCard(
-            key: const ValueKey('g1_fullscreen_video_player'),
-            source: widget.source,
-            fullscreen: true,
-          ),
-        ),
       ),
     );
   }

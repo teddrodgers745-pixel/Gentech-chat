@@ -196,7 +196,9 @@ class _EmptyHint extends StatelessWidget {
 }
 
 /// Плитка галереи: изображение открывает полноэкранный просмотр,
-/// видео (G1-video-player) — тот же полноэкранный плеер, что и в чате.
+/// видео (J2-gallery-video) — ПОРТРЕТНЫЙ просмотр с единым плеером
+/// (VideoPlayerCard), как у видео в чате: тап — play/pause, контролы,
+/// а ландшафтный полный экран — только по кнопке «На весь экран».
 /// H1-gallery: у видео-плитки под play и подписью показывается превью
 /// (миниатюра кадра) через [GalleryVideoPreview]; при недоступном превью
 /// остаётся аккуратный фон.
@@ -511,13 +513,34 @@ class _PreviewEntry {
   DateTime lastUsed = DateTime.now();
 }
 
-/// Полноэкранный видеоплеер из галереи: тот же единый плеер
-/// (video_player_card.dart), что и в карточке чата.
+/// Просмотр видео из галереи (J2-gallery-video): тап по плитке открывает
+/// ПОРТРЕТНЫЙ просмотр — отдельную страницу с единым плеером
+/// [VideoPlayerCard] (те же контролы, перемотка, звук, скачивание,
+/// шеринг и кнопка «На весь экран», что у видео в чате). Ландшафт тапом
+/// больше НЕ форсируется: полноэкранная ландшафтная страница
+/// (`_FullscreenVideoPage` из video_player_card.dart, через
+/// [openFullscreenVideo]) открывается только кнопкой «На весь экран».
 void _openVideoViewer(BuildContext context, GalleryMediaItem item) {
-  openFullscreenVideo(
-    context,
-    item.path,
-    name: item.displayName,
+  Navigator.of(context).push(
+    MaterialPageRoute<void>(
+      builder: (_) => Scaffold(
+        backgroundColor: Colors.black,
+        appBar: AppBar(
+          backgroundColor: Colors.black,
+          foregroundColor: Colors.white,
+          title: Text(
+            item.displayName,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+        ),
+        body: SafeArea(
+          child: Center(
+            child: VideoPlayerCard(source: item.path),
+          ),
+        ),
+      ),
+    ),
   );
 }
 
