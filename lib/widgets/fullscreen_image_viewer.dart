@@ -3,9 +3,10 @@
 import 'package:flutter/material.dart';
 
 /// Полноэкранный просмотр изображения (J5-image-viewer): чёрный фон,
-/// картинка по центру с fit contain, pinch-zoom через InteractiveViewer
-/// и ДВОЙНОЙ ТАП — плавный зум до ~2x с центром в точке тапа; повторный
-/// двойной тап возвращает к исходному масштабу (fit).
+/// картинка по центру, вписанная в ВЕСЬ экран (fit contain), pinch-zoom
+/// через InteractiveViewer и ДВОЙНОЙ ТАП — плавный зум до ~2x с центром
+/// в точке тапа; повторный двойной тап возвращает к исходному масштабу
+/// (fit).
 ///
 /// Один виджет используется и в чате (message_view.dart
 /// `_openFullscreenImage`), и в галерее (artifacts_gallery_screen.dart
@@ -15,6 +16,20 @@ import 'package:flutter/material.dart';
 /// Ключи `fullscreen_image_viewer` и `fullscreen_image_double_tap` —
 /// точки проверки в живых тестах (масштаб читается из
 /// transformationController контроллера InteractiveViewer).
+///
+/// J5-fix-tests (по логу CI run 46272757206):
+/// - ребёнок InteractiveViewer обёрнут в SizedBox.expand: без обёртки
+///   вьюер и зона жеста двойного тапа сжимаются до размера ребёнка —
+///   пока картинка не декодирована, размер нулевой, тапы уходят мимо
+///   жеста и двойной тап не срабатывает. С обёрткой зона жеста занимает
+///   весь экран, а изображение (все вызывающие передают fit: contain)
+///   вписывается в экран без искажения пропорций;
+/// - двойной тап распознаётся по сырым событиям Listener'а, а не через
+///   GestureDetector.onDoubleTap: пан/скейл-распознаватели
+///   InteractiveViewer конкурируют с double-tap за одиночный тап в
+///   жестовой арене, и onDoubleTap мог не срабатывать. Слушатель сырых
+///   событий получает down/up всегда, независимо от исхода арены —
+///   поведение детерминировано и в тестах (fake-async), и в рантайме.
 class FullscreenImageViewer extends StatefulWidget {
   /// Заголовок AppBar (в галерее — имя файла; в чате не задаётся).
   final String? title;
@@ -45,12 +60,47 @@ class _FullscreenImageViewerState extends State<FullscreenImageViewer>
   /// зума 1.0 практически не встречается, поэтому сравниваем с 1.2.
   static const double _fitScaleThreshold = 1.2;
 
+  /// Окно двойного тапа между тапами (значение DoubleTapRecognizer —
+  /// kDoubleTapTimeout).
+  static const Duration _doubleTapMaxDelay = Duration(milliseconds: 300);
+
+  /// Минимальная пауза между тапами (kDoubleTapMinTime) — отсекает
+  /// «двоение» от дребезга и случайных соседних касаний.
+  static const Duration _doubleTapMinDelay = Duration(milliseconds: 40);
+
+  /// Максимальное расстояние между тапами одной пары (kDoubleTapSlop).
+  static const double _doubleTapSlop = 100.0;
+
+  /// Смещение пальца, после которого касание считается перетаскиванием,
+  /// а не тапом (kTouchSlop).
+  static const double _tapSlop = 18.0;
+
   final TransformationController _transform = TransformationController();
   late final AnimationController _anim = AnimationController(
     vsync: this,
     duration: const Duration(milliseconds: 220),
   );
   Animation<Matrix4>? _matrixAnim;
+
+  // --- Состояние ручного распознавания двойного тапа (J5-fix-tests) ---
+
+  /// Сколько указателей сейчас в теле просмотра.
+  int _activePointers = 0;
+
+  /// В текущей сессии было больше одного пальца (пинч) — её завершение
+  /// тапом не считается.
+  bool _multiTouch = false;
+
+  /// Ап второй части пары уже отработан зумом и не начинает новую пару
+  /// (иначе тройной тап читался бы как ещё один двойной).
+  bool _skipNextUp = false;
+
+  /// Позиция и метка последнего завершённого одиночного тапа.
+  Offset? _lastTapPosition;
+  Duration? _lastTapTime;
+
+  /// Позиция down единственного активного пальца (отсечение драгов).
+  Offset? _activeDownPosition;
 
   @override
   void initState() {
@@ -70,10 +120,54 @@ class _FullscreenImageViewerState extends State<FullscreenImageViewer>
     super.dispose();
   }
 
+  /// Сырой pointer down в теле просмотра. [position] — локальные
+  /// координаты слушателя (при исходном масштабе они же — координаты
+  /// вьюпорта), [timeStamp] — метка события (в тестах продвигается
+  /// tester.pump по фейковым часам).
+  void _handlePointerDown(Offset position, Duration timeStamp) {
+    _activePointers += 1;
+    if (_activePointers > 1) {
+      _multiTouch = true; // второй палец — пинч, а не второй тап
+      return;
+    }
+    _activeDownPosition = position;
+
+    final Offset? lastPos = _lastTapPosition;
+    final Duration? lastTime = _lastTapTime;
+    _lastTapPosition = null;
+    _lastTapTime = null;
+    if (lastPos == null || lastTime == null) return;
+
+    final Duration delta = timeStamp - lastTime;
+    if (delta < _doubleTapMinDelay || delta > _doubleTapMaxDelay) return;
+    if ((position - lastPos).distance > _doubleTapSlop) return;
+
+    _skipNextUp = true;
+    _zoomAt(position);
+  }
+
+  /// Сырой pointer up в теле просмотра.
+  void _handlePointerUp(Offset position, Duration timeStamp) {
+    if (_activePointers > 0) _activePointers -= 1;
+    if (_activePointers > 0) return; // пальцы ещё на экране (пинч)
+    final bool wasMultiTouch = _multiTouch;
+    _multiTouch = false;
+    if (wasMultiTouch) return; // конец пинча тапом не считается
+    if (_skipNextUp) {
+      _skipNextUp = false;
+      return;
+    }
+    final Offset? downPos = _activeDownPosition;
+    _activeDownPosition = null;
+    if (downPos == null) return;
+    if ((position - downPos).distance > _tapSlop) return; // перетаскивание
+    _lastTapPosition = position;
+    _lastTapTime = timeStamp;
+  }
+
   /// Двойной тап: из исходного состояния — плавный зум к ~2x с центром
   /// в точке тапа; из увеличенного — плавный возврат к fit (масштаб 1).
-  void _handleDoubleTapDown(TapDownDetails details) {
-    final Offset position = details.localPosition;
+  void _zoomAt(Offset position) {
     final Matrix4 current = _transform.value;
     final double currentScale = current.getMaxScaleOnAxis();
     final bool zoomIn = currentScale <= _fitScaleThreshold;
@@ -117,17 +211,25 @@ class _FullscreenImageViewerState extends State<FullscreenImageViewer>
         actions: widget.actions,
       ),
       body: Center(
-        child: GestureDetector(
+        // СЫРЫЕ события вместо GestureDetector.onDoubleTap: Listener
+        // получает down/up всегда, независимо от того, кто победил в
+        // жестовой арене (пан/скейл InteractiveViewer'а) — см. класс-док.
+        child: Listener(
           key: const ValueKey('fullscreen_image_double_tap'),
-          onDoubleTapDown: _handleDoubleTapDown,
-          onDoubleTap: () {},
+          onPointerDown: (event) =>
+              _handlePointerDown(event.position, event.timeStamp),
+          onPointerUp: (event) =>
+              _handlePointerUp(event.position, event.timeStamp),
           child: InteractiveViewer(
             key: const ValueKey('fullscreen_image_viewer'),
             transformationController: _transform,
             minScale: 0.5,
             maxScale: 5.0,
             panEnabled: true,
-            child: widget.child,
+            // Ребёнок занимает весь вьюпорт: зона жеста и сам вьюер не
+            // сжимаются до размера картинки, изображение вписывается в
+            // экран (fit contain у вызывающих) — J5-fix-tests.
+            child: SizedBox.expand(child: widget.child),
           ),
         ),
       ),

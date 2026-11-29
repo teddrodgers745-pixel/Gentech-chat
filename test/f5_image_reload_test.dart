@@ -52,6 +52,22 @@
 //   перезагружают картинку — счётчик GET остаётся 1, заглушки нет.
 //   URL тестов различаются: удержанные кадры — статический реестр,
 //   чтобы тесты не влияли друг на друга через «живой» кэш ImageCache.
+//
+// J5-fix-tests (по логу CI run 46272757206, HEAD ae42dbf):
+// - J5-T-DOUBLE-TAP и J5-T-PINCH падали на первом же тапе: Warning
+//   «would not hit test» для part_image_tap. Причина: data-URL картинка
+//   декодируется ui-кодеком — это РЕАЛЬНЫЙ async, в fake-async теста он
+//   не завершается; RenderImage остаётся без кадра и сжимается до нулевой
+//   высоты, тап уходит мимо виджета. Добавлено окно tester.runAsync на
+//   декодирование + pumpAndSettle перед тапом.
+// - J5-T-NO-FLICKER падал: счётчик GET свежего _FixtureState оставался
+//   пустым, потому что загрузка шла через ПЕРЕИСПОЛЬЗОВАННЫЙ
+//   NetworkImage._sharedHttpClient (создаётся ОДИН РАЗ при первой сетевой
+//   картинке файла, внутри HttpOverrides-зоны первого теста) со СТАРЫМ
+//   состоянием фикстуры. Фикстура сделана общей на весь файл
+//   (failFirstGet настраивается под сценарий, счётчики сбрасываются).
+//   Декодирование кадра через runAsync нужно и здесь: удержание
+//   (_holdFrame) включается только когда кадр реально пришёл.
 
 import 'dart:async';
 import 'dart:convert';
@@ -84,16 +100,24 @@ class _FixtureState {
 
   /// true — первый GET отвечает 503 (сценарий F5-T-IMAGE-RELOAD-NO-REGEN);
   /// false — все GET успешны сразу (сценарий J5-T-NO-FLICKER).
-  final bool failFirstGet;
+  ///
+  /// J5-fix-tests: поле мутируется между тестами — NetworkImage
+  /// ._sharedHttpClient создаётся один раз и переиспользуется во всех
+  /// тестах файла, поэтому и состояние фикстуры общее, а не своё на тест.
+  bool failFirstGet;
 
   final List<String> gets = <String>[];
   final List<String> posts = <String>[];
 }
 
-/// HttpOverrides-зона теста: каждый HttpClient() (в том числе общий
-/// NetworkImage._sharedHttpClient, создаваемый при первой сетевой картинке)
-/// получает мок с мгновенными ответами — без реального ввода-вывода и
-/// без runAsync.
+/// HttpOverrides-зона теста: каждый НОВЫЙ HttpClient() получает мок с
+/// мгновенными ответами — без реального ввода-вывода и без runAsync.
+///
+/// J5-fix-tests: NetworkImage._sharedHttpClient создаётся лениво при первой
+/// сетевой картинке файла (в HttpOverrides-зоне этого теста) и живёт весь
+/// процесс тест-файла — последующие зоны подменяют только НОВЫЕ клиенты.
+/// Поэтому мок хранит состояние фикстуры ПО ССЫЛКЕ (общий экземпляр из
+/// main), и все сетевые сценарии файла видят одни и те же счётчики.
 class _MockHttpOverrides extends HttpOverrides {
   _MockHttpOverrides(this.state);
 
@@ -104,9 +128,10 @@ class _MockHttpOverrides extends HttpOverrides {
       _MockHttpClient(state);
 }
 
-/// Мок HttpClient: GET-загрузки считаются по URL; первая — 503 (как
-/// DNS-сбой из живого теста), повторные — валидный PNG. Не-GET (POST) —
-/// это новая генерация/создание задачи: фиксируется, проверка требует нуля.
+/// Мок HttpClient: GET-загрузки считаются по URL; первый — 503 (как
+/// DNS-сбой из живого теста, когда failFirstGet), повторные — валидный
+/// PNG. Не-GET (POST) — это новая генерация/создание задачи: фиксируется,
+/// проверка требует нуля.
 class _MockHttpClient implements HttpClient {
   _MockHttpClient(this.state);
 
@@ -235,12 +260,33 @@ Future<void> _doubleTapAt(WidgetTester tester, Finder finder) async {
   await tester.pump();
 }
 
+/// J5-fix-tests: декодирует data-URL картинку. Декодирование выполняет
+/// ui-кодек — РЕАЛЬНЫЙ async: в fake-async теста он не завершается, кадр
+/// не приходит, RenderImage остаётся нулевой высоты и тапы по картинке
+/// уходят мимо виджета (падение J5-T-DOUBLE-TAP/J5-T-PINCH в CI). Под
+/// runAsync реальная зона жива, кодек завершается; следующий pumpAndSettle
+/// применяет кадр к раскладке.
+Future<void> _decodeImages(WidgetTester tester) async {
+  await tester.runAsync(() async {
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+  });
+  await tester.pumpAndSettle();
+}
+
 void main() {
+  // J5-fix-tests: ОБЩАЯ фикстура файла. HttpClient для NetworkImage
+  // (NetworkImage._sharedHttpClient) создаётся ОДИН РАЗ — при первой
+  // сетевой картинке файла (первый тест, внутри его HttpOverrides-зоны) —
+  // и переиспользуется во всех последующих тестах: повторные
+  // HttpOverrides-зоны подменяют только НОВЫЕ клиенты. Мок хранит
+  // состояние ПО ССЫЛКЕ, поэтому флаг «первый GET падает» и счётчики
+  // настраиваются под каждый сетевой сценарий, а не создаются заново.
+  final _FixtureState state = _FixtureState();
+
   testWidgets(
     'F5-T-IMAGE-RELOAD-NO-REGEN: «Повторить загрузку» перезапрашивает '
     'ТОТ ЖЕ URL — без новой генерации (ни одного POST)',
     (tester) async {
-      final state = _FixtureState();
       const url = 'http://fixture.invalid/img.png';
       final msg = ChatMessage(
         id: 'f5-reload',
@@ -322,6 +368,10 @@ void main() {
         ),
       ));
 
+      // J5-fix-tests: ждём декодирование data-URL — без кадра картинка
+      // нулевой высоты и тап по part_image_tap не попадает по виджету.
+      await _decodeImages(tester);
+
       // Тап по картинке в чате открывает НОРМАЛЬНЫЙ полноэкранный
       // просмотр (отдельная страница, чёрный фон, InteractiveViewer).
       await tester.tap(find.byKey(const ValueKey('part_image_tap')));
@@ -371,6 +421,10 @@ void main() {
           ),
         ),
       ));
+
+      // J5-fix-tests: ждём декодирование data-URL — без кадра картинка
+      // нулевой высоты и тап по part_image_tap не попадает по виджету.
+      await _decodeImages(tester);
 
       await tester.tap(find.byKey(const ValueKey('part_image_tap')));
       await tester.pumpAndSettle();
@@ -424,9 +478,16 @@ void main() {
     'J5-T-NO-FLICKER: уход на другую вкладку и возврат в чат НЕ '
     'перезагружает картинку — исчезновения на ~1с нет',
     (tester) async {
-      // Отдельный URL: удержанный кадр — статический реестр, тесты в
+      // Отдельный URL: удержанные кадры — статический реестр, тесты в
       // одном файле не должны пересекаться через «живой» кэш.
-      final state = _FixtureState(failFirstGet: false);
+      // J5-fix-tests: состояние фикстуры — ОБЩЕЕ на файл (мок
+      // NetworkImage._sharedHttpClient переиспользуется между тестами),
+      // поэтому сценарий настраивает его: все GET успешны сразу,
+      // счётчики с нуля.
+      state
+        ..failFirstGet = false
+        ..gets.clear()
+        ..posts.clear();
       const url = 'http://fixture.invalid/j5-noflicker.png';
       final msg = ChatMessage(
         id: 'j5-no-flicker',
@@ -449,10 +510,12 @@ void main() {
         }
         expect(state.gets, hasLength(1),
             reason: 'картинка загружена один раз');
-        // Даём кадру раскодироваться и удержаться (J5).
-        for (var i = 0; i < 10; i++) {
-          await tester.pump(const Duration(milliseconds: 100));
-        }
+
+        // J5-fix-tests: декодирование кадра — реальный async (ui-кодек),
+        // в fake-async не завершается. Кадр нужен, чтобы включилось
+        // удержание (_holdFrame: keepAlive-хэндл + «фантомный» слушатель):
+        // именно оно держит completer «живым» в ImageCache.
+        await _decodeImages(tester);
 
         // Вытеснение из кэша — симуляция давления памяти/перестройки.
         // clear() НЕ трогает «живые» ссылки: удержанный (J5) кадр
