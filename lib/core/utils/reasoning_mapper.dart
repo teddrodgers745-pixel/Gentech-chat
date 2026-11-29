@@ -42,7 +42,7 @@ extension ReasoningLevelX on ReasoningLevel {
         ReasoningLevel.low => 'Low',
         ReasoningLevel.medium => 'Medium',
         ReasoningLevel.high => 'High',
-        ReasoningLevel.xhigh => 'X-High',
+        ReasoningLevel.xhigh => 'XHigh',
         ReasoningLevel.max => 'Max',
       };
 
@@ -120,18 +120,17 @@ abstract final class ReasoningMapper {
   ///    каталогов-агрегаторов) — поле reasoning: {effort: ...};
   ///  - остальные (прямые OpenAI-совместимые провайдеры) —
   ///    reasoning_effort: '...'.
+  ///
+  /// H3-reasoning-catalog: уровень уходит КАК ЕСТЬ — прежняя нормализация
+  /// (low -> medium, xhigh/max -> high) убрана: усечение уровней запрещено
+  /// правилом «только каталог». Провайдер нормализует значение сам
+  /// (документация Polza).
   static Map<String, dynamic> mapToApi(
     ReasoningLevel level,
     String modelId,
   ) {
     if (level == ReasoningLevel.off) return const <String, dynamic>{};
-    // Провайдеры понимают три базовых усилия: низкий/расширенные уровни
-    // нормализуются к medium/high, чтобы reasoning_effort всегда был валиден.
-    final effort = switch (level) {
-      ReasoningLevel.low => 'medium',
-      ReasoningLevel.xhigh || ReasoningLevel.max => 'high',
-      _ => level.name,
-    };
+    final effort = level.name;
     final id = modelId.trim().toLowerCase();
     if (id.contains('/')) {
       return <String, dynamic>{

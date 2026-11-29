@@ -39,6 +39,12 @@ class AdaptiveChatInputBar extends StatefulWidget {
   final String modelType;
   final bool streaming;
   final bool attachmentsBusy;
+
+  /// Устаревшее поле (H3-reasoning-catalog): бинарный/интовый уровень
+  /// больше НЕ используется — капсула «Мышление» в [TextChatInput] берёт
+  /// уровни напрямую из [ActiveModelCapabilities.reasoningLevels] (список
+  /// строк каталога в исходном порядке). Поле оставлено для совместимости
+  /// вызова из chat_screen.
   final int reasoningLevel;
 
   final ValueChanged<String>? onAspectRatioChanged;
@@ -372,6 +378,8 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
       capabilities: widget.capabilities,
       controller: _effectiveController,
       streaming: widget.streaming,
+      // H3: reasoningLevel (int) — устаревший канал, уровни капсула
+      // берёт из capabilities.reasoningLevels.
       reasoningLevel: widget.reasoningLevel,
       attachmentsBusy: widget.attachmentsBusy,
       onCycleReasoning: widget.onCycleReasoning,

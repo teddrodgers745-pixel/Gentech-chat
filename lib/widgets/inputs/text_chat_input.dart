@@ -23,7 +23,17 @@ class TextChatInput extends StatefulWidget {
   final ActiveModelCapabilities capabilities;
   final TextEditingController? controller;
   final bool streaming;
+
+  /// Устаревшее поле (H3-reasoning-catalog): бинарный/интовый уровень
+  /// больше НЕ используется — капсула «Мышление» берёт уровни напрямую
+  /// из [ActiveModelCapabilities.reasoningLevels] (список строк каталога
+  /// в исходном порядке). Оставлено для совместимости вызова из
+  /// AdaptiveChatInputBar/chat_screen.
   final int reasoningLevel;
+
+  /// Устаревший колбэк (H3-reasoning-catalog): НЕ вызывается. Бинарный
+  /// переключатель off/high в нём усекал каталог до 2 уровней; тап по
+  /// капсуле теперь циклит ровно по capabilities.reasoningLevels.
   final VoidCallback? onCycleReasoning;
   final VoidCallback? onToggleSearch;
   final VoidCallback? onToggleMic;
@@ -109,20 +119,37 @@ class _TextChatInputState extends State<TextChatInput> {
     super.dispose();
   }
 
+  /// Короткое уведомление «у модели нет reasoning» (H3): показывается
+  /// по тапу на неактивную капсулу и по тапу на капсулу без уровней.
+  void _showNoReasoningNotice() {
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    if (messenger == null) return;
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(
+      const SnackBar(
+        content: Text('У этой модели нет уровней мышления'),
+        duration: Duration(seconds: 2),
+      ),
+    );
+  }
+
   /// Тап по капсуле: циклическая смена уровня размышлений ТОЛЬКО по
-  /// разрешённым модели уровням ([ActiveModelCapabilities.reasoningLevels]).
-  /// Дошли до конца списка — возвращаемся к первому элементу.
-  /// Выбор сохраняется в настройках (settings.reasoningLevel) и применяется
-  /// к следующим запросам.
+  /// уровням, которые перечислил каталог активной модели
+  /// ([ActiveModelCapabilities.reasoningLevels]), в исходном порядке
+  /// каталога. Дошли до конца списка — возвращаемся к первому элементу.
+  ///
+  /// H3-reasoning-catalog: делегирование во внешний бинарный колбэк
+  /// (onCycleReasoning) убрано — он циклил по 2 состояниям (0/1),
+  /// усекая каталог. Выбор сохраняется в настройках КАК ЕСТЬ (значение
+  /// каталога, 'none' не превращается в 'off') и применяется к следующим
+  /// запросам.
   void _cycleLevel() {
-    final cb = widget.onCycleReasoning;
-    if (cb != null) {
-      cb();
-      return;
-    }
     HapticFeedback.lightImpact();
     final allowed = widget.capabilities.reasoningLevels;
-    if (allowed.isEmpty) return;
+    if (allowed.isEmpty) {
+      _showNoReasoningNotice();
+      return;
+    }
     final current = settings.reasoningLevel.trim().toLowerCase();
     var idx = -1;
     for (var i = 0; i < allowed.length; i++) {
@@ -132,15 +159,13 @@ class _TextChatInputState extends State<TextChatInput> {
       }
     }
     final nextRaw = allowed[(idx + 1) % allowed.length];
-    // 'none' не является сохраняемым идентификатором настроек: приводим
-    // через ReasoningMapper ('none' -> 'off', xhigh/max остаются как есть).
-    settings.setReasoningLevel(ReasoningMapper.fromId(nextRaw).id);
+    settings.setReasoningLevel(nextRaw);
   }
 
   /// Эффективный уровень для показа в капсуле: сохранённый в настройках,
   /// если он разрешён модели; иначе первый разрешённый. Если модель
   /// требует размышления (mandatory: true, в списке нет 'none'/'off'),
-  /// 'Off' показан не будет — выключить размышления нельзя.
+  /// 'None' показан не будет — выключить размышления нельзя.
   String _effectiveReasoningId(List<String> allowed) {
     final current = settings.reasoningLevel.trim().toLowerCase();
     for (final l in allowed) {
@@ -149,14 +174,16 @@ class _TextChatInputState extends State<TextChatInput> {
     return allowed.first;
   }
 
-  /// Форматирование идентификатора уровня для текста капсулы:
-  /// 'off'/'none' -> 'Off', 'xhigh' -> 'X-High', 'max' -> 'Max';
-  /// неизвестные значения — с заглавной первой буквой.
+  /// Форматирование идентификатора уровня для текста капсулы
+  /// (H3-reasoning-catalog): 'none' -> 'None' (НИКОГДА не 'Off'),
+  /// 'xhigh' -> 'XHigh', 'max' -> 'Max'; неизвестные значения —
+  /// с заглавной первой буквой.
   static String formatReasoningLabel(String id) {
     switch (id.trim().toLowerCase()) {
       case 'off':
-      case 'none':
         return 'Off';
+      case 'none':
+        return 'None';
       case 'low':
         return 'Low';
       case 'medium':
@@ -164,7 +191,7 @@ class _TextChatInputState extends State<TextChatInput> {
       case 'high':
         return 'High';
       case 'xhigh':
-        return 'X-High';
+        return 'XHigh';
       case 'max':
         return 'Max';
     }
@@ -184,14 +211,7 @@ class _TextChatInputState extends State<TextChatInput> {
     HapticFeedback.lightImpact();
     final levels = widget.capabilities.reasoningLevels;
     if (levels.isEmpty) {
-      final messenger = ScaffoldMessenger.maybeOf(context);
-      messenger?.hideCurrentSnackBar();
-      messenger?.showSnackBar(
-        const SnackBar(
-          content: Text('У этой модели нет размышлений'),
-          duration: Duration(seconds: 2),
-        ),
-      );
+      _showNoReasoningNotice();
       return;
     }
     showReasoningSheet(
@@ -452,28 +472,19 @@ class _TextChatInputState extends State<TextChatInput> {
     );
   }
 
-  /// Неактивная капсула «Мышление»: модель заявляет размышления, но
-  /// каталог не перечисляет уровни. Капсула остаётся видимой, тап
-  /// показывает короткое уведомление — уровень не меняется.
+  /// Неактивная капсула «Мышление» (H3-reasoning-catalog): каталог не
+  /// перечислил уровни (модель без reasoning либо reasoning без списка).
+  /// Капсула ОСТАЁТСЯ видимой в состоянии DISABLED: тап показывает
+  /// короткое уведомление, шторка не открывается, уровень не меняется.
   Widget _unavailableReasoningCapsule() {
     final p = settings.palette;
     return Tooltip(
-      message: 'У этой модели нет размышлений',
+      message: 'У этой модели нет уровней мышления',
       child: InkWell(
         borderRadius: BorderRadius.circular(_radius),
         onTap: widget.streaming
             ? null
-            : () {
-                final messenger = ScaffoldMessenger.maybeOf(context);
-                if (messenger == null) return;
-                messenger.hideCurrentSnackBar();
-                messenger.showSnackBar(
-                  const SnackBar(
-                    content: Text('У этой модели нет размышлений'),
-                    duration: Duration(seconds: 2),
-                  ),
-                );
-              },
+            : _showNoReasoningNotice,
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 180),
           curve: Curves.easeOutCubic,
@@ -515,10 +526,9 @@ class _TextChatInputState extends State<TextChatInput> {
   Widget _reasoningCapsule() {
     final allowed = widget.capabilities.reasoningLevels;
     if (allowed.isEmpty) {
-      // Каталог не перечислил уровни размышлений: если модель вовсе
-      // без размышлений — капсула скрывается; если размышления заявлены,
-      // но уровней нет — капсула видна, но неактивна (уровни не выставляем).
-      if (!widget.capabilities.reasoning) return const SizedBox.shrink();
+      // H3-reasoning-catalog: каталог не перечислил уровни размышлений —
+      // капсула остаётся видимой в состоянии DISABLED (tap показывает
+      // уведомление), никаких выдуманных уровней не подставляется.
       return _unavailableReasoningCapsule();
     }
     final effectiveId = _effectiveReasoningId(allowed);

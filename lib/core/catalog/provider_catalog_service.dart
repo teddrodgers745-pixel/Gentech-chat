@@ -112,7 +112,14 @@ class ProviderCatalogService extends ChangeNotifier {
   static const Duration _timeout = Duration(seconds: 30);
 
   /// Версия схемы дискового кэша. Рост версии инвалидирует старые файлы.
-  static const int _cacheSchemaVersion = 2;
+  ///
+  /// H3-reasoning-catalog: 2 -> 3 — семантика reasoning изменилась
+  /// (уровни ТОЛЬКО из перечня каталога; reasoning:true без списка уровней
+  /// больше не создаёт пустого набора). Кэш, записанный до этого изменения
+  /// (в том числе до фикса R4), инвалидируется: старые записи с усечёнными
+  /// либо выдуманными уровнями больше не читаются, уровни перечитываются
+  /// из свежего каталога после очередного sync.
+  static const int _cacheSchemaVersion = 3;
 
   // Ключ карты — исходный id модели. Это сохраняет разные исходные id,
   // которые нормализатор мог бы привести к одному значению.
@@ -752,12 +759,20 @@ class ProviderCatalogService extends ChangeNotifier {
   /// Разбор заявленных размышлений модели.
   ///
   /// Уровни размышлений перечисляет ТОЛЬКО каталог: список
-  /// `supported_efforts` сохраняется как есть, в исходном порядке.
-  /// Если каталог уровней не перечислил (в том числе `reasoning: true`
-  /// без списка либо только имя параметра в supported_parameters) —
-  /// уровни НЕ создаются: запись остаётся «размышления заявлены,
-  /// уровней нет», капсула «Мышление» в UI показывается неактивной.
-  /// Дефолтных списков уровней больше нет — ничего не выдумываем.
+  /// `supported_efforts` сохраняется как есть, в исходном порядке,
+  /// без сортировки и без ремапа none->off.
+  ///
+  /// H3-reasoning-catalog: если каталог уровней НЕ перечислил — уровни
+  /// не создаются, ничего не выдумываем. Возвращается (null, true):
+  /// reasoning остаётся null, а запись помечается «неизвестно»
+  /// (reasoningUnknown = true). Это относится ко всем случаям:
+  ///  - `reasoning: true` без списка уровней;
+  ///  - карта reasoning без supported_efforts (в том числе только
+  ///    default_effort без перечня);
+  ///  - только имя параметра 'reasoning'/'reasoning_effort' в
+  ///    supported_parameters.
+  /// В UI капсула «Мышление» для таких моделей остаётся видимой, но
+  /// неактивной (DISABLED) — уровней у неё нет.
   static (CatalogReasoning?, bool) _parseReasoning(
     Map<String, dynamic> m,
     Map<String, dynamic>? topProvider,
@@ -774,6 +789,11 @@ class ProviderCatalogService extends ChangeNotifier {
       final efforts = _asStringList(
         mapCandidate['supported_efforts'] ?? mapCandidate['supportedEfforts'],
       );
+      if (efforts.isEmpty) {
+        // Размышления заявлены, уровни не перечислены: уровней нет —
+        // пустой набор и дефолтные списки не создаются (H3).
+        return (null, true);
+      }
       final def = _asString(
             mapCandidate['default_effort'] ?? mapCandidate['defaultEffort'],
           ) ??
@@ -791,12 +811,12 @@ class ProviderCatalogService extends ChangeNotifier {
     if (sawMarker) {
       // reasoning: true без списка уровней: размышления заявлены,
       // уровней нет — не подставляем дефолтный список.
-      return (const CatalogReasoning(levels: <String>[]), false);
+      return (null, true);
     }
     if (supportedParams.contains('reasoning') ||
         supportedParams.contains('reasoning_effort')) {
       // Имя параметра — не перечень уровней: уровни не создаются.
-      return (const CatalogReasoning(levels: <String>[]), false);
+      return (null, true);
     }
     if (supportedParams.isNotEmpty) return (null, false);
     return (null, true);

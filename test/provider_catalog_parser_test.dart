@@ -148,10 +148,16 @@ void main() {
   });
 
   test(
-    'T-R4-REASONING-CATALOG-NO-LEVELS: каталог без списка уровней '
-    'не создаёт уровней',
+    'T-H3-REASONING-CATALOG-NO-LEVELS: каталог без списка уровней не '
+    'создаёт уровней (reasoning null, unknown true)',
     () {
-      // reasoning: true без списка: размышления заявлены, уровней нет.
+      // РЕШЕНИЕ (H3-reasoning-catalog, правило «только каталог»):
+      // reasoning: true без supported_efforts (как и карта без списка,
+      // и только имя параметра в supported_parameters) — это «уровни
+      // неизвестны». Уровни не создаются, entry.reasoning == null,
+      // entry.reasoningUnknown == true. Прежнее ожидание («reasoning
+      // не-null с пустым списком») было неверным: капсула «Мышление»
+      // должна быть DISABLED, а не показывать пустой/выдуманный набор.
       final marker = ProviderCatalogService.parseEntry(
         <String, dynamic>{
           'id': 'vendor/flag-only',
@@ -159,9 +165,8 @@ void main() {
         },
         connection,
       );
-      expect(marker.reasoning, isNotNull);
-      expect(marker.reasoning!.levels, isEmpty);
-      expect(marker.reasoningUnknown, isFalse);
+      expect(marker.reasoning, isNull);
+      expect(marker.reasoningUnknown, isTrue);
 
       // reasoning-карта без supported_efforts: уровней тоже нет.
       final emptyMap = ProviderCatalogService.parseEntry(
@@ -171,9 +176,8 @@ void main() {
         },
         connection,
       );
-      expect(emptyMap.reasoning, isNotNull);
-      expect(emptyMap.reasoning!.levels, isEmpty);
-      expect(emptyMap.reasoningUnknown, isFalse);
+      expect(emptyMap.reasoning, isNull);
+      expect(emptyMap.reasoningUnknown, isTrue);
 
       // Имя параметра в supported_parameters — не перечень уровней.
       final paramsOnly = ProviderCatalogService.parseEntry(
@@ -183,9 +187,45 @@ void main() {
         },
         connection,
       );
-      expect(paramsOnly.reasoning, isNotNull);
-      expect(paramsOnly.reasoning!.levels, isEmpty);
-      expect(paramsOnly.reasoningUnknown, isFalse);
+      expect(paramsOnly.reasoning, isNull);
+      expect(paramsOnly.reasoningUnknown, isTrue);
+    },
+  );
+
+  test(
+    'T-H3-PARSER-SIX-LEVELS: 6 уровней каталога сохраняются в исходном '
+    'порядке, без усечения и сортировки',
+    () {
+      // Живой каталог Polza (openai/gpt-6-luna): шесть уровней в порядке
+      // max, xhigh, high, medium, low, none. Парсер обязан сохранить
+      // ровно этот порядок (никакой сортировки и ремапа none->off).
+      final entry = ProviderCatalogService.parseEntry(
+        <String, dynamic>{
+          'id': 'openai/gpt-6-luna',
+          'type': 'chat',
+          'top_provider': <String, dynamic>{
+            'reasoning': <String, dynamic>{
+              'mandatory': false,
+              'default_enabled': true,
+              'supported_efforts': <String>[
+                'max', 'xhigh', 'high', 'medium', 'low', 'none',
+              ],
+              'default_effort': 'medium',
+            },
+          },
+        },
+        connection,
+      );
+
+      final r = entry.reasoning;
+      expect(r, isNotNull);
+      expect(
+        r!.levels,
+        <String>['max', 'xhigh', 'high', 'medium', 'low', 'none'],
+      );
+      expect(r.defaultEffort, 'medium');
+      expect(r.mandatory, isFalse);
+      expect(entry.reasoningUnknown, isFalse);
     },
   );
 
@@ -203,10 +243,10 @@ void main() {
     );
 
     expect(entry.contextLength, 128000);
-    // reasoning: true без списка: размышления заявлены, уровней нет —
-    // дефолтный список больше не подставляется.
-    expect(entry.reasoning, isNotNull);
-    expect(entry.reasoning!.levels, isEmpty);
+    // H3: reasoning: true без списка уровней — reasoning null,
+    // уровни неизвестны; дефолтный список не подставляется.
+    expect(entry.reasoning, isNull);
+    expect(entry.reasoningUnknown, isTrue);
     expect(entry.priceIn, isNull);
     expect(entry.priceSource, isNull);
   });

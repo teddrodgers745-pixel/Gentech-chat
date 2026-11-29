@@ -593,9 +593,8 @@ class ChatService {
 
   /// Признак «reasoning обязателен» (mandatory: true) из каталога Polza.
   ///
-  /// Задача 2б прокидывает сюда поле из ActiveModelCapabilities
-  /// (reasoningNoneAllowed). Пока каталог не подключён, блок reasoning
-  /// отправляется как обычно.
+  /// Прокидывается из ActiveModelController (reasoningNoneAllowed) при
+  /// разрешении активной модели.
   static bool Function(String model)? reasoningMandatoryProbe;
 
   static bool _reasoningMandatoryFor(String model) {
@@ -603,6 +602,24 @@ class ChatService {
       return reasoningMandatoryProbe?.call(model) ?? false;
     } catch (_) {
       return false;
+    }
+  }
+
+  /// H3-reasoning-catalog: default_effort каталога для активной модели
+  /// (канонический уровень из reasoningLevels, '' — уровней нет).
+  ///
+  /// Прокидывается из ActiveModelController (_activeReasoningDefault).
+  /// Нужен для mandatory-моделей: пропуск блока reasoning недопустим
+  /// (без блока у провайдера срабатывает поведение модели по умолчанию,
+  /// в том числе reasoning_tokens = 0), поэтому вместо none/off/пустого
+  /// уровня подставляется default_effort каталога.
+  static String Function(String model)? reasoningDefaultProbe;
+
+  static String _reasoningDefaultFor(String model) {
+    try {
+      return reasoningDefaultProbe?.call(model) ?? '';
+    } catch (_) {
+      return '';
     }
   }
 
@@ -653,13 +670,18 @@ class ChatService {
   /// Payload размышлений: выбранный уровень уходит провайдеру КАК ЕСТЬ,
   /// без ремапа (low не превращается в medium, xhigh/max — в high).
   ///
-  /// Выключенный уровень ('off') для Polza — ЯВНЫЙ effort: none, а не
-  /// отсутствие блока: отсутствие блока означает поведение модели по
-  /// умолчанию, не обязательно «выключено». Если каталог объявил
-  /// reasoning обязательным (mandatory), none запрещён — выбор молча не
-  /// подменяется, блок не отправляется и у провайдера срабатывает его
-  /// обязательное поведение по умолчанию. Для не-Polza провайдеров
-  /// контракта none у нас нет — выдумывать поле нельзя.
+  /// H3-reasoning-catalog: уровни даёт ТОЛЬКО каталог активной модели.
+  ///  - пустой уровень / 'off' — блок reasoning НЕ отправляется:
+  ///    отсутствие блока означает поведение модели по умолчанию
+  ///    (reasoning_tokens = 0 у моделей без обязательного reasoning);
+  ///  - 'none' для Polza — ЯВНЫЙ effort: none («рассуждения отключены»).
+  ///    Если каталог объявил reasoning обязательным (mandatory),
+  ///    none/off/пустой уровень ЗАМЕНЯЮТСЯ на default_effort каталога:
+  ///    у mandatory-модели блок reasoning обязан уйти в запрос всегда,
+  ///    а не опускаться. Для не-Polza провайдеров контракт 'none'
+  ///    неизвестен — выдумывать поле нельзя;
+  ///  - валидный уровень каталога — {"reasoning": {"effort": "<level>"}}
+  ///    как есть, включая 'none' для моделей с mandatory: false.
   ///
   /// Адаптивный reasoning (type: adaptive + effort_level) документация
   /// разрешает только моделям с адаптивным мышлением; наш каталог этого
@@ -671,31 +693,57 @@ class ChatService {
     required String? reasoningEffort,
   }) {
     final effort = (reasoningEffort ?? '').trim().toLowerCase();
-    if (effort.isEmpty) return const <String, dynamic>{};
+    final mandatory = _reasoningMandatoryFor(model);
 
-    if (_isPolza(baseUrl)) {
-      if (effort == 'off' || effort == 'none') {
-        if (_reasoningMandatoryFor(model)) {
-          return const <String, dynamic>{};
-        }
+    if (effort.isEmpty || effort == 'off') {
+      if (mandatory) {
+        return _mandatoryDefaultPayload(baseUrl, model);
+      }
+      return const <String, dynamic>{};
+    }
+
+    if (effort == 'none') {
+      if (mandatory) {
+        return _mandatoryDefaultPayload(baseUrl, model);
+      }
+      if (_isPolza(baseUrl)) {
         // none — легальное значение: «рассуждения отключены».
         return <String, dynamic>{
           'reasoning': <String, dynamic>{'effort': 'none'},
         };
       }
+      // Контракт не-Polza провайдеров неизвестен: не выдумываем.
+      return const <String, dynamic>{};
+    }
+
+    if (_isPolza(baseUrl)) {
       return <String, dynamic>{
         'reasoning': <String, dynamic>{'effort': effort},
       };
     }
 
-    if (effort == 'off' || effort == 'none') {
-      // Контракт не-Polza провайдеров неизвестен: не выдумываем.
-      return const <String, dynamic>{};
-    }
-
     // Уровень как есть: нормализацию до ближайшего поддерживаемого
     // выполняет провайдер (документация Polza), не клиент.
     return <String, dynamic>{'reasoning_effort': effort};
+  }
+
+  /// Блок reasoning с default_effort каталога для mandatory-модели
+  /// (H3-reasoning-catalog). Дефолт неизвестен (либо сам равен none/off) —
+  /// блок не отправляется: подменять значение выдуманным нельзя.
+  static Map<String, dynamic> _mandatoryDefaultPayload(
+    String baseUrl,
+    String model,
+  ) {
+    final def = _reasoningDefaultFor(model).trim().toLowerCase();
+    if (def.isEmpty || def == 'none' || def == 'off') {
+      return const <String, dynamic>{};
+    }
+    if (_isPolza(baseUrl)) {
+      return <String, dynamic>{
+        'reasoning': <String, dynamic>{'effort': def},
+      };
+    }
+    return <String, dynamic>{'reasoning_effort': def};
   }
 
   /// Тестовый доступ к payload размышлений.

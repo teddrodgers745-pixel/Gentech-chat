@@ -376,8 +376,13 @@ class AppSettings extends ChangeNotifier {
   /// Уровень размышлений, который уйдёт в следующий POST (Reasoning
   /// Effort). Хранится строкой: значения и список допустимых приходят
   /// из каталога активной модели — здесь не хардкодятся.
-  /// Для ненастроенной модели контроллер выставляет default_effort.
-  String reasoningLevel = 'off';
+  ///
+  /// H3-reasoning-catalog: пустая строка — у модели нет reasoning
+  /// (уровней из каталога нет): в тело запроса ключ "reasoning" не
+  /// добавляется. Значение 'off' больше не выбирается в UI и никогда
+  /// не подставляется контроллером.
+  /// Для моделей с reasoning контроллер выставляет default_effort.
+  String reasoningLevel = '';
 
   /// Выбор пользователя ПО КАЖДОЙ модели (id модели -> уровень).
   /// Используется, когда модель снова становится активной. Если записи
@@ -441,7 +446,7 @@ class AppSettings extends ChangeNotifier {
         p.getBool('isProviderSearchSupported') ?? false;
     // Список допустимых усилий — только из каталога; здесь не валидируем,
     // сохраняем строку как есть (незнакомое значение уходит в запрос).
-    reasoningLevel = p.getString('reasoningLevel') ?? 'off';
+    reasoningLevel = p.getString('reasoningLevel') ?? '';
     final rawByModel = p.getString('reasoningByModel');
     if (rawByModel != null && rawByModel.isNotEmpty) {
       try {
@@ -647,9 +652,13 @@ class AppSettings extends ChangeNotifier {
   /// Вычисленный контроллером уровень для текущей модели — уходит в
   /// следующий POST. Per-model выбор не трогает: это «эффективное»
   /// значение, а не явный выбор пользователя.
+  ///
+  /// H3-reasoning-catalog: пустая строка — легальное значение. При
+  /// переключении на модель без reasoning активный уровень сбрасывается
+  /// в '' и ключ "reasoning" в тело POST не добавляется.
   void applyReasoningLevel(String v) {
     final trimmed = v.trim();
-    if (trimmed.isEmpty || reasoningLevel == trimmed) return;
+    if (reasoningLevel == trimmed) return;
     reasoningLevel = trimmed;
     _persist();
     notifyListeners();

@@ -85,7 +85,11 @@ class _ReasoningSheetState extends State<_ReasoningSheet> {
   static String _describe(String id) {
     switch (id.toLowerCase()) {
       case 'off':
-        return 'Размышления выключены (в запрос уходит none)';
+        // H3-reasoning-catalog: каталог уровни 'off' не перечисляет,
+        // значение сюда попасть не должно; прежнее описание («в запрос
+        // уходит none») было неверным — блок reasoning при 'off' просто
+        // не добавляется в тело запроса.
+        return 'Размышления выключены';
       case 'none':
         return 'Размышления выключены (none)';
       case 'low':

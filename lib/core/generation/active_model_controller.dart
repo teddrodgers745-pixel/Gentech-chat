@@ -44,6 +44,13 @@ import 'user_param_override_store.dart';
 ///    (сырой и нормализованный); короткий id без префикса провайдера
 ///    больше не используется — одноимённые модели не перезаписывают
 ///    друг друга в общем кэше.
+///
+/// H3-reasoning-catalog: уровни мышления приходят ТОЛЬКО из каталога
+/// (CatalogEntry.reasoning.levels, в исходном порядке). Если каталог
+/// уровней не перечислил (reasoning:null, reasoning:true без списка,
+/// только default_effort) — supportsReasoning = false, уровней нет,
+/// капсула «Мышление» остаётся видимой как DISABLED. Никаких базовых
+/// наборов ['off', 'low', 'medium', 'high'] больше не существует.
 class ActiveModelController extends ChangeNotifier {
   /// [SearchCapabilityResolver] пробрасывается снаружи (main.dart /
   /// место создания контроллера); по умолчанию — статический резолвер.
@@ -58,9 +65,13 @@ class ActiveModelController extends ChangeNotifier {
     _presetController.addListener(_onPresetChanged);
     providerCatalog.addListener(_onCatalogChanged);
     // Задача 4: прокидываем признак mandatory в ChatService, чтобы
-    // _buildReasoningPayload не отправлял none/off для моделей, где
-    // каталог объявил reasoning обязательным.
+    // _buildReasoningPayload корректно обрабатывал none/off.
+    // H3-reasoning-catalog: для mandatory-моделей none/off больше не
+    // означает «пропустить блок reasoning» — блок обязателен, вместо
+    // none/off подставляется default_effort каталога
+    // (ChatService.reasoningDefaultProbe).
     ChatService.reasoningMandatoryProbe = _probeReasoningMandatory;
+    ChatService.reasoningDefaultProbe = _probeReasoningDefault;
   }
 
   static const List<String> _videoNameHints = <String>[
@@ -94,13 +105,6 @@ class ActiveModelController extends ChangeNotifier {
     'tts', 'stt', 'embedding', 'music', 'classification',
   };
 
-  /// Базовые уровни размышлений, когда провайдер не сообщил данных:
-  /// капсула «Мышление» остаётся видимой. Значение 'off' означает
-  /// «размышления не запрашиваются» (в тело запроса параметр не идёт).
-  static const List<String> _baseReasoningLevels = <String>[
-    'off', 'low', 'medium', 'high',
-  ];
-
   /// Нормализованный id активной модели, для которой в последний раз
   /// выполнился [_resolve]. Используется [_probeReasoningMandatory].
   static String? _activeReasoningNorm;
@@ -108,6 +112,11 @@ class ActiveModelController extends ChangeNotifier {
   /// Значение reasoningNoneAllowed для активной модели.
   /// false — mandatory: каталог запрещает отключать reasoning.
   static bool _activeReasoningNoneAllowed = true;
+
+  /// H3-reasoning-catalog: default_effort каталога для активной модели
+  /// (канонический уровень из reasoningLevels; '' — уровней нет).
+  /// Используется [_probeReasoningDefault] для ChatService.
+  static String _activeReasoningDefault = '';
 
   /// Проверка «reasoning обязателен» для активной модели (задача 4).
   ///
@@ -129,6 +138,26 @@ class ActiveModelController extends ChangeNotifier {
       return !_activeReasoningNoneAllowed;
     }
     return false;
+  }
+
+  /// H3-reasoning-catalog: default_effort каталога для активной модели.
+  ///
+  /// Вызывается из [ChatService] через [ChatService.reasoningDefaultProbe]
+  /// при построении payload reasoning для mandatory-моделей: пропуск блока
+  /// reasoning недопустим, вместо none/off подставляется дефолт каталога.
+  /// '' — дефолт неизвестен (уровней у модели нет).
+  static String _probeReasoningDefault(String model) {
+    final active = _activeReasoningNorm;
+    if (active == null || active.isEmpty) return '';
+    final norm = ModelIdNormalizer.normalize(model);
+    if (norm.isEmpty) return '';
+    if (norm == active) return _activeReasoningDefault;
+    final short = ModelIdNormalizer.withoutProviderPrefix(norm);
+    final shortActive = ModelIdNormalizer.withoutProviderPrefix(active);
+    if (short.isNotEmpty && short == shortActive) {
+      return _activeReasoningDefault;
+    }
+    return '';
   }
 
   final PresetStore _presetController;
@@ -744,28 +773,31 @@ class ActiveModelController extends ChangeNotifier {
     return existing ?? ModelParameters.unknown();
   }
 
-  /// Согласование сохранённого уровня reasoning с возможностями модели:
-  /// сохранённое значение остаётся, если модель его поддерживает; иначе
-  /// берётся default_effort каталога; иначе первый допустимый уровень.
+  /// Согласование сохранённого уровня reasoning с возможностями модели
+  /// (H3-reasoning-catalog):
+  ///  - levels.isEmpty (каталог не перечислил уровни) — возвращается ''
+  ///    (НЕ 'off'): у модели нет reasoning, в запрос ключ не уходит;
+  ///  - сохранённый пользователем уровень для ЭТОЙ модели, если он входит
+  ///    в levels (регистронезависимо), — каноническая строка из levels;
+  ///  - иначе default_effort каталога, если он входит в levels;
+  ///  - иначе первый уровень каталога.
+  /// 'off' больше никогда не возвращается: уровни даёт только каталог.
   static String _resolveReasoningLevel({
     required List<String> levels,
     required String? saved,
     required String defaultEffort,
   }) {
-    final s = saved?.trim() ?? '';
-    if (s.isNotEmpty) {
-      final sl = s.toLowerCase();
+    if (levels.isEmpty) return '';
+    String? match(String? value) {
+      final v = (value ?? '').trim().toLowerCase();
+      if (v.isEmpty) return null;
       for (final l in levels) {
-        if (l.toLowerCase() == sl) return l;
+        if (l.trim().toLowerCase() == v) return l;
       }
+      return null;
     }
-    final d = defaultEffort.trim();
-    if (d.isNotEmpty) return d;
-    if (levels.isNotEmpty) {
-      final first = levels.first.trim();
-      if (first.isNotEmpty) return first;
-    }
-    return 'off';
+
+    return match(saved) ?? match(defaultEffort) ?? levels.first.trim();
   }
 
   Future<void> _resolve(String modelId) async {
@@ -886,46 +918,47 @@ class ActiveModelController extends ChangeNotifier {
     } catch (_) {}
     final nativeSearch = _supportsNativeSearch(norm);
 
-    // ---- Reasoning ----
+    // ---- Reasoning (H3-reasoning-catalog) ----
+    // Уровни мышления ТОЛЬКО из каталога. Если каталог не перечислил
+    // supported_efforts (reasoning:null, reasoning:true без списка,
+    // только default_effort без перечня) — supportsReasoning = false,
+    // уровней нет, капсула «Мышление» остаётся видимой как DISABLED.
+    // Никаких выдуманных наборов ['off', 'low', 'medium', 'high'].
     final isText = kind == ActiveModelKind.text;
     var supportsReasoning = false;
-    var reasoningLevels = <String>['off'];
-    var reasoningDefault = 'off';
+    var reasoningLevels = const <String>[];
+    var reasoningDefault = '';
     var reasoningNoneAllowed = true;
-    var reasoningSource = 'прежние резолверы';
+    var reasoningSource = 'каталог уровней не перечислил';
 
-    if (isText) {
-      if (entry != null) {
-        final r = entry.reasoning;
-        if (r != null) {
-          final levels = <String>[...r.levels];
-          if (r.mandatory) {
-            levels.removeWhere((l) => l == 'none' || l == 'off');
-          }
-          if (levels.isEmpty && r.defaultEffort.trim().isNotEmpty) {
-            levels.add(r.defaultEffort.trim());
-          }
+    if (isText && entry != null) {
+      final r = entry.reasoning;
+      if (r != null) {
+        final levels = <String>[...r.levels];
+        if (r.mandatory) {
+          // mandatory: отключать reasoning нельзя — 'none'/'off' не
+          // предлагаются пользователю вовсе.
+          levels.removeWhere((l) => l == 'none' || l == 'off');
+        }
+        if (levels.isNotEmpty) {
           supportsReasoning = true;
-          if (levels.isNotEmpty) {
-            reasoningLevels = levels;
-            reasoningSource =
-                'каталог (${entry.capabilitiesSource})'
-                '${r.mandatory ? ', mandatory' : ''}';
-          } else {
-            reasoningLevels = List<String>.of(_baseReasoningLevels);
-            reasoningSource =
-                'каталог (${entry.capabilitiesSource}), уровни не перечислены';
-          }
+          reasoningLevels = levels;
+          // Дефолт — default_effort каталога, если он входит в уровни
+          // (регистронезависимо), иначе первый уровень каталога.
           final def = r.defaultEffort.trim();
-          if (def.isNotEmpty) reasoningDefault = def;
+          String defCanonical = '';
+          for (final l in levels) {
+            if (l.trim().toLowerCase() == def.toLowerCase()) {
+              defCanonical = l;
+              break;
+            }
+          }
+          reasoningDefault =
+              defCanonical.isNotEmpty ? defCanonical : levels.first;
           reasoningNoneAllowed = !r.mandatory;
-        } else if (!entry.reasoningUnknown) {
-          supportsReasoning = false;
-          reasoningLevels = const <String>[];
-          reasoningDefault = '';
-          reasoningNoneAllowed = true;
           reasoningSource =
-              'каталог (${entry.capabilitiesSource}): reasoning отсутствует';
+              'каталог (${entry.capabilitiesSource})'
+              '${r.mandatory ? ', mandatory' : ''}';
         }
       }
     }
@@ -1015,10 +1048,12 @@ class ActiveModelController extends ChangeNotifier {
     }
 
     _publishMergedParams(modelId, params);
-    // Задача 4: фиксируем «mandatory» для активной модели, чтобы
-    // ChatService.reasoningMandatoryProbe отвечал корректно.
+    // Задача 4 + H3: фиксируем «mandatory» и default_effort для активной
+    // модели, чтобы ChatService.reasoningMandatoryProbe и
+    // ChatService.reasoningDefaultProbe отвечали корректно.
     _activeReasoningNorm = norm;
     _activeReasoningNoneAllowed = reasoningNoneAllowed;
+    _activeReasoningDefault = reasoningDefault;
     // G2-media-references: лимит референсов из каталога Polza
     // (parameters.images.max) — единственный источник правды.
     final maxRefs = _maxReferenceImagesFromCatalog(entry);
@@ -1048,9 +1083,11 @@ class ActiveModelController extends ChangeNotifier {
     );
     notifyListeners();
 
-    if (resolvedReasoningLevel.isNotEmpty) {
-      settings.applyReasoningLevel(resolvedReasoningLevel);
-    }
+    // H3: применяем уровень ВСЕГДА, включая пустой. При переключении на
+    // модель без reasoning активный уровень сбрасывается в '' и в
+    // GenerationRequest.reasoningEffort уходит null — ключ "reasoning"
+    // в тело POST /v1/chat/completions не добавляется.
+    settings.applyReasoningLevel(resolvedReasoningLevel);
   }
 
   /// Параметры генерации из записи каталога подключения

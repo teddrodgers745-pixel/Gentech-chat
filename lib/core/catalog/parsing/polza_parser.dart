@@ -34,9 +34,10 @@ import 'reasoning_levels.dart';
 ///    'output_formats' (List<String> из parameters.output_format).
 ///
 /// Уровни размышлений НЕ подставляются «всем моделям одинаково»: если
-/// провайдер не перечислил уровни, парсер возвращает unknown=true, чтобы
+/// провайдер не перечислил уровни (в том числе reasoning:true без списка
+/// либо только default_effort), парсер возвращает unknown=true, чтобы
 /// резолвер модели использовал собственные источники, а не выдуманный
-/// набор ['off', 'high'].
+/// набор уровней. Список уровней даёт ТОЛЬКО каталог.
 ///
 /// Битые значения приводятся к null/пустым спискам, разбор одной записи
 /// никогда не роняет остальные. Запись без идентификатора отбрасывается.
@@ -46,18 +47,6 @@ abstract final class PolzaParser {
     'chat', 'image', 'video', 'tts', 'stt', 'embedding', 'music',
     'classification',
   };
-
-  /// Уровни размышлений по умолчанию — применяются ТОЛЬКО когда провайдер
-  /// явно заявил поддержку reasoning, но не перечислил уровни НИГДЕ
-  /// (ни reasoning.supported_efforts, ни capabilities.reasoning_effort).
-  static const List<String> defaultReasoningLevels = <String>[
-    'off', 'low', 'medium', 'high',
-  ];
-
-  /// Базовые уровни, когда reasoning заявлен только в supported_parameters.
-  static const List<String> supportedParamsReasoningLevels = <String>[
-    'off', 'low', 'medium', 'high',
-  ];
 
   /// Разбирает полный ответ каталога. Записи без идентификатора
   /// и битые записи пропускаются.
@@ -188,9 +177,11 @@ abstract final class PolzaParser {
   /// `capabilities.reasoning_effort.values` (top_provider и providers[]).
   ///
   /// Возвращает (reasoning, unknown):
-  ///  - reasoning != null — уровни найдены (supported_efforts / capabilities
-  ///    / default_effort);
-  ///  - unknown = true — уровни у провайдера неизвестны: подставлять
+  ///  - reasoning != null — каталог перечислил уровни (supported_efforts /
+  ///    capabilities); уровни сохраняются в исходном порядке каталога;
+  ///  - unknown = true — уровни у провайдера неизвестны либо не перечислены
+  ///    (в том числе reasoning:true без списка, только default_effort без
+  ///    перечня, только имя параметра в supported_parameters): подставлять
   ///    одинаковый набор всем моделям нельзя, резолвер разберётся сам;
   ///  - unknown = false, reasoning = null — провайдер явно заявил, что
   ///    reasoning не поддерживается.
@@ -265,21 +256,9 @@ abstract final class PolzaParser {
       );
     }
 
-    // Уровней нет, но провайдер назвал уровень по умолчанию — используем его.
-    if (def.isNotEmpty) {
-      return (
-        CatalogReasoning(
-          levels: normalizeReasoningLevels(
-            <String>[def],
-            mandatory: mandatory,
-          ),
-          defaultEffort: normalizeReasoningEffort(def),
-          mandatory: mandatory,
-        ),
-        false,
-      );
-    }
-
+    // H3-reasoning-catalog: уровней нет — уровней НЕ создаём, даже если
+    // провайдер назвал только default_effort. Один уровень «из воздуха» —
+    // это не перечень каталога: капсула «Мышление» останется неактивной.
     final declared = modelReasoning != null ||
         tpReasoning != null ||
         paramReasoning != null ||
