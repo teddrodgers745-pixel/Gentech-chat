@@ -9,12 +9,22 @@
 // пользовательские сообщения не сканируются.
 // F5-T-GALLERY-DEDUP: один и тот же URL в галерее единожды.
 // F5-T-GALLERY-NEWEST-FIRST: медиа свежего чата выше.
+//
+// J3-download-mediastore: сохранение картинки из чата
+// (saveChatImageToDevice) регистрирует её в системной галерее
+// (MediaStore) через подменяемый хук saveToGalleryHook.
 
+import 'dart:convert';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gentech_chat/app_state.dart';
 import 'package:gentech_chat/core/models/message_part.dart';
+import 'package:gentech_chat/core/utils/device_media_saver.dart';
 import 'package:gentech_chat/features/gallery/generated_media_collector.dart';
 import 'package:gentech_chat/models/chat_message.dart';
+import 'package:gentech_chat/widgets/message_view.dart';
 
 void main() {
   tearDown(() {
@@ -137,4 +147,69 @@ void main() {
       expect(items.last.path, 'https://cdn.example.com/old.png');
     },
   );
+
+  testWidgets(
+    'J3-T-IMAGE-GALLERY: сохранение картинки из чата регистрирует её '
+    'в системной галерее (MediaStore)',
+    (tester) async {
+      // Мок хука MediaStore: путь сохранения обязан уведомлять галерею.
+      Uint8List? hookedBytes;
+      bool? hookedIsVideo;
+      String? hookedName;
+      final originalHook = saveToGalleryHook;
+      addTearDown(() => saveToGalleryHook = originalHook);
+      saveToGalleryHook =
+          (bytes, {required fileName, required isVideo}) async {
+        hookedBytes = bytes;
+        hookedIsVideo = isVideo;
+        hookedName = fileName;
+        return true;
+      };
+
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => Center(
+              child: TextButton(
+                onPressed: () =>
+                    saveChatImageToDevice(context, _fixtureImageDataUrl()),
+                child: const Text('save'),
+              ),
+            ),
+          ),
+        ),
+      ));
+
+      await tester.tap(find.text('save'));
+      await tester.runAsync(() async {
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+      });
+      for (var i = 0;
+          i < 12 &&
+              find
+                  .textContaining('Изображение сохранено в галерею')
+                  .evaluate()
+                  .isEmpty;
+          i++) {
+        await tester.pump(const Duration(milliseconds: 120));
+      }
+      await tester.pump(const Duration(milliseconds: 200));
+
+      expect(hookedIsVideo, isFalse,
+          reason: 'путь сохранения картинки обязан уведомлять системную '
+              'галерею (MediaStore)');
+      expect(hookedBytes, isNotNull,
+          reason: 'в галерею уходят реальные байты картинки');
+      expect(hookedName, startsWith('img_'),
+          reason: 'имя файла сохраняется для записи в галерею');
+      expect(find.textContaining('Изображение сохранено в галерею'),
+          findsOneWidget,
+          reason: 'картинка появляется в галерее системы');
+    },
+  );
 }
+
+/// data:image — один из источников _PartImage (как отдаёт медиа-
+/// генерация); сохранение не должно зависеть от сети/диска.
+String _fixtureImageDataUrl() =>
+    'data:image/png;base64,${base64Encode(List<int>.filled(48, 9))}';

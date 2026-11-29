@@ -4,7 +4,6 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
@@ -13,6 +12,7 @@ import 'package:share_plus/share_plus.dart';
 import 'package:video_player/video_player.dart';
 
 import '../app_state.dart';
+import '../core/utils/device_media_saver.dart';
 import '../theme.dart';
 
 /// ЕДИНЫЙ видеоплеер приложения (G1-video-player): один код и один дизайн
@@ -36,8 +36,8 @@ import '../theme.dart';
 ///    загрузка ТОГО ЖЕ источника, без новой генерации — по духу
 ///    F1/_RetryableNetworkImage) и с кнопками «Скачать»/«Поделиться»,
 ///    чтобы видео можно было забрать даже без воспроизведения;
-///  - скачивание (Downloads / FilePicker / Documents) и системный шаринг
-///    через share_plus.
+///  - скачивание (галерея MediaStore / Downloads / FilePicker /
+///    Documents) и системный шаринг через share_plus.
 ///
 /// Контролы появляются по тапу и угасают через 4 секунды во время
 /// воспроизведения; на паузе остаются видимыми.
@@ -58,6 +58,10 @@ import '../theme.dart';
 /// утверждения верны. Здесь textStyle без weight — тот же
 /// provably-безопасный путь, что у fontStyle(...) без weight в
 /// RichMarkdown/MessageView (f3/f4 зелёные). Смотри fix_notes.
+///
+/// J3-download-mediastore: скачивание регистрирует видео в системной
+/// галерее (insert в MediaStore через gal) — файл виден в галерее сразу;
+/// при недоступной галерее — фолбэки и честное сообщение.
 class VideoPlayerCard extends StatefulWidget {
   const VideoPlayerCard({super.key, required this.source, this.fullscreen = false});
 
@@ -868,9 +872,13 @@ Future<Uint8List> readVideoBytes(String source) async {
 }
 
 /// Сохраняет видео на устройство с видимым состоянием:
-/// «Сохранение видео…» -> «Видео сохранено: …» либо «Не удалось…».
-/// Порядок: Downloads (Android) -> системный диалог сохранения
-/// (FilePicker) -> Downloads/Documents через path_provider.
+/// «Сохранение видео…» -> подтверждение либо «Не удалось…».
+///
+/// J3-download-mediastore: приоритет — системная галерея (insert в
+/// MediaStore через gal): файл виден в галерее сразу, без
+/// пересканирования. При недоступной галерее — прежние фолбэки
+/// (raw Downloads -> FilePicker -> Downloads/Documents) и честное
+/// сообщение «…в галерею не добавлено», а не ложное обещание.
 Future<void> saveVideoToDevice(BuildContext context, String source) async {
   final messenger = ScaffoldMessenger.maybeOf(context);
   void snack(String text) {
@@ -891,49 +899,15 @@ Future<void> saveVideoToDevice(BuildContext context, String source) async {
     if (bytes.isEmpty) throw Exception('Пустой файл');
     final fileName =
         'vid_${DateTime.now().millisecondsSinceEpoch}${videoExtFor(s)}';
-    var savedPath = '';
 
-    if (Platform.isAndroid) {
-      try {
-        final dlDir = Directory('/storage/emulated/0/Download');
-        if (await dlDir.exists()) {
-          final outFile = File('${dlDir.path}/$fileName');
-          await outFile.writeAsBytes(bytes, flush: true);
-          savedPath = outFile.path;
-        }
-      } catch (_) {
-        savedPath = '';
-      }
-    }
-
-    if (savedPath.isEmpty) {
-      try {
-        final picked = await FilePicker.platform.saveFile(
-          dialogTitle: 'Сохранить видео',
-          fileName: fileName,
-          type: FileType.video,
-          bytes: bytes,
-        );
-        if (picked != null && picked.isNotEmpty) {
-          final f = File(picked);
-          if (!await f.exists() || await f.length() == 0) {
-            await f.writeAsBytes(bytes, flush: true);
-          }
-          savedPath = picked;
-        }
-      } catch (_) {
-        savedPath = '';
-      }
-    }
-
-    if (savedPath.isEmpty) {
-      final dir = await getDownloadsDirectory() ??
-          await getApplicationDocumentsDirectory();
-      final outFile = File('${dir.path}/$fileName');
-      await outFile.writeAsBytes(bytes, flush: true);
-      savedPath = outFile.path;
-    }
-    snack('Видео сохранено: $fileName');
+    final res = await saveVideoBytesToDevice(
+      bytes: bytes,
+      fileName: fileName,
+    );
+    if (!res.saved) throw Exception('Сохранение не удалось');
+    snack(res.inGallery
+        ? 'Видео сохранено в галерею: $fileName'
+        : 'Видео сохранено: $fileName (в галерею не добавлено)');
   } catch (_) {
     snack('Не удалось сохранить видео');
   }

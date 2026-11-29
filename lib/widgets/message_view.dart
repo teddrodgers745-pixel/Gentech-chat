@@ -21,14 +21,13 @@ import 'package:url_launcher/url_launcher.dart';
 // ignore: unused_import
 import 'package:video_player/video_player.dart';
 
-import 'package:file_picker/file_picker.dart';
 import 'package:http/http.dart' as http;
-import 'package:path_provider/path_provider.dart';
 
 import '../app_state.dart';
 import '../core/generation/async_job_executor.dart';
 // ignore: unused_import
 import '../core/utils/currency_format.dart';
+import '../core/utils/device_media_saver.dart';
 import '../core/utils/reasoning_mapper.dart';
 import '../core/models/gen_error_mapper.dart';
 import '../core/models/message_part.dart';
@@ -341,7 +340,7 @@ class MessageView extends StatelessWidget {
                   ),
               ],
             ),
-          ],
+          ),
         ),
       ),
     ];
@@ -989,7 +988,7 @@ class _PartImage extends StatelessWidget {
 /// Сетевое изображение с повторной ЗАГРУЗКОЙ (F1-retry-resume, п.3):
 /// опрос задачи завершился (completed), но сам URL картинки временно
 /// недоступен (DNS/таймаут/обрыв). Карточка НЕ запускает новую генерацию —
-/// только повторную загрузку ТОГО ЖЕ URL с нарастающей паузой
+/// только повторную ЗАГРУЗКУ ТОГО ЖЕ URL с нарастающей паузой
 /// (2/4/8/15/30/60/120 секунд) и кнопкой ручного повтора. Когда сеть
 /// восстанавливается, картинка появляется сама — без нового списания.
 class _RetryableNetworkImage extends StatefulWidget {
@@ -1094,8 +1093,9 @@ class _RetryableNetworkImageState extends State<_RetryableNetworkImage> {
   }
 }
 
-/// Оверлей-кнопки изображения в чате: «Скачать» (share_plus: системный
-/// диалог позволяет сохранить файл в «Загрузки») и «В галерею».
+/// Оверлей-кнопки изображения в чате: «Скачать» (сохраняет с
+/// регистрацией в системной галерее — J3-download-mediastore) и
+/// «В галерею» (внутренняя галерея артефактов).
 class _ImageActions extends StatelessWidget {
   final String source;
   final Palette p;
@@ -1122,7 +1122,7 @@ class _ImageActions extends StatelessWidget {
             _circleButton(
               tooltip: 'Скачать',
               icon: Icons.download,
-              onTap: () => _saveChatImage(context, source),
+              onTap: () => saveChatImageToDevice(context, source),
             ),
           const SizedBox(width: 6),
           _circleButton(
@@ -1175,7 +1175,7 @@ void _openFullscreenImage(BuildContext context, String source) {
             IconButton(
               tooltip: 'Скачать',
               icon: const Icon(Icons.download),
-              onPressed: () => _saveChatImage(ctx, s),
+              onPressed: () => saveChatImageToDevice(ctx, s),
             ),
           ],
         ),
@@ -1219,8 +1219,13 @@ Widget _buildFullscreenImageWidget(String s) {
   return Image.file(File(path), fit: BoxFit.contain);
 }
 
-/// Физически сохраняет изображение в папку Downloads (или через FilePicker).
-Future<void> _saveChatImage(BuildContext context, String source) async {
+/// Физически сохраняет изображение и регистрирует его в системной
+/// галерее (MediaStore) — J3-download-mediastore: раньше байты писались
+/// raw-файлом в Downloads без уведомления MediaStore, и галерея системы
+/// файл не показывала. Теперь приоритет — insert в MediaStore (gal);
+/// при недоступной галерее — прежние фолбэки (Downloads/FilePicker/
+/// path_provider) и честное сообщение «в галерею не добавлено».
+Future<void> saveChatImageToDevice(BuildContext context, String source) async {
   final messenger = ScaffoldMessenger.maybeOf(context);
   void snack(String text) {
     messenger?.hideCurrentSnackBar();
@@ -1255,45 +1260,14 @@ Future<void> _saveChatImage(BuildContext context, String source) async {
     final fileName =
         'img_${DateTime.now().millisecondsSinceEpoch}${_imageExtFor(s)}';
 
-    var saved = false;
-    if (Platform.isAndroid) {
-      try {
-        final dlDir = Directory('/storage/emulated/0/Download');
-        if (await dlDir.exists()) {
-          final outFile = File('${dlDir.path}/$fileName');
-          await outFile.writeAsBytes(bytes, flush: true);
-          saved = true;
-          snack('Сохранено в Загрузки: $fileName');
-        }
-      } catch (_) {
-        saved = false;
-      }
-    }
-
-    if (!saved) {
-      final savedPath = await FilePicker.platform.saveFile(
-        dialogTitle: 'Сохранить изображение',
-        fileName: fileName,
-        type: FileType.image,
-        bytes: bytes,
-      );
-      if (savedPath != null && savedPath.isNotEmpty) {
-        final f = File(savedPath);
-        if (!await f.exists() || await f.length() == 0) {
-          await f.writeAsBytes(bytes, flush: true);
-        }
-        saved = true;
-        snack('Сохранено в Загрузки');
-      }
-    }
-
-    if (!saved) {
-      final dir = (await getDownloadsDirectory()) ??
-          await getApplicationDocumentsDirectory();
-      final outFile = File('${dir.path}/$fileName');
-      await outFile.writeAsBytes(bytes, flush: true);
-      snack('Сохранено: ${outFile.path}');
-    }
+    final res = await saveImageBytesToDevice(
+      bytes: bytes,
+      fileName: fileName,
+    );
+    if (!res.saved) throw Exception('Сохранение не удалось');
+    snack(res.inGallery
+        ? 'Изображение сохранено в галерею: $fileName'
+        : 'Изображение сохранено: $fileName (в галерею не добавлено)');
   } catch (_) {
     snack('Не удалось сохранить изображение');
   }

@@ -31,12 +31,9 @@
 //     виджет-тестах сеть заглушена binding'ом (HTTP 400 на всё), попытка
 //     загрузки шрифта кидала необработанное исключение «Failed to load font ...»
 //     — оно падает на ТЕКУЩИЙ тест, даже если инициировано более ранним
-//     тестом файла (исключение «after the test had completed»
-//     атрибутируется выполняющемуся тесту). Исправлено в
-//     lib/widgets/video_player_card.dart: моно-подписи имени файла без
-//     weight-варианта (fontStyle без weight provably безопасен — те же
-//     вызовы в f3/f4 зелёные; weight-варианты у fontStyle в
-//     виджет-тестированном коде ранее нигде не использовались).
+//     тестом файла. Исправлено в lib/widgets/video_player_card.dart:
+//     моно-подписи имени файла без weight-варианта (fontStyle без weight
+//     provably безопасен — те же вызовы в f3/f4 зелёные).
 //  2) G1-T-VIDEO-FULLSCREEN: после завершения перехода Navigator
 //     помечает накрытый маршрут offstage (opaque MaterialPageRoute),
 //     а find.byType по умолчанию пропускает offstage-поддеревья —
@@ -46,171 +43,18 @@
 //     новая плашка показывается только после exit-анимации первой
 //     (~250 мс). Одного pump() мало — прокачиваем часы до появления.
 //
-// G1-fix-tests (CI 46057354306, heal2 не помог — «Run tests»:
-// 73 passed, 6 failed, все 6 из этого файла). Корень — НЕ плеер и НЕ
-// файлы фреймворка (test/src/binding.dart в стеке — это ФРЕЙМВОРК,
-// не репо), а google_fonts, который в тестах грузит шрифт из сети:
-//  1) google_fonts: TestWidgetsFlutterBinding глушит HTTP (любой запрос
-//     -> 400). google_fonts не находит JetBrainsMono-Regular в assets,
-//     идёт за ним в сеть, получает 400 и кидает «Failed to load font
-//     with url: https://fonts.gstatic.com/...» из fire-and-forget future
-//     (loadFontIfNecessary вызывается через .then(...) без onError) —
-//     НЕОБРАБОТАННОЕ async-исключение роняет любой тест, выполняющийся
-//     в момент всплытия исключения (в т.ч. после его завершения).
-//     Исправление по докам google_fonts (Testing): в main() ДО первого
-//     pump запрещаем runtime-загрузку шрифтов:
-//     GoogleFonts.config.allowRuntimeFetching = false. Это настройка
-//     ТОЛЬКО тестового процесса; загрузка шрифтов из сети на телефоне
-//     (прод) сохраняется. По исходникам google_fonts 6.2.x при
-//     запрещённом runtime-fetching печатается предупреждение и загрузка
-//     просто НЕ ПРЕДПРИНИМАЕТСЯ (без исключения) — сеть в тестах больше
-//     не трогается вовсе, источник необработанных исключений исчезает.
-//  2) G1-T-VIDEO-DOWNLOAD (test:350, «Found 0 widgets ... Видео
-//     сохранено»): две проблемы фикстуры.
-//     а) Мок path_provider отвечал на метод «getDownloadsDirectory», а
-//        реальный метод канала «plugins.flutter.io/path_provider» —
-//        «getDownloadsPath»: мок возвращал _tempDir.path на ЛЮБОЙ
-//        метод, и файл «скачивания» записывался мимо каталога Downloads.
-//        Исправлено имя метода в моке.
-//     б) Поток saveVideoToDevice упирается в FilePicker.platform.saveFile:
-//        на Linux-хосте CI это запуск внешнего диалогового процесса
-//        (zenity-семейство) — РЕАЛЬНЫЙ I/O, который не разрешается в
-//        fake-async вне окон tester.runAsync. Единственного окна 300 мс
-//        недостаточно: await «зависает», до fallback-записи в Downloads
-//        и второй плашки дело не доходит (Found 0). Внутри цикла
-//        прокачки добавлены порции реального времени (runAsync), а
-//        метод-канал file_picker замокан синхронным «отменой выбора»
-//        (null) — для платформ, где saveFile идёт через channel.
+// G1-fix-tests: google_fonts загружал шрифт из сети — исправлено флагом
+// GoogleFonts.config.allowRuntimeFetching = false (см. main() ниже) и
+// детерминированные моки path_provider/file_picker.
 //
-// G1-fix-tests-heal2 (CI 46133475467: после heal1 с шрифтами разобрались
-// — PLAY-PAUSE/FULLSCREEN/SHARE/GALLERY зелёные — но REPLAY и DOWNLOAD
-// всё ещё падают, теперь уже на собственных утверждениях; шрифтовых
-// исключений в логе больше нет):
-//  1) G1-T-VIDEO-REPLAY («Found 0 widgets with icon U+F00FC»):
-//     видео_плеер доставляет события платформы АСИНХРОННО (микротаски),
-//     а tester.pump() рендерит кадр синхронно в момент вызова —
-//     значение контроллера, обновлённое событием completed, попадает в
-//     кадр только на СЛЕДУЮЩУЮ прокачку (контраст: PLAY-PAUSE проходит —
-//     там setState вызывается синхронно из тапа ДО pump; в _pumpReady
-//     события initialized доехали именно благодаря второму pump).
-//     Исправление фикстуры: событие completed фейк-платформы теперь
-//     несёт duration И position (= 30 с) — как реальная платформа,
-//     где к моменту completed позиция равна длительности; карточка
-//     показывает replay по ИНВАРИАНТУ «позиция >= длительность»
-//     (v.isCompleted || v.position >= v.duration в _centerButton),
-//     а проверка выполняется циклом прокачки до появления иконки.
-//  2) G1-T-VIDEO-DOWNLOAD («Found 0 widgets ... Видео сохранено»):
-//     поток скачивания в fake-async suspend-ится на КАЖДОМ реальном
-//     I/O (чтение исходника, запись в Downloads) и на
-//     FilePicker.platform.saveFile; прежние окна (300 мс + 12×80 мс)
-//     на CI-машине не гарантировали завершение всей цепочки до
-//     финального expect. Исправление фикстуры: канал file_picker
-//     замокан под ОБЕИМИ известными именами канала плагина
-//     («...filepick» и «...filepicker») — синхронный «отказ от выбора»
-//     (null) для любой платформы, где saveFile идёт через channel;
-//     цикл прокачки расширен (24 итерации: pump 150 мс fake-времени —
-//     прокачка exit/enter-анимаций второй плашки — плюс окно 150 мс
-//     реального времени на реальный I/O); после цикла добавлена
-//     финальная прокачка до завершения анимаций. Проверяемое поведение
-//     не меняется: тап «Скачать» -> «Сохранение видео…» -> файл в
-//     каталоге Downloads -> плашка «Видео сохранено: …».
-//
-// G1-fix-analyze (CI 46134313665, шаг Analyze Code: 1 error + 2 info):
-//  Правка G1-fix-tests-heal2 передавала в vpi.VideoEvent именованный
-//  параметр `position:` — у VideoEvent в video_player_platform_interface
-//  ТАКОГО ПАРАМЕТРА НЕТ (конструктор принимает только eventType,
-//  duration, size, rotationCorrection, buffered, isPlaying —
-//  pub.dev/docs 6.7.x), тест не компилировался:
-//  «The named parameter 'position' isn't defined». Параметр убран —
-//  поведение replay от этого НЕ зависит: video_player в собственном
-//  eventListener при событии completed сам обновляет VideoPlayerValue:
-//  position = value.duration И isCompleted = true (см.
-//  packages/video_player/lib/video_player.dart), а карточка показывает
-//  replay по инварианту «v.isCompleted || v.position >= v.duration».
-//  Заодно закрыты два info prefer_const_constructors в _FakeVideoPlatform:
-//  Duration(seconds: 30) и Size(640, 360) — const-значения (const
-//  допустим у аргументов, хотя сам VideoEvent не const-конструктор).
-//
-// G1-fix-analyze-heal1 (CI 46139518808, упал шаг Run tests — единственный
-// красный: G1-T-VIDEO-DOWNLOAD, «Found 0 widgets with text containing
-// "Видео сохранено"» на строке 510; правка G1-fix-analyze касалась
-// только _FakeVideoPlatform и на DOWNLOAD не влияла):
-//  Диагноз. Поток saveVideoToDevice после отказа FilePicker уходит в
-//  fallback: getDownloadsDirectory() ?? getApplicationDocumentsDirectory().
-//  В тестовом окружении на Linux-хосте flutter tool регистрирует
-//  dartPluginClass пакета path_provider_linux (PathProviderLinux):
-//  он читает xdg-конфиги хоста МИМО метод-канала, поэтому канальный
-//  мок 'plugins.flutter.io/path_provider' на каталоги НЕ применяется.
-//  На CI-раннере xdg-каталоги (user-dirs.dirs) отсутствуют:
-//  getDownloadsPath даёт null, getApplicationDocumentsPath даёт null —
-//  path_provider кидает MissingPlatformDirectoryException, outer catch
-//  показывает «Не удалось сохранить видео», а подтверждения «Видео
-//  сохранено: …» нет (Found 0). Доказательство из лога: канальный мок
-//  уже отвечал _tempDir.path на ЛЮБОЙ метод — если бы getDownloads-
-//  Directory() шёл через канал, fallback-запись состоялась бы и плашка
-//  появилась; значит путь обходил канал (dartPluginClass).
-//  Фикс фикстуры (детерминизм без зависимости от хост-машины):
-//   1) PathProviderPlatform.instance подменяется на _FakePathProvider,
-//      который для getDownloadsPath/getApplicationDocumentsPath (а
-//      также временного/поддержки путей) возвращает подготовленный
-//      dlDir: fallback-запись гарантированно попадает в каталог
-//      Downloads теста. Прежний экземпляр восстанавливается
-//      (addTearDown) — соседи по файлу не затронуты.
-//   2) Мок канала file_picker на метод saveFile возвращает реальный
-//      путь внутри dlDir (имя файла берётся из аргументов вызова) —
-//      основной путь сохранения (FilePicker) доводит поток до той же
-//      плашки, где saveFile канальный; остальные методы по-прежнему
-//      отвечают null («отмена выбора») — поток уходит в fallback,
-//      теперь тоже детерминированный.
-//
-// H2-player (значок паузы + кнопка полного экрана):
-//  - H2-T-PAUSE-FADE: значок паузы/воспроизведения исчезает примерно
-//    за полсекунды воспроизведения (задержка 300 мс + затухание
-//    AnimatedOpacity 200 мс, ключ g1_center_fade); на паузе значок
-//    появляется снова и остаётся; таймеры снимаются на паузе и при
-//    dispose (нет утечек, нет setState после dispose).
-//  - H2-T-FULLSCREEN-BUTTON: кнопка полного экрана есть справа внизу
-//    плеера (правее строки времени, у правого края).
-//  - H2-T-FULLSCREEN-OPENS: тап по кнопке открывает полноэкранную
-//    страницу в ландшафтной ориентации; выход кнопкой «Свернуть»
-//    возвращает прежнюю (портретную) ориентацию. Ориентация
-//    проверяется через подмену хука setPreferredOrientationsHook
-//    (тот же паттерн, что shareFilesHook) — системный канал
-//    'flutter/platform' в тестовом окружении недоступен, а SystemChrome
-//    без мока кидал бы MissingPluginException из dispose страницы.
-//
-// H2-player-heal1 (CI 46175981442, упал шаг Run tests — единственный
-// красный: H2-T-PAUSE-FADE, «Expected: not contains 'pause' /
-// Actual: ['create', 'pause', 'play']»):
-//  Абсолютное утверждение `isNot(contains('pause'))` требовало, чтобы
-//  платформа вообще не получала pause за весь тест. Затухание значка
-//  при этом ДЕМОНСТРИРОВАЛОСЬ корректно (оба предшествующих
-//  утверждения зелёные: opacity == 0.0 при продолжающемся
-//  воспроизведении), а фиктивный pause был зафиксирован платформой ДО
-//  play — вне логики затухания карточки: в
-//  lib/widgets/video_player_card.dart нет ни одного вызова pause в
-//  путях инициализации и затухания (_initController/_showControls/
-//  _onTick/центральный таймер затухания не обращаются к контроллеру
-//  вовсе); единственные pause в карточке — явный пользовательский
-//  (_onVideoTap при isPlaying) и пауза перед уходом в полный экран
-//  (_openFullscreen). Строгий assert ловил служебный вызов
-//  video_player, не относящийся к проверяемому поведению. Проверка
-//  сделана относительной и семантической (см. тело теста): за окно
-//  затухания НЕ появляется НОВЫХ pause, а значок после затухания
-//  остаётся в дереве иконкой паузы (isPlaying == true) — видео
-//  продолжает играть.
-//
-// J2-gallery-video (портретный путь галереи + центрирование полного
-// экрана):
-//  - G1-T-GALLERY-VIDEO-OPENS-PLAYER переведён на новый контракт:
-//    тап по видео-плитке галереи открывает ПОРТРЕТНЫЙ просмотр
-//    (единый VideoPlayerCard, ландшафт не форсируется), полный экран —
-//    кнопкой «На весь экран» (J2-T-* тесты — в
-//    test/j2_gallery_video_test.dart);
-//  - полноэкранная страница больше не смещает видео: AppBar/SafeArea
-//    перед Center центрировали видео в области НИЖЕ AppBar; теперь
-//    видеослой занимает весь экран (Positioned.fill), а имя и кнопки
-//    скачивания/шеринга — оверлеем в SafeArea.
+// J3-download-mediastore: скачивание уведомляет системную галерею
+// (MediaStore). Хук saveToGalleryHook (core/utils/device_media_saver.dart,
+// прод — пакет gal) подменяется моком:
+//  - J3-T-VIDEO-GALLERY: путь сохранения вызывает хук (isVideo: true,
+//    байты не пустые), подтверждение «Видео сохранено в галерею»;
+//  - J3-T-VIDEO-FALLBACK: галерея недоступна (хук false) — файл всё
+//    равно записан на диск, а сообщение честное («в галерею не
+//    добавлено»), а не ложное обещание «в галерее».
 
 import 'dart:async';
 import 'dart:io';
@@ -229,6 +73,7 @@ import 'package:video_player_platform_interface/video_player_platform_interface.
 
 import 'package:gentech_chat/app_state.dart';
 import 'package:gentech_chat/core/models/message_part.dart';
+import 'package:gentech_chat/core/utils/device_media_saver.dart';
 import 'package:gentech_chat/features/gallery/artifacts_gallery_screen.dart';
 import 'package:gentech_chat/models/chat_message.dart';
 import 'package:gentech_chat/widgets/video_player_card.dart';
@@ -270,17 +115,6 @@ class _FakeVideoPlatform extends vpi.VideoPlayerPlatform {
   }
 
   /// Платформа сообщает «воспроизведение дошло до конца».
-  ///
-  /// G1-fix-analyze: у vpi.VideoEvent (video_player_platform_interface)
-  /// НЕТ именованного параметра `position` — прежняя правка передавала
-  /// `position:` и файл не компилировался (CI 46134313665,
-  /// undefined_named_parameter). Событию completed достаточно
-  /// eventType + duration: сам video_player при получении completed
-  /// обновляет VideoPlayerValue — position = duration и isCompleted =
-  /// true (eventListener в video_player/lib/video_player.dart) —
-  /// карточка показывает replay по инварианту
-  /// «v.isCompleted || v.position >= v.duration» независимо от того,
-  /// какая из двух веток сработала.
   void complete(int playerId) {
     _events[playerId]?.add(vpi.VideoEvent(
       eventType: vpi.VideoEventType.completed,
@@ -332,14 +166,6 @@ class _FakeVideoPlatform extends vpi.VideoPlayerPlatform {
 
 /// Фейк платформенного интерфейса path_provider: все запрашиваемые
 /// каталоги — подготовленный каталог теста.
-///
-/// G1-fix-analyze-heal1: на Linux-хосте flutter tool регистрирует
-/// dartPluginClass path_provider_linux (PathProviderLinux), который
-/// читает xdg-конфиги хоста МИМО метод-канала — канальный мок на
-/// каталоги не применяется, а на CI-раннере xdg-каталоги отсутствуют
-/// (null -> MissingPlatformDirectoryException -> «Не удалось сохранить
-/// видео»). Подмена singleton даёт детерминированный каталог загрузок
-/// независимо от состояния хост-машины.
 class _FakePathProvider extends PathProviderPlatform {
   final String dir;
 
@@ -386,11 +212,6 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   // G1-fix-tests: google_fonts в виджет-тестах НЕ должен ходить в сеть.
-  // Binding глушит HTTP (400 на всё), попытка догрузить шрифт из сети
-  // кидала необработанное исключение, ронявшее тесты файла. Флаг
-  // ставится ДО первого pump, один раз на процесс тестов (см.
-  // доки google_fonts, раздел Testing). Поведение приложения на
-  // телефоне не меняется — это настройка только тестов.
   GoogleFonts.config.allowRuntimeFetching = false;
 
   setUp(() async {
@@ -457,11 +278,6 @@ void main() {
       );
 
       // Платформа сообщает: воспроизведение дошло до конца.
-      //
-      // G1-fix-tests-heal2: события платформы доставляются контроллеру
-      // асинхронно (микротаски), а pump() рисует кадр синхронно —
-      // обновлённое значение попадает в дерево на следующей прокачке.
-      // Прокачиваем часы до появления иконки повтора.
       fake.complete(0);
       var replayShown = false;
       for (var i = 0; i < 12 && !replayShown; i++) {
@@ -473,8 +289,6 @@ void main() {
           reason: 'после конца видео предлагается повтор');
 
       // Тап по видео — повтор с начала, а не «второй тап — стоп».
-      // seekTo/play — асинхронные вызовы платформы: прокачиваем до
-      // фиксации обоих вызовов в фейке.
       await tester.tap(find.byKey(const ValueKey('g1_video_tap_area')));
       var replayed = false;
       for (var i = 0; i < 12 && !replayed; i++) {
@@ -510,11 +324,6 @@ void main() {
 
       expect(find.byKey(const ValueKey('g1_fullscreen_video')), findsOneWidget,
           reason: 'полноэкранный плеер открыт');
-      // G1-video-player-heal2: после завершения перехода Navigator
-      // помечает накрытый маршрут offstage, а find.byType по умолчанию
-      // пропускает offstage-поддеревья (Found 1 вместо 2 в CI). Оба
-      // плеера считаем с skipOffstage: false: исходный (карточка чата)
-      // + полноэкранный — тот же единый виджет, а не вторая реализация.
       expect(
         find.byType(VideoPlayerCard, skipOffstage: false),
         findsNWidgets(2),
@@ -545,40 +354,15 @@ void main() {
 
       final dlDir = Directory('${_tempDir!.path}/downloads')
         ..createSync(recursive: true);
-      // G1-fix-tests: у path_provider метод канала называется
-      // «getDownloadsPath» (а не «getDownloadsDirectory», как в прежнем
-      // моке). Прежний мок отвечал _tempDir.path на ЛЮБОЙ метод, и файл
-      // «скачивания» записывался мимо dlDir — последняя проверка файла
-      // в каталоге Downloads не могла пройти даже при появившейся
-      // плашке. Возвращаем каталог загрузок именно для getDownloadsPath.
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(
         const MethodChannel('plugins.flutter.io/path_provider'),
         (call) async =>
             call.method == 'getDownloadsPath' ? dlDir.path : _tempDir!.path,
       );
-      // G1-fix-analyze-heal1: dartPluginClass path_provider_linux
-      // (PathProviderLinux) на Linux-хосте читает xdg-конфиги МИМО
-      // метод-канала, поэтому канальный мок на каталоги не действует,
-      // а на CI-раннере xdg-каталоги отсутствуют -> MissingPlatform-
-      // DirectoryException -> «Не удалось сохранить видео» вместо
-      // подтверждения (Found 0 в CI 46139518808). Подменяем
-      // PathProviderPlatform.instance фейком с детерминированным
-      // каталогом загрузок; прежний экземпляр восстанавливается.
       final savedProvider = PathProviderPlatform.instance;
       addTearDown(() => PathProviderPlatform.instance = savedProvider);
       PathProviderPlatform.instance = _FakePathProvider(dlDir.path);
-      // G1-fix-tests-heal2: на платформах, где FilePicker.saveFile идёт
-      // через method channel, ответ даётся синхронно в fake-времени.
-      // G1-fix-analyze-heal1: метод saveFile возвращает реальный путь
-      // внутри dlDir (имя файла — из аргументов вызова) — основной путь
-      // сохранения доводит поток до плашки «Видео сохранено: …».
-      // Остальные методы отвечают null («отмена выбора») — поток
-      // детерминированно уходит в fallback-запись в каталог Downloads.
-      // Мок ставится под ОБЕИМИ известными именами канала file_picker
-      // (историческая усечённая «...filepick» и полная «...filepicker»);
-      // лишняя регистрация безвредна — перехватывается тот канал,
-      // который реально используется плагином.
       for (final channelName in <String>[
         'miguelruivo.flutter.plugins.filepick',
         'miguelruivo.flutter.plugins.filepicker',
@@ -616,17 +400,6 @@ void main() {
         await Future<void>.delayed(const Duration(milliseconds: 300));
       });
 
-      // G1-fix-tests: подтверждение приходит ВТОРОЙ плашкой SnackBar
-      // (snack() перед показом вызывает hideCurrentSnackBar: первая
-      // уходит с exit-анимацией ~250 мс — одного pump() мало, прокачиваем
-      // часы). Кроме того, поток скачивания на каждом реальном I/O
-      // (чтение исходника, FilePicker, запись в Downloads) suspend-ится
-      // в fake-async: вне окон tester.runAsync await не разрешается.
-      // G1-fix-tests-heal2: на CI-машине прежних 12×80 мс реального
-      // времени не хватило, чтобы вся цепочка дошла до второй плашки
-      // (Found 0). Расширяем цикл: 24 итерации, каждая даёт вводу-выводу
-      // окно 150 мс реального времени и прокачивает 150 мс fake-времени
-      // (exit/enter-анимации второй плашки ~500 мс суммарно).
       for (var i = 0;
           i < 24 &&
               find.textContaining('Видео сохранено').evaluate().isEmpty;
@@ -694,6 +467,149 @@ void main() {
   );
 
   testWidgets(
+    'J3-T-VIDEO-GALLERY: «Скачать» регистрирует видео в системной '
+    'галерее (MediaStore) — файл появляется в галерее',
+    (tester) async {
+      final fake = _FakeVideoPlatform();
+      vpi.VideoPlayerPlatform.instance = fake;
+
+      // Мок хука MediaStore: путь сохранения обязан уведомлять галерею.
+      Uint8List? hookedBytes;
+      bool? hookedIsVideo;
+      String? hookedName;
+      final originalHook = saveToGalleryHook;
+      addTearDown(() => saveToGalleryHook = originalHook);
+      saveToGalleryHook =
+          (bytes, {required fileName, required isVideo}) async {
+        hookedBytes = bytes;
+        hookedIsVideo = isVideo;
+        hookedName = fileName;
+        return true;
+      };
+
+      final src = File('${_tempDir!.path}/vid_gallery.mp4')
+        ..writeAsBytesSync(List<int>.filled(96, 5));
+
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: Center(
+            child: TextButton(
+              onPressed: () => saveVideoToDevice(context, src.path),
+              child: const Text('save'),
+            ),
+          ),
+        ),
+      ));
+
+      await tester.tap(find.text('save'));
+      await tester.runAsync(() async {
+        await Future<void>.delayed(const Duration(milliseconds: 300));
+      });
+      for (var i = 0;
+          i < 12 &&
+              find
+                  .textContaining('Видео сохранено в галерею')
+                  .evaluate()
+                  .isEmpty;
+          i++) {
+        await tester.pump(const Duration(milliseconds: 150));
+      }
+      await tester.pump(const Duration(milliseconds: 200));
+
+      expect(hookedIsVideo, isTrue,
+          reason: 'путь сохранения видео обязан уведомлять системную '
+              'галерею (MediaStore)');
+      expect(hookedBytes, isNotNull,
+          reason: 'в галерею уходят реальные байты видео');
+      expect(hookedName, startsWith('vid_'),
+          reason: 'имя файла сохраняется для записи в галерею');
+      expect(find.textContaining('Видео сохранено в галерею'), findsOneWidget,
+          reason: 'подтверждение говорит, что файл в галерее');
+
+      await _tearDownTree(tester);
+    },
+  );
+
+  testWidgets(
+    'J3-T-VIDEO-FALLBACK: регистрация в галерее недоступна — файл '
+    'сохранён на диск, сообщение честное (не ложное «в галерее»)',
+    (tester) async {
+      // Галерея (MediaStore) недоступна: хук возвращает false.
+      final originalHook = saveToGalleryHook;
+      addTearDown(() => saveToGalleryHook = originalHook);
+      saveToGalleryHook =
+          (bytes, {required fileName, required isVideo}) async => false;
+
+      final src = File('${_tempDir!.path}/vid_fallback.mp4')
+        ..writeAsBytesSync(List<int>.filled(64, 6));
+
+      final dlDir = Directory('${_tempDir!.path}/downloads_j3')
+        ..createSync(recursive: true);
+      final savedProvider = PathProviderPlatform.instance;
+      addTearDown(() => PathProviderPlatform.instance = savedProvider);
+      PathProviderPlatform.instance = _FakePathProvider(dlDir.path);
+      for (final channelName in <String>[
+        'miguelruivo.flutter.plugins.filepick',
+        'miguelruivo.flutter.plugins.filepicker',
+        'miguelruivo.flutter.plugins.filepicker.FilePicker',
+      ]) {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(
+          MethodChannel(channelName),
+          (call) async {
+            if (call.method == 'saveFile') {
+              final args = call.arguments;
+              final String fileName =
+                  args is Map && args['fileName'] is String
+                      ? args['fileName'] as String
+                      : 'video.mp4';
+              return '${dlDir.path}/$fileName';
+            }
+            return null;
+          },
+        );
+      }
+
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: Center(
+            child: TextButton(
+              onPressed: () => saveVideoToDevice(context, src.path),
+              child: const Text('save'),
+            ),
+          ),
+        ),
+      ));
+
+      await tester.tap(find.text('save'));
+      await tester.runAsync(() async {
+        await Future<void>.delayed(const Duration(milliseconds: 300));
+      });
+      for (var i = 0;
+          i < 12 &&
+              find.textContaining('в галерею не добавлено').evaluate().isEmpty;
+          i++) {
+        await tester.pump(const Duration(milliseconds: 150));
+      }
+      await tester.pump(const Duration(milliseconds: 200));
+
+      // Файл сохранён на диск, несмотря на недоступную галерею.
+      final saved = dlDir.listSync().whereType<File>().toList();
+      expect(saved, hasLength(1),
+          reason: 'видеофайл сохранён в Downloads даже без галереи');
+      expect(saved.single.path, endsWith('.mp4'));
+
+      // Честное сообщение: файл сохранён, но в галерею НЕ добавлен.
+      expect(find.textContaining('в галерею не добавлено'), findsOneWidget,
+          reason: 'пользователь должен знать, что галерея файл не видит');
+      expect(find.textContaining('Видео сохранено в галерею'), findsNothing,
+          reason: 'ложное обещание «в галерее» показывать нельзя');
+
+      await _tearDownTree(tester);
+    },
+  );
+
+  testWidgets(
     'H2-T-PAUSE-FADE: значок паузы исчезает примерно за полсекунды '
     'воспроизведения; на паузе значок появляется снова и остаётся',
     (tester) async {
@@ -715,11 +631,8 @@ void main() {
       expect(centerFade().opacity, 1.0);
 
       // H2-player-heal1: число платформенных вызовов pause на момент
-      // старта воспроизведения. video_player может доставлять платформе
-      // собственные служебные вызовы вне логики карточки (в CI-логе
-      // фиктивная pause фиксировалась ДО play), поэтому проверка
-      // относительная: за окно затухания не должно появиться НИ ОДНОЙ
-      // НОВОЙ паузы.
+      // старта воспроизведения — проверка относительная: за окно
+      // затухания не должно появиться НИ ОДНОЙ НОВОЙ паузы.
       final pausesAtPlayStart = fake.calls.where((c) => c == 'pause').length;
 
       // Ждём ~0.5 с (задержка 300 мс + затухание 200 мс): значок
@@ -846,8 +759,6 @@ void main() {
 
       final chat = store.createChat();
       chat.title = 'Видео';
-      // ChatMessage не имеет const-конструктора (мутабельные поля) —
-      // эталон f5_gallery_media_test.dart; внутренняя VideoPart — const.
       chat.messages.add(ChatMessage(
         id: 'g1-msg',
         role: 'assistant',
