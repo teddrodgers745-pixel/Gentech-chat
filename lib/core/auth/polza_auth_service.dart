@@ -173,6 +173,21 @@ class PolzaAuthService extends ChangeNotifier {
   static const String polzaBillingUrl = 'https://polza.ai/dashboard/billing';
   static const String defaultModel = 'deepseek/deepseek-chat';
 
+  /// Документированный эндпоинт баланса (v2): GET /api/v2/balance.
+  /// `amount` — полный кошелёк организации, `available` — «сколько можно
+  /// потратить» (см. api-reference/other/balance-v2.md).
+  static const String polzaBalanceV2Endpoint =
+      'https://polza.ai/api/v2/balance';
+
+  /// Документированный эндпоинт лимита/расхода ключа: GET /api/v1/key.
+  /// Ответ без обёртки `data` (см. api-reference/other/key.md).
+  static const String polzaKeyEndpoint = 'https://polza.ai/api/v1/key';
+
+  /// Документированный эндпоинт профиля пользователя (OAuth PKCE):
+  /// GET /api/auth/userinfo -> {id, name, email} (см. gaidy/oauth-pkce.md).
+  static const String polzaUserinfoEndpoint =
+      'https://polza.ai/api/auth/userinfo';
+
   /// Имя приложения, которое Polza ожидает в параметре app_name.
   static const String appName = 'GenTech Chat';
 
@@ -697,7 +712,12 @@ class PolzaAuthService extends ChangeNotifier {
     );
   }
 
-  /// Запрашивает актуальный баланс и лимиты аккаунта из API Polza.
+  /// Запрашивает актуальный баланс, лимиты ключа и профиль аккаунта Polza
+  /// через три документированных эндпоинта:
+  /// 1) GET https://polza.ai/api/v2/balance   — баланс (available/amount);
+  /// 2) GET https://polza.ai/api/v1/key       — лимит, расход и маска ключа;
+  /// 3) GET https://polza.ai/api/auth/userinfo — id/name/email пользователя.
+  /// Неудача любого эндпоинта не роняет остальные (каждый в try/catch).
   Future<void> refreshAccountStatus() async {
     final token = _accessToken;
     if (token == null || token.isEmpty) return;
@@ -711,98 +731,122 @@ class PolzaAuthService extends ChangeNotifier {
     };
 
     double? balance;
-    var currency = settings.currency;
+    /// `spentAmount` из /v2/balance — фоллбэк usedCredits, если ключ не
+    /// сообщил свой расход (`usage` / `limit` + `limit_remaining`).
+    double? balanceSpent;
     double? creditLimit;
     double? usedCredits;
-    int? rateLimitRpm;
+    bool keyUsageKnown = false;
     var email = _account?.email ?? '';
     var label = _account?.label ?? 'Polza AI Аккаунт';
     var userId = _account?.userId ?? '';
 
-    for (final path in const <String>[
-      '/auth/key',
-      '/credits',
-      '/billing/balance',
-      '/me',
-    ]) {
-      try {
-        final res = await _dio.get<dynamic>(
-          '$polzaBaseUrl$path',
-          options: Options(
-            headers: headers,
-            validateStatus: (s) => s != null && s < 500,
-          ),
-        );
-        if (res.statusCode == 200 && res.data is Map) {
-          final map = Map<String, dynamic>.from(res.data as Map);
-          final root = map['data'] is Map
-              ? Map<String, dynamic>.from(map['data'] as Map)
-              : map;
+    // --- 1) Баланс организации: GET /api/v2/balance ---
+    try {
+      final res = await _dio.get<dynamic>(
+        polzaBalanceV2Endpoint,
+        options: Options(
+          headers: headers,
+          validateStatus: (s) => s != null && s < 500,
+        ),
+      );
+      if (res.statusCode == 200 && res.data is Map) {
+        final map = Map<String, dynamic>.from(res.data as Map);
+        final root = map['data'] is Map
+            ? Map<String, dynamic>.from(map['data'] as Map)
+            : map;
 
-          balance ??= _extractDouble(root, const <String>[
-            'balance',
-            'credits',
-            'remaining_credits',
-            'available_balance',
-          ]);
-          final totalCredits = _extractDouble(root, const <String>[
-            'total_credits',
-            'limit',
-            'credit_limit',
-          ]);
-          final totalUsage = _extractDouble(root, const <String>[
-            'total_usage',
-            'usage',
-            'used_credits',
-            'used',
-          ]);
-          if (balance == null && totalCredits != null && totalUsage != null) {
-            balance = (totalCredits - totalUsage).clamp(0.0, double.infinity);
-          }
-          creditLimit ??= totalCredits;
-          usedCredits ??= totalUsage;
-
-          if (root['currency'] is String &&
-              (root['currency'] as String).trim().isNotEmpty) {
-            currency = (root['currency'] as String).trim().toUpperCase();
-          }
-          if (root['email'] is String &&
-              (root['email'] as String).trim().isNotEmpty) {
-            email = (root['email'] as String).trim();
-          }
-          if (root['label'] is String &&
-              (root['label'] as String).trim().isNotEmpty) {
-            label = (root['label'] as String).trim();
-          } else if (root['name'] is String &&
-              (root['name'] as String).trim().isNotEmpty) {
-            label = (root['name'] as String).trim();
-          }
-          if (root['id'] != null) userId = root['id'].toString();
-          if (root['rate_limit'] is Map) {
-            final rl = Map<String, dynamic>.from(root['rate_limit'] as Map);
-            rateLimitRpm ??= PolzaAccountInfo._toInt(
-              rl['requests'] ?? rl['rpm'] ?? rl['limit'],
-            );
-          } else {
-            rateLimitRpm ??= PolzaAccountInfo._toInt(
-              root['rate_limit_rpm'] ?? root['rpm'],
-            );
-          }
-        }
-      } catch (_) {
-        // Пробуем следующий эндпоинт.
+        // Приоритет — `available` («сколько можно потратить»), фоллбэк —
+        // полный кошелёк `amount`. Суммы приходят строками "1200.06000000".
+        balance = _extractDouble(root, const <String>['available', 'amount']);
+        balanceSpent = _extractDouble(root, const <String>['spentAmount']);
       }
+    } catch (_) {
+      // Баланс недоступен — продолжаем с ключом и профилем.
     }
+
+    // --- 2) Лимит и расход ключа: GET /api/v1/key (без обёртки data) ---
+    try {
+      final res = await _dio.get<dynamic>(
+        polzaKeyEndpoint,
+        options: Options(
+          headers: headers,
+          validateStatus: (s) => s != null && s < 500,
+        ),
+      );
+      if (res.statusCode == 200 && res.data is Map) {
+        final map = Map<String, dynamic>.from(res.data as Map);
+        final root = map['data'] is Map
+            ? Map<String, dynamic>.from(map['data'] as Map)
+            : map;
+
+        final limit = _extractDouble(root, const <String>['limit']);
+        final limitRemaining =
+            _extractDouble(root, const <String>['limit_remaining']);
+        final usage = _extractDouble(root, const <String>['usage']);
+
+        if (limit != null) creditLimit = limit;
+        if (limit != null && limitRemaining != null) {
+          // usedCredits = limit - limit_remaining, чтобы
+          // PolzaAccountInfo.remainingLimit вернул точный limit_remaining.
+          usedCredits = (limit - limitRemaining).clamp(0.0, double.infinity);
+          keyUsageKnown = true;
+        } else if (usage != null) {
+          usedCredits = usage;
+          keyUsageKnown = true;
+        }
+
+        if (userId.isEmpty) {
+          final cuid = (root['creator_user_id'] ?? '').toString().trim();
+          if (cuid.isNotEmpty) userId = cuid;
+        }
+        final keyLabel = (root['label'] ?? '').toString().trim();
+        if (keyLabel.isNotEmpty) label = keyLabel;
+      }
+    } catch (_) {
+      // Данные ключа недоступны — продолжаем с профилем.
+    }
+
+    // --- 3) Профиль пользователя: GET /api/auth/userinfo ---
+    try {
+      final res = await _dio.get<dynamic>(
+        polzaUserinfoEndpoint,
+        options: Options(
+          headers: headers,
+          validateStatus: (s) => s != null && s < 500,
+        ),
+      );
+      if (res.statusCode == 200 && res.data is Map) {
+        final map = Map<String, dynamic>.from(res.data as Map);
+        final root = map['data'] is Map
+            ? Map<String, dynamic>.from(map['data'] as Map)
+            : map;
+
+        final id = (root['id'] ?? '').toString().trim();
+        if (id.isNotEmpty) {
+          if (userId.isEmpty) userId = id;
+        }
+        final emailRaw = (root['email'] ?? '').toString().trim();
+        if (emailRaw.isNotEmpty) email = emailRaw;
+        final nameRaw = (root['name'] ?? '').toString().trim();
+        if (nameRaw.isNotEmpty) label = nameRaw;
+      }
+    } catch (_) {
+      // Профиль недоступен (scopes не выданы / сеть) — не критично.
+    }
+
+    // `spentAmount` из баланса используем только если ключ не сообщил расход.
+    if (!keyUsageKnown) usedCredits ??= balanceSpent;
 
     final updated = PolzaAccountInfo(
       userId: userId,
       email: email,
       label: label,
       balance: balance ?? _account?.balance,
-      currency: currency,
+      currency: 'RUB',
       creditLimit: creditLimit ?? _account?.creditLimit,
       usedCredits: usedCredits ?? _account?.usedCredits,
-      rateLimitRpm: rateLimitRpm ?? _account?.rateLimitRpm,
+      rateLimitRpm: _account?.rateLimitRpm,
       updatedAt: DateTime.now(),
     );
     _account = updated;
