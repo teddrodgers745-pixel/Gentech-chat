@@ -10,6 +10,7 @@ import '../../app_state.dart' show settings;
 import '../models/gen_error.dart';
 import '../models/gen_error_mapper.dart';
 import '../models/generation_schema.dart';
+import '../models/message_part.dart';
 import '../providers/model_catalog_adapter.dart';
 import '../providers/model_info_resolver.dart';
 // ignore: unused_import
@@ -34,10 +35,15 @@ class _ImagePollState {
   /// Текстовый статус провайдера ('pending'/'processing'/...).
   final String status;
 
+  /// Фактическая стоимость генерации из usage ответа задачи
+  /// (J1-media-cost); null — usage в ответе нет.
+  final MessageCost? cost;
+
   const _ImagePollState({
     this.url,
     this.percent = 0,
     this.status = 'processing',
+    this.cost,
   });
 }
 
@@ -50,6 +56,10 @@ class _ImagePollState {
 /// GenErrorMapper.fromStatusCode (расхождение 403/402 устранено).
 /// Глобальный blacklist неподдерживаемых параметров убран (R6, п.5):
 /// каталог не подменяется эвристически выученным состоянием.
+///
+/// J1-media-cost: usage из ответа задачи (cost_rub/cost,
+/// input_tokens/output_tokens) извлекается и прикрепляется к GenCompleted —
+/// фактическое списание доходит до UI, а не только оценка каталога.
 class ImagesApiExecutor extends GenerationExecutor {
   /// Выбранная пропорция изображения ('1:1', '16:9', '9:16').
   final String aspectRatio;
@@ -124,6 +134,9 @@ class ImagesApiExecutor extends GenerationExecutor {
     final token = CancelToken();
     _cancelToken = token;
     final resumeId = (resumeJobId ?? '').trim();
+    // J1-media-cost: фактическая стоимость генерации (usage задачи либо
+    // синхронного ответа) — прикрепляется к GenCompleted.
+    MessageCost? usageCost;
     try {
       String? asyncJobId;
       List<String> sources = <String>[];
@@ -149,6 +162,9 @@ class ImagesApiExecutor extends GenerationExecutor {
           yield GenerationFailure(GenErrorMapper.fromStatusCode(status, body));
           return;
         }
+        // J1-media-cost: usage может прийти уже в ответе создания
+        // (мгновенная генерация без задачи).
+        usageCost = _usageFromBody(body);
         sources = _extractImageSourcesFromResponse(body);
         if (sources.isEmpty) {
           asyncJobId = _extractAsyncJobId(body);
@@ -171,6 +187,9 @@ class ImagesApiExecutor extends GenerationExecutor {
             final url = st.url;
             if (url != null && url.isNotEmpty) {
               sources = <String>[url];
+              // J1-media-cost: фактическая стоимость задачи имеет
+              // приоритет над usage из синхронного ответа.
+              if (st.cost != null) usageCost = st.cost;
               break;
             }
             yield GenProgress(jobId: asyncJobId, percent: st.percent);
@@ -210,6 +229,7 @@ class ImagesApiExecutor extends GenerationExecutor {
             ? display.substring('file://'.length)
             : '',
         remoteUrl: display.startsWith('file://') ? '' : display,
+        cost: usageCost,
       );
       yield GenerationDelta(content: '![изображение]($display)');
     } on GenError catch (g) {
@@ -333,6 +353,8 @@ class ImagesApiExecutor extends GenerationExecutor {
     if (json is! Map) {
       return _ImagePollState(percent: fallbackPct, status: 'processing');
     }
+    // J1-media-cost: usage задачи (cost_rub/cost, токены) — в MessageCost.
+    final usageCost = MessageCost.fromUsage(MessageCost.findUsageIn(json));
     final status = (json['status'] ?? json['state'] ?? '')
         .toString()
         .trim()
@@ -349,18 +371,34 @@ class ImagesApiExecutor extends GenerationExecutor {
         url: extracted.first,
         percent: 100,
         status: status,
+        cost: usageCost,
       );
     }
     if (status == 'completed' ||
         status == 'succeeded' ||
         status == 'success' ||
         status == 'done') {
-      return _ImagePollState(percent: 100, status: status);
+      return _ImagePollState(
+        percent: 100,
+        status: status,
+        cost: usageCost,
+      );
     }
     return _ImagePollState(
       percent: fallbackPct,
       status: status.isEmpty ? 'processing' : status,
+      cost: usageCost,
     );
+  }
+
+  /// Стоимость из usage в теле ответа провайдера; null — usage нет
+  /// либо тело не разбирается (J1-media-cost).
+  static MessageCost? _usageFromBody(String body) {
+    try {
+      return MessageCost.fromUsage(MessageCost.findUsageIn(jsonDecode(body)));
+    } catch (_) {
+      return null;
+    }
   }
 
   static String? _extractAsyncJobId(String body) {

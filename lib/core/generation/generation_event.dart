@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Minkail. All rights reserved.
 
 import '../models/gen_error.dart';
+import '../models/message_part.dart';
 import '../models/tool_media.dart';
 
 /// Событие генерации, приходящее из [GenerationExecutor] потоковым
@@ -109,9 +110,17 @@ class GenCompleted extends GenerationEvent {
   final String localPath;
   final String remoteUrl;
 
+  /// Фактическая стоимость генерации — usage из ответа задачи
+  /// (GET /v1/media/{id}: cost_rub/cost, input_tokens/output_tokens),
+  /// разобранный через MessageCost.fromUsage (J1-media-cost).
+  /// null — провайдер не сообщил usage; контракт R4: неизвестная сумма
+  /// не подменяется нулём, интерфейс показывает «Стоимость неизвестна».
+  final MessageCost? cost;
+
   const GenCompleted({
     required this.jobId,
     this.localPath = '',
     this.remoteUrl = '',
+    this.cost,
   });
 }

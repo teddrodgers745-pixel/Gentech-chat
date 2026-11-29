@@ -95,13 +95,22 @@ class MessageCost {
   /// валюты провайдера ('cost' без 'currency') не считается долларом:
   /// валюта остаётся пустой. Для ответов без cost_rub прежний порядок
   /// разбора сохранён.
+  ///
+  /// J1-media-cost: медиа-ответы (GET /v1/media/{id}) сообщают токены
+  /// ключами input_tokens/output_tokens (MediaUsagePresenter), а не
+  /// prompt_tokens/completion_tokens. Эти ключи читаются как запасные:
+  /// для текстовых ответов ничего не меняется, для медиа счётчики
+  /// токенов перестают молча теряться.
   static MessageCost? fromUsage(Map? usage) {
     final u = usage;
     if (u == null) return null;
     final costRub = _num(u['cost_rub']);
     final cost = costRub ?? _num(u['cost']) ?? _num(u['total_cost']);
-    final prompt = _num(u['prompt_tokens'])?.toInt() ?? 0;
-    final completion = _num(u['completion_tokens'])?.toInt() ?? 0;
+    final prompt =
+        (_num(u['prompt_tokens']) ?? _num(u['input_tokens']))?.toInt() ?? 0;
+    final completion =
+        (_num(u['completion_tokens']) ?? _num(u['output_tokens']))?.toInt() ??
+            0;
     if (cost == null && prompt == 0 && completion == 0) return null;
     final rawCurrency = u['currency'] is String
         ? (u['currency'] as String).trim()
@@ -113,6 +122,28 @@ class MessageCost {
       promptTokens: prompt,
       completionTokens: completion,
     );
+  }
+
+  /// Рекурсивно ищет карту usage в ответе провайдера (верхний уровень
+  /// либо вложенные контейнеры вроде data). null — usage нет.
+  /// Документация Polza (GET /v1/media/{id}, POST /v1/media): usage —
+  /// объект MediaUsagePresenter с cost_rub/cost, input_tokens и т.д.
+  static Map<String, dynamic>? findUsageIn(Object? node, [int depth = 0]) {
+    if (node is Map && depth <= 8) {
+      final u = node['usage'];
+      if (u is Map) return Map<String, dynamic>.from(u);
+      for (final entry in node.entries) {
+        final r = findUsageIn(entry.value, depth + 1);
+        if (r != null) return r;
+      }
+    }
+    if (node is List && depth <= 8) {
+      for (final e in node) {
+        final r = findUsageIn(e, depth + 1);
+        if (r != null) return r;
+      }
+    }
+    return null;
   }
 
   static double? _num(Object? v) {
@@ -158,20 +189,55 @@ class ImagePart extends MessagePart {
   final String? localPath;
   final String? remoteUrl;
 
-  const ImagePart({this.localPath, this.remoteUrl});
+  /// Фактическая стоимость генерации изображения (usage ответа задачи
+  /// GET /v1/media/{id}, J1-media-cost); null — провайдер не сообщил
+  /// usage. Контракт R4: неизвестная сумма не подменяется нулём.
+  final MessageCost? cost;
+
+  const ImagePart({this.localPath, this.remoteUrl, this.cost});
 
   /// Удобный конструктор для файла на устройстве.
-  const ImagePart.fromPath(String path)
+  const ImagePart.fromPath(String path, {this.cost})
       : localPath = path,
         remoteUrl = null;
 
   /// Удобный конструктор для ссылки (data URL либо https).
-  const ImagePart.fromUrl(String url)
+  const ImagePart.fromUrl(String url, {this.cost})
       : localPath = null,
         remoteUrl = url;
 
   /// Задан ли локальный источник (иначе считается, что ссылка).
   bool get isLocal => (localPath ?? '').isNotEmpty;
+
+  /// Копия части с заменой отдельных полей; null-аргумент означает
+  /// «оставить прежнее значение».
+  ImagePart copyWith({
+    String? localPath,
+    String? remoteUrl,
+    MessageCost? cost,
+  }) =>
+      ImagePart(
+        localPath: localPath ?? this.localPath,
+        remoteUrl: remoteUrl ?? this.remoteUrl,
+        cost: cost ?? this.cost,
+      );
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'localPath': localPath,
+        'remoteUrl': remoteUrl,
+        if (cost != null) 'cost': cost!.toJson(),
+      };
+
+  /// Терпимый разбор сохранённой части: незнакомые/отсутствующие поля
+  /// не подменяются выдуманными значениями.
+  factory ImagePart.fromJson(Map j) {
+    final rawCost = j['cost'];
+    return ImagePart(
+      localPath: j['localPath'] is String ? j['localPath'] as String : null,
+      remoteUrl: j['remoteUrl'] is String ? j['remoteUrl'] as String : null,
+      cost: rawCost is Map ? MessageCost.fromJson(rawCost) : null,
+    );
+  }
 
   @override
   String get label =>
@@ -185,10 +251,11 @@ class ImagePart extends MessagePart {
       identical(this, other) ||
       (other is ImagePart &&
           other.localPath == localPath &&
-          other.remoteUrl == remoteUrl);
+          other.remoteUrl == remoteUrl &&
+          other.cost == cost);
 
   @override
-  int get hashCode => Object.hash(localPath, remoteUrl);
+  int get hashCode => Object.hash(localPath, remoteUrl, cost);
 }
 
 /// Видео-фрагмент: локальный файл либо ссылка, как у [ImagePart].
@@ -196,20 +263,55 @@ class VideoPart extends MessagePart {
   final String? localPath;
   final String? remoteUrl;
 
-  const VideoPart({this.localPath, this.remoteUrl});
+  /// Фактическая стоимость генерации видео (usage ответа задачи
+  /// GET /v1/media/{id}, J1-media-cost); null — провайдер не сообщил
+  /// usage. Контракт R4: неизвестная сумма не подменяется нулём.
+  final MessageCost? cost;
+
+  const VideoPart({this.localPath, this.remoteUrl, this.cost});
 
   /// Удобный конструктор для файла на устройстве.
-  const VideoPart.fromPath(String path)
+  const VideoPart.fromPath(String path, {this.cost})
       : localPath = path,
         remoteUrl = null;
 
   /// Удобный конструктор для ссылки.
-  const VideoPart.fromUrl(String url)
+  const VideoPart.fromUrl(String url, {this.cost})
       : localPath = null,
         remoteUrl = url;
 
   /// Задан ли локальный источник (иначе считается, что ссылка).
   bool get isLocal => (localPath ?? '').isNotEmpty;
+
+  /// Копия части с заменой отдельных полей; null-аргумент означает
+  /// «оставить прежнее значение».
+  VideoPart copyWith({
+    String? localPath,
+    String? remoteUrl,
+    MessageCost? cost,
+  }) =>
+      VideoPart(
+        localPath: localPath ?? this.localPath,
+        remoteUrl: remoteUrl ?? this.remoteUrl,
+        cost: cost ?? this.cost,
+      );
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'localPath': localPath,
+        'remoteUrl': remoteUrl,
+        if (cost != null) 'cost': cost!.toJson(),
+      };
+
+  /// Терпимый разбор сохранённой части: незнакомые/отсутствующие поля
+  /// не подменяются выдуманными значениями.
+  factory VideoPart.fromJson(Map j) {
+    final rawCost = j['cost'];
+    return VideoPart(
+      localPath: j['localPath'] is String ? j['localPath'] as String : null,
+      remoteUrl: j['remoteUrl'] is String ? j['remoteUrl'] as String : null,
+      cost: rawCost is Map ? MessageCost.fromJson(rawCost) : null,
+    );
+  }
 
   @override
   String get label => isLocal ? 'видео: $localPath' : 'видео: $remoteUrl';
@@ -222,10 +324,11 @@ class VideoPart extends MessagePart {
       identical(this, other) ||
       (other is VideoPart &&
           other.localPath == localPath &&
-          other.remoteUrl == remoteUrl);
+          other.remoteUrl == remoteUrl &&
+          other.cost == cost);
 
   @override
-  int get hashCode => Object.hash(localPath, remoteUrl);
+  int get hashCode => Object.hash(localPath, remoteUrl, cost);
 }
 
 /// Часть, которая ещё «в процессе»: например, вложение выбрано, но его

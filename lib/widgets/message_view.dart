@@ -199,57 +199,100 @@ class MessageView extends StatelessWidget {
     return out.isEmpty ? <Widget>[RichMarkdown(content)] : out;
   }
 
-  /// Строка стоимости под ответом: мелкая серая подпись — только если
-  /// в частях сообщения есть TextPart с MessageCost (приходит из usage
-  /// провайдера) и генерация уже завершена. Сумма показывается только
-  /// когда известна И стоимость (cost != null), И валюта (непустая
-  /// [MessageCost.currency]), И включён тумблер «Показывать стоимость»
-  /// (settings.showCost): неизвестная сумма не подменяется нулём,
-  /// валюта — долларом; противоречивые раунды (разные валюты не
-  /// складываются) показываются только счётчиками токенов.
+  /// Строка стоимости под ответом: мелкая серая подпись. Приоритет —
+  /// фактическая стоимость текстовых раундов (TextPart.cost из usage
+  /// провайдера); если её нет, берётся стоимость медиа-генерации из
+  /// ImagePart.cost / VideoPart.cost (J1-media-cost: usage ответа задачи
+  /// GET /v1/media/{id} доходит до UI — как у текстовых ответов).
+  ///
+  /// Сумма показывается только когда известна И стоимость (cost != null),
+  /// И валюта (непустая [MessageCost.currency]), И включён тумблер
+  /// «Показывать стоимость» (settings.showCost): неизвестная сумма не
+  /// подменяется нулём, валюта — долларом; противоречивые раунды
+  /// (разные валюты не складываются) показываются только счётчиками
+  /// токенов.
   ///
   /// F3-cost-toggle: тумблер showCost гейтит ТОЛЬКО денежную сумму
   /// (hasAmount), а не всю строку. При выключенном тумблере счётчики
-  /// токенов («N ток.») остаются видимыми, если они известны, — иначе
-  /// выключение стоимости гасило бы и токены (живой тест 2026-11-27:
-  /// «при выключении стоимости токены тоже уходят»). Если известны
-  /// только токены — строка показывается независимо от тумблера.
+  /// токенов («N ток.») остаются видимыми, если они известны. Если
+  /// известны только токены — строка показывается независимо от тумблера.
+  /// Контракт F3 действует и для медиа-частей (J1).
+  ///
+  /// J1-T-COST-UNKNOWN: медиа-часть без cost (провайдер не прислал usage)
+  /// показывает честную строку «Стоимость неизвестна» — без нуля и без
+  /// падения. «Стоимость неизвестна» — не денежная сумма, тумблером
+  /// showCost не гейтится.
   List<Widget> _costWidgets(Palette p) {
     if (streaming) return const <Widget>[];
+
+    // 1) Фактическая стоимость текстовых раундов (как раньше).
+    MessageCost? cost;
     for (final part in message.parts) {
       if (part is TextPart && part.cost != null) {
-        final c = part.cost!;
-        final currency = c.currency.trim().toUpperCase();
-        // «Суммы нет» — это null cost и/или пустая валюта, а не ноль.
-        // F3-cost-toggle: выключенный тумблер showCost гейтит здесь —
-        // только сумму, токены остаются.
-        final hasAmount = settings.showCost && c.cost != null &&
-            currency.isNotEmpty;
-        final tokens = c.totalTokens;
-        final String text;
-        if (hasAmount) {
-          text = tokens > 0
-              ? '≈ ${c.formatted} · $tokens ток.'
-              : '≈ ${c.formatted}';
-        } else if (tokens > 0) {
-          // Токены без суммы (либо сумма скрыта тумблером): только
-          // счётчики, ничего не выдумываем.
-          text = '$tokens ток.';
-        } else {
-          return const <Widget>[];
-        }
-        return <Widget>[
-          Padding(
-            padding: const EdgeInsets.only(top: 4),
-            child: Text(
-              text,
-              style: TextStyle(fontSize: 12, color: p.muted),
-            ),
-          ),
-        ];
+        cost = part.cost;
+        break;
       }
     }
-    return const <Widget>[];
+
+    // 2) J1-media-cost: стоимость медиа-генерации (ImagePart/VideoPart).
+    var unknownMediaCost = false;
+    if (cost == null) {
+      for (final part in message.parts) {
+        if (part is! ImagePart && part is! VideoPart) continue;
+        final c =
+            part is ImagePart ? part.cost : (part as VideoPart).cost;
+        if (c != null) {
+          cost = c;
+          break;
+        }
+        unknownMediaCost = true;
+      }
+    }
+
+    if (cost == null) {
+      if (!unknownMediaCost) return const <Widget>[];
+      return <Widget>[
+        Padding(
+          padding: const EdgeInsets.only(top: 4),
+          child: Text(
+            'Стоимость неизвестна',
+            style: TextStyle(fontSize: 12, color: p.muted),
+          ),
+        ),
+      ];
+    }
+
+    final c = cost!;
+    final currency = c.currency.trim().toUpperCase();
+    // «Суммы нет» — это null cost и/или пустая валюта, а не ноль.
+    // F3-cost-toggle: выключенный тумблер showCost гейтит здесь —
+    // только сумму, токены остаются.
+    final hasAmount =
+        settings.showCost && c.cost != null && currency.isNotEmpty;
+    final tokens = c.totalTokens;
+    final String text;
+    if (hasAmount) {
+      text = tokens > 0
+          ? '≈ ${c.formatted} · $tokens ток.'
+          : '≈ ${c.formatted}';
+    } else if (tokens > 0) {
+      // Токены без суммы (либо сумма скрыта тумблером): только
+      // счётчики, ничего не выдумываем.
+      text = '$tokens ток.';
+    } else {
+      // Сумма скрыта тумблером (либо валюта неизвестна) и токенов нет:
+      // показывать нечего.
+      return const <Widget>[];
+    }
+    return <Widget>[
+      Padding(
+        padding: const EdgeInsets.only(top: 4),
+        child: Text(
+          text,
+          style: TextStyle(fontSize: 12, color: p.muted),
+        ),
+      ),
+    ];
   }
 
   /// Блок «Источники» под текстом ответа: ссылки из TextPart.sources

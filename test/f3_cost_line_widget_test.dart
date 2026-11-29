@@ -21,6 +21,15 @@
 //  - стоимость вкл + токенов нет -> «≈ X ₽»;
 //  - стоимость выкл + токены известны -> «N ток.», без «≈ X ₽»;
 //  - стоимость выкл + токенов нет -> строки нет вообще.
+//
+// J1-media-cost (обновление, 2026-11-29): ImagePart и VideoPart получили
+// поле MessageCost? cost — фактическая стоимость генерации из usage
+// ответа задачи (GET /v1/media/{id}) теперь доходит до UI. Контракт F3
+// (тумблер showCost гейтит только сумму, токены — всегда) действует и
+// для медиа-частей; медиа-часть без usage показывает честную строку
+// «Стоимость неизвестна», без нуля и без падения.
+
+import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -28,6 +37,28 @@ import 'package:gentech_chat/app_state.dart';
 import 'package:gentech_chat/core/models/message_part.dart';
 import 'package:gentech_chat/models/chat_message.dart';
 import 'package:gentech_chat/widgets/message_view.dart';
+
+/// Платформенный канал video_player (video_player_card): в тестовом
+/// окружении нативного плеера нет, а VideoPlayerCard создаёт контроллер.
+void mockVideoPlayerChannel(WidgetTester tester) {
+  tester.binding.defaultBinaryMessenger.setMockDecodedMessageHandler(
+    _kVideoPlayerChannel,
+    // «Висящий» ответ: контроллер остаётся неинициализированным, никакие
+    // вызовы не декодируются в ошибки, строка стоимости рендерится
+    // независимо от состояния плеера.
+    (Object? message) async => Completer<Object?>().future,
+  );
+}
+
+void unmockVideoPlayerChannel(WidgetTester tester) {
+  tester.binding.defaultBinaryMessenger.setMockDecodedMessageHandler(
+    _kVideoPlayerChannel,
+    null,
+  );
+}
+
+const MethodChannel _kVideoPlayerChannel =
+    MethodChannel('flutter.io/videoPlayer');
 
 void main() {
   ChatMessage replyWithCost(MessageCost? cost) => ChatMessage(
@@ -159,6 +190,131 @@ void main() {
 
       expect(find.textContaining('ток.'), findsNothing);
       expect(find.textContaining('≈'), findsNothing);
+    },
+  );
+
+  // ---------- J1-media-cost: стоимость медиа-генераций ----------
+
+  const pngDataUrl =
+      'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJ'
+      'AAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+
+  testWidgets(
+    'J1-T-IMAGE-COST: ImagePart с cost из usage задачи — под картинкой '
+    'строка стоимости: сумма ₽ с полной точностью и токены',
+    (tester) async {
+      setShowCost(true);
+
+      final msg = ChatMessage(
+        id: 'j1-image-cost',
+        role: 'assistant',
+        content: '',
+        parts: <MessagePart>[
+          ImagePart.fromUrl(
+            pngDataUrl,
+            cost: const MessageCost(
+              cost: 1.875,
+              currency: 'RUB',
+              promptTokens: 10,
+              completionTokens: 20,
+            ),
+          ),
+        ],
+      );
+      await tester.pumpWidget(host(msg));
+      await tester.pump(const Duration(milliseconds: 100));
+
+      // Тот же формат и контракт, что у TextPart (F3).
+      expect(find.text('≈ 1,875 ₽ · 30 ток.'), findsOneWidget);
+      expect(find.text('≈ 1,88 ₽ · 30 ток.'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'J1-T-VIDEO-COST: VideoPart с cost из usage задачи (Seedance) — '
+    'под видео строка стоимости: сумма ₽ и токены',
+    (tester) async {
+      setShowCost(true);
+      mockVideoPlayerChannel(tester);
+      addTearDown(() => unmockVideoPlayerChannel(tester));
+
+      final msg = ChatMessage(
+        id: 'j1-video-cost',
+        role: 'assistant',
+        content: '',
+        parts: <MessagePart>[
+          VideoPart.fromUrl(
+            'https://example.com/seedance.mp4',
+            cost: const MessageCost(
+              cost: 2.5,
+              currency: 'RUB',
+              promptTokens: 10,
+              completionTokens: 20,
+            ),
+          ),
+        ],
+      );
+      await tester.pumpWidget(host(msg));
+      await tester.pump(const Duration(milliseconds: 100));
+
+      expect(find.text('≈ 2,5 ₽ · 30 ток.'), findsOneWidget);
+      expect(find.text('≈ 0,00 ₽'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'J1-T-COST-OFF: показ стоимости выключен, медиа-часть с cost — '
+    'сумма ₽ скрыта, токены показаны (контракт F3 и для медиа)',
+    (tester) async {
+      setShowCost(false);
+
+      final msg = ChatMessage(
+        id: 'j1-cost-off',
+        role: 'assistant',
+        content: '',
+        parts: <MessagePart>[
+          ImagePart.fromUrl(
+            pngDataUrl,
+            cost: const MessageCost(
+              cost: 1.875,
+              currency: 'RUB',
+              promptTokens: 10,
+              completionTokens: 20,
+            ),
+          ),
+        ],
+      );
+      await tester.pumpWidget(host(msg));
+      await tester.pump(const Duration(milliseconds: 100));
+
+      expect(find.text('30 ток.'), findsOneWidget);
+      expect(find.textContaining('≈'), findsNothing);
+      expect(find.text('≈ 1,875 ₽ · 30 ток.'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'J1-T-COST-UNKNOWN: медиа-часть без usage (cost null) — строка '
+    '«Стоимость неизвестна», без нуля и без падения',
+    (tester) async {
+      setShowCost(true);
+      mockVideoPlayerChannel(tester);
+      addTearDown(() => unmockVideoPlayerChannel(tester));
+
+      final msg = ChatMessage(
+        id: 'j1-cost-unknown',
+        role: 'assistant',
+        content: '',
+        parts: <MessagePart>[
+          VideoPart.fromUrl('https://example.com/seedance.mp4'),
+        ],
+      );
+      await tester.pumpWidget(host(msg));
+      await tester.pump(const Duration(milliseconds: 100));
+
+      expect(find.text('Стоимость неизвестна'), findsOneWidget);
+      expect(find.text('≈ 0,00 ₽'), findsNothing);
+      expect(find.text('0 ₽'), findsNothing);
     },
   );
 }

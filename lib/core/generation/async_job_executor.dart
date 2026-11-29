@@ -12,6 +12,7 @@ import 'package:flutter/foundation.dart';
 import '../../app_state.dart' show settings;
 import '../models/gen_error.dart';
 import '../models/gen_error_mapper.dart';
+import '../models/message_part.dart';
 import '../models/model_info.dart' show GenerationRoute, Modality;
 import '../providers/model_catalog_adapter.dart';
 import '../providers/model_info_resolver.dart';
@@ -36,11 +37,16 @@ class _PollResult {
   final bool indeterminate;
   final GenError? fatal;
 
+  /// Фактическая стоимость генерации из usage ответа задачи
+  /// (J1-media-cost); null — usage в ответе нет.
+  final MessageCost? cost;
+
   const _PollResult({
     this.videoUrl = '',
     this.percent,
     this.indeterminate = false,
     this.fatal,
+    this.cost,
   });
 
   bool get isFatal => fatal != null;
@@ -68,7 +74,11 @@ class _CreateResult {
   /// Провайдер иногда отдаёт готовое видео сразу — тогда опрос не нужен.
   final String directUrl;
 
-  const _CreateResult({this.record, this.directUrl = ''});
+  /// Стоимость из usage в ответе создания (мгновенная генерация),
+  /// J1-media-cost; null — usage нет.
+  final MessageCost? cost;
+
+  const _CreateResult({this.record, this.directUrl = '', this.cost});
 }
 
 /// Исполнитель асинхронных видео-задач (kling, veo, sora, wan ...).
@@ -88,6 +98,10 @@ class _CreateResult {
 /// задачу — запись остаётся в [ActiveJobsStore], событие ошибки несёт
 /// jobId как [JobStatusUnknown], и «Повторить» продолжает опрос ТОЙ ЖЕ
 /// задачи без нового POST /media и без новой резервации.
+///
+/// J1-media-cost: ответ задачи GET /v1/media/{id} несёт usage
+/// (cost_rub/cost, input_tokens/output_tokens) — он извлекается и
+/// прикрепляется к GenCompleted, чтобы фактическое списание дошло до UI.
 class AsyncJobExecutor extends GenerationExecutor {
   static const Duration _pollInterval = Duration(seconds: 5);
   static const int _maxAttempts = 150;
@@ -217,10 +231,12 @@ class AsyncJobExecutor extends GenerationExecutor {
           );
           return;
         }
+        // J1-media-cost: usage из ответа мгновенной генерации.
         yield GenCompleted(
           jobId: 'direct',
           localPath: local ?? '',
           remoteUrl: local == null ? created.directUrl : '',
+          cost: created.cost,
         );
         return;
       }
@@ -391,10 +407,12 @@ class AsyncJobExecutor extends GenerationExecutor {
             return;
           }
           await ActiveJobsStore.instance.remove(record.jobId);
+          // J1-media-cost: фактическая стоимость генерации идёт в UI.
           yield GenCompleted(
             jobId: record.jobId,
             localPath: local ?? '',
             remoteUrl: local == null ? res.videoUrl : '',
+            cost: res.cost,
           );
           return;
         }
@@ -536,6 +554,9 @@ class AsyncJobExecutor extends GenerationExecutor {
       try {
         json = jsonDecode(rawCreate);
       } catch (_) {}
+      // J1-media-cost: usage в ответе создания (мгновенная генерация).
+      final createCost =
+          MessageCost.fromUsage(MessageCost.findUsageIn(json));
       final status = (_findStatus(json, 0) ?? '').trim().toLowerCase();
       if (_failedStatuses.contains(status)) {
         throw UnknownGenError(details: _pollErrorText(json));
@@ -548,13 +569,13 @@ class AsyncJobExecutor extends GenerationExecutor {
           direct.isNotEmpty &&
           (id == null || id.isEmpty || _doneStatuses.contains(status))) {
         _addSnippet('create: ${_excerpt(rawCreateBody)}');
-        return _CreateResult(directUrl: direct);
+        return _CreateResult(directUrl: direct, cost: createCost);
       }
       if (id == null || id.isEmpty) {
         final fallbackDirect = _findVideoUrl(json, 0);
         if (fallbackDirect != null && fallbackDirect.isNotEmpty) {
           _addSnippet('create: ${_excerpt(rawCreateBody)}');
-          return _CreateResult(directUrl: fallbackDirect);
+          return _CreateResult(directUrl: fallbackDirect, cost: createCost);
         }
         continue;
       }
@@ -669,6 +690,11 @@ class AsyncJobExecutor extends GenerationExecutor {
     final pct = _findPercent(json, 0);
     debugPrint('[Polling] status: $status, progress: ${pct ?? '-'}');
 
+    // J1-media-cost: usage готовой задачи (cost_rub/cost,
+    // input_tokens/output_tokens) разбирается в MessageCost.
+    final usageCost =
+        MessageCost.fromUsage(MessageCost.findUsageIn(json));
+
     if (_failedStatuses.contains(status)) {
       return _PollResult(
         fatal: UnknownGenError(details: _pollErrorText(json)),
@@ -684,12 +710,12 @@ class AsyncJobExecutor extends GenerationExecutor {
     if (url.isNotEmpty &&
         (_doneStatuses.contains(status) ||
             (!_runningStatuses.contains(status)))) {
-      return _PollResult(videoUrl: url, percent: 100);
+      return _PollResult(videoUrl: url, percent: 100, cost: usageCost);
     }
 
     if (_doneStatuses.contains(status)) {
       if (url.isNotEmpty) {
-        return _PollResult(videoUrl: url, percent: 100);
+        return _PollResult(videoUrl: url, percent: 100, cost: usageCost);
       }
       return const _PollResult(
         fatal: UnknownGenError(

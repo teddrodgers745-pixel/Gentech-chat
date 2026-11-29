@@ -321,11 +321,14 @@ class _ChatScreenState extends State<ChatScreen> {
   Future<void> _handleRestoredEvent(GenerationEvent ev) async {
     if (ev is GenCompleted) {
       _clearJobIdInSnapshot(ev.jobId);
+      final cost = ev.cost;
       await _applyToJobParts(ev.jobId, (m, idx, part) {
         final path = ev.localPath.trim();
+        // J1-media-cost: фактическая стоимость генерации сохраняется
+        // в медиа-части и показывается под видео.
         m.parts[idx] = path.isNotEmpty
-            ? VideoPart.fromPath(path)
-            : VideoPart.fromUrl(ev.remoteUrl);
+            ? VideoPart.fromPath(path, cost: cost)
+            : VideoPart.fromUrl(ev.remoteUrl, cost: cost);
       });
       store.save();
     } else if (ev is GenProgress) {
@@ -391,11 +394,11 @@ class _ChatScreenState extends State<ChatScreen> {
 
   /// F1-seedance-restore: восстановление потерянной карточки генерации.
   /// Прямого PendingPart с jobId нет, поэтому задача ищется по снимку
-  /// пользователя (generationSnapshot.jobId == id) либо — если jobId не
-  /// успел сохраниться в снимок — по модели и промпту живой записи
-  /// [ActiveJobsStore]. В найденном ответе ассистента восстанавливается
-  /// (либо создаётся) PendingPart «Генерация видео» с indeterminate,
-  /// после чего выполняется [apply] (прогресс/замена/снятие).
+  /// пользователя (generationSnapshot.jobId == id) либо по модели и промпту
+  /// живой записи [ActiveJobsStore]. В найденном ответе ассистента
+  /// восстанавливается (либо создаётся) PendingPart «Генерация видео»
+  /// с indeterminate, после чего выполняется [apply]
+  /// (прогресс/замена/снятие).
   Future<bool> _restorePendingForJob(
     String id,
     void Function(ChatMessage m, int idx, PendingPart part) apply,
@@ -1182,6 +1185,9 @@ class _ChatScreenState extends State<ChatScreen> {
       routeHint: ModelTypes.image,
     );
     GenError? genError;
+    // J1-media-cost: фактическая стоимость генерации из usage задачи
+    /// (GenCompleted.cost) — приоритетнее предварительной оценки каталога.
+    MessageCost? mediaUsageCost;
     final sources = <String>[];
     try {
       await for (final ev in executor.run(request)) {
@@ -1194,6 +1200,9 @@ class _ChatScreenState extends State<ChatScreen> {
           if (ev.jobId.isNotEmpty && snapshot != null) {
             snapshot.jobId = ev.jobId;
           }
+        } else if (ev is GenCompleted) {
+          // J1-media-cost: фактическая стоимость из usage задачи.
+          mediaUsageCost = ev.cost;
         } else if (ev is GenerationFailure) {
           // F1-retry-resume: различаем две принципиально разные ошибки.
           // 1) Транзиентная сетевая ошибка ОПРОСА (JobStatusUnknown):
@@ -1229,20 +1238,26 @@ class _ChatScreenState extends State<ChatScreen> {
     } else if (reply.content.isEmpty) {
       chat.messages.remove(reply);
     } else {
-      // Оценка по каталогу — это предварительная оценка, а не фактическое
-      // списание: в стоимость сообщения попадает только известная цена
-      // каталога в рублях. Неизвестная оценка не превращается в 1,5 ₽,
-      // USD не переводится фиксированным курсом — оценка и списание
-      // раздельны.
-      final amount = estimate.estimatedUsd;
-      final currency = estimate.currency.trim().toUpperCase();
-      if (estimate.isKnown &&
-          amount != null &&
-          amount.isFinite &&
-          currency == 'RUB') {
-        final imgCost = MessageCost(cost: amount, currency: 'RUB');
-        reply.parts.add(TextPart('', cost: imgCost));
-        _addKnownRub(chat, imgCost);
+      // J1-media-cost: фактический usage провайдера (из GenCompleted)
+      // имеет приоритет над оценкой каталога — оценка это прогноз,
+      // а не списание. Если usage не пришёл, остаётся прежнее поведение:
+      // известная рублёвая оценка каталога в стоимости сообщения.
+      // Неизвестная оценка не превращается в 1,5 ₽, USD не переводится
+      // фиксированным курсом — оценка и списание раздельны (R4).
+      MessageCost? lineCost = mediaUsageCost;
+      if (lineCost == null) {
+        final amount = estimate.estimatedUsd;
+        final currency = estimate.currency.trim().toUpperCase();
+        if (estimate.isKnown &&
+            amount != null &&
+            amount.isFinite &&
+            currency == 'RUB') {
+          lineCost = MessageCost(cost: amount, currency: 'RUB');
+        }
+      }
+      if (lineCost != null) {
+        reply.parts.add(TextPart('', cost: lineCost));
+        _addKnownRub(chat, lineCost);
       }
     }
     if (genError == null &&
@@ -1429,12 +1444,16 @@ class _ChatScreenState extends State<ChatScreen> {
         } else if (ev is GenCompleted) {
           if (snapshot != null) snapshot.jobId = '';
           final path = ev.localPath.trim();
+          final cost = ev.cost;
+          // J1-media-cost: фактическая стоимость генерации — в медиа-части
+          // (строка под видео) и в суммарной стоимости чата.
+          if (cost != null) _addKnownRub(chat, cost);
           reply.parts
             ..clear()
             ..add(
               path.isNotEmpty
-                  ? VideoPart.fromPath(path)
-                  : VideoPart.fromUrl(ev.remoteUrl),
+                  ? VideoPart.fromPath(path, cost: cost)
+                  : VideoPart.fromUrl(ev.remoteUrl, cost: cost),
             );
         } else if (ev is GenerationFailure) {
           // F1-retry-resume: различаем две принципиально разные ошибки.
@@ -2564,7 +2583,9 @@ class _ChatScreenState extends State<ChatScreen> {
     return AttachmentStrip(
       attachments: _attachments,
       onRemove: (i) => setState(() {
-        if (i >= 0 && i < _attachments.length) _attachments.removeAt(i);
+        if (i >= 0 && i < _attachments.length) {
+          _attachments.removeAt(i);
+        }
       }),
     );
   }
