@@ -68,6 +68,14 @@
 //   (failFirstGet настраивается под сценарий, счётчики сбрасываются).
 //   Декодирование кадра через runAsync нужно и здесь: удержание
 //   (_holdFrame) включается только когда кадр реально пришёл.
+//
+// J5-fix-tests-heal1 (по логу CI run 46277981678): анализатор ругался
+// unused_element_parameter — именованный параметр `failFirstGet`
+// конструктора _FixtureState больше никем не передаётся: фикстура стала
+// общей на файл, сценарии мутируют ПОЛЕ напрямую
+// (`state..failFirstGet = false`), а не передают значение в конструктор.
+// Исправление минимальное: параметр удалён, поле инициализируется значением
+// по умолчанию `true` через инициализатор поля; логика тестов не менялась.
 
 import 'dart:async';
 import 'dart:convert';
@@ -96,15 +104,16 @@ const String _pngBase64 =
 /// Счётчики HTTP-вызовов фикстуры: GET — по URL (проверка «тот же URL»),
 /// POST — любая новая генерация обязана дать ноль.
 class _FixtureState {
-  _FixtureState({this.failFirstGet = true});
-
   /// true — первый GET отвечает 503 (сценарий F5-T-IMAGE-RELOAD-NO-REGEN);
   /// false — все GET успешны сразу (сценарий J5-T-NO-FLICKER).
   ///
   /// J5-fix-tests: поле мутируется между тестами — NetworkImage
   /// ._sharedHttpClient создаётся один раз и переиспользуется во всех
   /// тестах файла, поэтому и состояние фикстуры общее, а не своё на тест.
-  bool failFirstGet;
+  /// J5-fix-tests-heal1: именованный параметр конструктора удалён — после
+  /// перехода на общую фикстуру его не передаёт ни один вызов
+  /// (unused_element_parameter); сценарии задают значение напрямую.
+  bool failFirstGet = true;
 
   final List<String> gets = <String>[];
   final List<String> posts = <String>[];
