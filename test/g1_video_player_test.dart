@@ -67,6 +67,19 @@
 // зелёном G1-T-VIDEO-DOWNLOAD): дисковая запись фолбэка — реальный
 // I/O и не завершается в fake-async между окнами runAsync, из-за чего
 // файл не успевал появиться в каталоге загрузок к моменту проверки.
+//
+// J3-fix-tests (CI 46257676896): в J3-T-VIDEO-GALLERY хук галереи
+// по-прежнему не вызывался (hookedIsVideo == null). Причина — не прод:
+// прод вызывает хук ПЕРВЫМ шагом после чтения байтов (это доказывает
+// зелёный J3-T-VIDEO-FALLBACK в том же прогоне). Причина в самом тесте:
+// чтение байтов видео (readVideoBytes) — реальный ввод-вывод и в
+// fake-async завершается только внутри окон tester.runAsync; у теста
+// было ЕДИНСТВЕННОЕ окно 300 мс, а цикл ожидания делал только pump()
+// (fake-время реальному I/O не помогает). На медленном CI-раннере
+// чтение не укладывалось в окно — хук не вызывался к моменту expect.
+// Цикл ожидания дополнен окном runAsync в каждой итерации и условием
+// «хук вызван И плашка показана» — точный паттерн зелёных
+// J3-T-VIDEO-FALLBACK / G1-T-VIDEO-DOWNLOAD. Продовый код не менялся.
 
 import 'dart:async';
 import 'dart:io';
@@ -518,19 +531,31 @@ void main() {
       ));
 
       await tester.tap(find.text('save'));
-      await tester.runAsync(() async {
-        await Future<void>.delayed(const Duration(milliseconds: 300));
-      });
+      await tester.pump();
+      // J3-fix-tests (CI 46257676896): чтение байтов видео
+      // (readVideoBytes) — реальный ввод-вывод и в fake-async
+      // завершается только внутри окон tester.runAsync. Единственного
+      // окна 300 мс на медленном CI-раннере не хватает — хук галереи
+      // не вызывался к моменту expect (hookedIsVideo == null). Ждём
+      // циклом с окном реального ввода-вывода в каждой итерации —
+      // точный паттерн зелёных J3-T-VIDEO-FALLBACK и
+      // G1-T-VIDEO-DOWNLOAD. Условие выхода: хук вызван И плашка
+      // подтверждения показана.
       for (var i = 0;
-          i < 12 &&
-              find
-                  .textContaining('Видео сохранено в галерею')
-                  .evaluate()
-                  .isEmpty;
+          i < 24 &&
+              (hookedIsVideo == null ||
+                  find
+                      .textContaining('Видео сохранено в галерею')
+                      .evaluate()
+                      .isEmpty);
           i++) {
         await tester.pump(const Duration(milliseconds: 150));
+        await tester.runAsync(() async {
+          await Future<void>.delayed(const Duration(milliseconds: 150));
+        });
       }
       await tester.pump(const Duration(milliseconds: 200));
+      await tester.pump();
 
       expect(hookedIsVideo, isTrue,
           reason: 'путь сохранения видео обязан уведомлять системную '
