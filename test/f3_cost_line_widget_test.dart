@@ -45,11 +45,15 @@ import 'package:gentech_chat/widgets/message_view.dart';
 /// J1-media-cost-heal1: метод-канал мокается через setMockMethodCallHandler
 /// (канал видео-плагина — MethodChannel с MethodCodec), а не
 /// setMockDecodedMessageHandler: тот принимает MessageCodec<T>, поэтому
-/// вывод T падал (could_not_infer), а имя MethodChannel отсутствовало
-/// без импорта flutter/services.
+/// вывод T падал (could_not_infer).
+///
+/// J1-media-cost-heal2: setMockMethodCallHandler принимает САМ ОБЪЕКТ
+/// MethodChannel, а не его .name — строка не присваивается параметру
+/// типа MethodChannel (лог CI 46253420657). Импорт flutter/services
+/// нужен для MethodChannel и MethodCall.
 void mockVideoPlayerChannel(WidgetTester tester) {
   tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-    _kVideoPlayerChannel.name,
+    _kVideoPlayerChannel,
     // «Висящий» ответ: контроллер остаётся неинициализированным, никакие
     // вызовы не декодируются в ошибки, строка стоимости рендерится
     // независимо от состояния плеера.
@@ -59,7 +63,7 @@ void mockVideoPlayerChannel(WidgetTester tester) {
 
 void unmockVideoPlayerChannel(WidgetTester tester) {
   tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-    _kVideoPlayerChannel.name,
+    _kVideoPlayerChannel,
     null,
   );
 }
