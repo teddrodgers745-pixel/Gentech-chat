@@ -119,7 +119,14 @@ class ProviderCatalogService extends ChangeNotifier {
   /// (в том числе до фикса R4), инвалидируется: старые записи с усечёнными
   /// либо выдуманными уровнями больше не читаются, уровни перечитываются
   /// из свежего каталога после очередного sync.
-  static const int _cacheSchemaVersion = 3;
+  ///
+  /// A5-chat-tool-calls-and-vision: 3 -> 4 — парсер каталога Polza теперь
+  /// читает architecture.input_modalities (vision) и
+  /// top_provider.capabilities.tools, а /models запрашивается с
+  /// include_providers/include_capabilities. Кэш, записанный до этого
+  /// изменения, содержит пустые `modalities` у всех записей Polza и
+  /// инвалидируется: модальности перечитываются из свежего каталога.
+  static const int _cacheSchemaVersion = 4;
 
   // Ключ карты — исходный id модели. Это сохраняет разные исходные id,
   // которые нормализатор мог бы привести к одному значению.
@@ -496,15 +503,27 @@ class ProviderCatalogService extends ChangeNotifier {
     final client = http.Client();
     try {
       final base = _baseOf(connection.baseUrl);
-      final uri = Uri.tryParse('$base/models');
-      if (uri == null ||
-          (uri.scheme != 'http' && uri.scheme != 'https') ||
-          uri.host.isEmpty) {
+      final parsed = Uri.tryParse('$base/models');
+      if (parsed == null ||
+          (parsed.scheme != 'http' && parsed.scheme != 'https') ||
+          parsed.host.isEmpty) {
         return CatalogSyncResult(
           entries: const <CatalogEntry>[],
           error: 'Некорректный адрес подключения.',
         );
       }
+      // A5-chat-tool-calls-and-vision: блоки providers[] и capabilities
+      // приходят в записи /models только с явными query-параметрами
+      // (дока Polza, api-reference/models/list.md). Без них
+      // top_provider.capabilities у записей отсутствует, и модальности /
+      // поддержка инструментов парсеру взять неоткуда. Неизвестные
+      // параметры другие провайдеры игнорируют — телу запроса они не
+      // мешают; существующие query-параметры сохраняются.
+      final uri = parsed.replace(queryParameters: <String, String>{
+        ...parsed.queryParameters,
+        'include_providers': 'true',
+        'include_capabilities': 'true',
+      });
 
       final headers = <String, String>{'Accept': 'application/json'};
       final key = _keyOf(connection.apiKey);
@@ -668,11 +687,20 @@ class ProviderCatalogService extends ChangeNotifier {
       m['supported_parameters'] ?? topProvider?['supported_parameters'],
     );
 
-    final modalities = _asStringList(_pick(m, const <String>[
-      'modalities',
-      'input_modalities',
-      'supported_modalities',
-    ]));
+    // Модальности входа: основной источник — architecture.input_modalities
+    // (ModelArchitecturePresenter, api-reference/models/list.md);
+    // фоллбэк — корневые modalities/input_modalities/supported_modalities.
+    final arch = _asMap(m['architecture']);
+    var modalities = _asStringList(
+      arch == null ? null : _pick(arch, const <String>['input_modalities']),
+    );
+    if (modalities.isEmpty) {
+      modalities = _asStringList(_pick(m, const <String>[
+        'modalities',
+        'input_modalities',
+        'supported_modalities',
+      ]));
+    }
 
     CatalogReasoning? reasoning;
     var reasoningUnknown = false;
@@ -724,6 +752,18 @@ class ProviderCatalogService extends ChangeNotifier {
     if (supportedParams.isNotEmpty) {
       supportsTools = supportedParams.contains('tools') ||
           supportedParams.contains('function_calling');
+    }
+    // Явное заявление каталога о поддержке инструментов
+    // (top_provider.capabilities.tools.status == 'supported') — источник
+    // правды: поддержка подтверждена, даже если имени параметра нет в
+    // supported_parameters.
+    final toolsStatus = (_asString(
+              _asMap(_asMap(topProvider?['capabilities'])?['tools'])?['status'],
+            ) ??
+            '')
+        .toLowerCase();
+    if (toolsStatus == 'supported') {
+      supportsTools = true;
     }
 
     return CatalogEntry(

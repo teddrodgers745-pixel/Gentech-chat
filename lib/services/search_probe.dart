@@ -24,6 +24,13 @@ enum WebSearchProbeResult {
 /// tools: [{'type': 'web_search'}]. Ответ 200 — поиск поддерживается,
 /// 400 — не поддерживается. Функция никогда не бросает исключений:
 /// любые сбои возвращаются как [WebSearchProbeResult.error].
+///
+/// A5-chat-tool-calls-and-vision: имя серверного инструмента в теле
+/// запроса берётся из документации провайдера, а не выдумывается:
+///  - Polza: `polza:web_search` (api-reference/chat/completions.md,
+///    gaidy/server-tools.md). Проба с legacy-именем `web_search`
+///    у Polza даёт 400 -> ложный `unsupported`;
+///  - остальные провайдеры: `web_search` (legacy-контракт).
 Future<WebSearchProbeResult> probeWebSearchSupport({
   required String baseUrl,
   required String apiKey,
@@ -36,6 +43,9 @@ Future<WebSearchProbeResult> probeWebSearchSupport({
       model.trim().isEmpty) {
     return WebSearchProbeResult.error;
   }
+  // Документированное имя серверного инструмента поиска провайдера.
+  final toolType =
+      base.toLowerCase().contains('polza.ai') ? 'polza:web_search' : 'web_search';
   final client = http.Client();
   try {
     final resp = await client
@@ -53,7 +63,7 @@ Future<WebSearchProbeResult> probeWebSearchSupport({
             'max_tokens': 1,
             'stream': false,
             'tools': <Map<String, String>>[
-              <String, String>{'type': 'web_search'},
+              <String, String>{'type': toolType},
             ],
           }),
         )

@@ -9,18 +9,26 @@ import 'reasoning_levels.dart';
 ///
 /// Разбирает известные поля формата Polza:
 ///  - type, context_length, max_completion_tokens;
+///  - architecture.input_modalities — входные модальности записи
+///    (ModelArchitecturePresenter, api-reference/models/list.md);
+///    фоллбэк — корневые `input_modalities` / `modalities`. Значения
+///    сохраняются как есть (каталог — источник правды), дубли убираются;
 ///  - reasoning: supported_efforts / default_effort / mandatory — из
 ///    записи модели (`reasoning`), из `top_provider.reasoning`, из
 ///    `parameters.reasoning`, а также из `capabilities.reasoning_effort`
 ///    (поле `values`) top_provider и каждого провайдера из `providers[]`;
 ///  - supported_parameters (наличие 'reasoning'/'reasoning_effort');
+///  - top_provider.capabilities.tools.status == 'supported' — явное
+///    заявление каталога о поддержке вызова инструментов
+///    (TopProviderPresenter, api-reference/models/list.md);
 ///  - top_provider.pricing — цены за миллион токенов (prompt_per_million,
 ///    completion_per_million ...);
 ///  - parameters — медиа-поля: aspect_ratio, image_resolution/resolution,
 ///    duration (строки вида '4' приводятся к int), quality, images.max.
 ///
 /// Куда кладутся данные:
-///  - прямые поля CatalogEntry: aspectRatios (parameters.aspect_ratio.values),
+///  - прямые поля CatalogEntry: modalities (architecture.input_modalities),
+///    aspectRatios (parameters.aspect_ratio.values),
 ///    resolutions (parameters.image_resolution.values /
 ///    parameters.resolution.values), durations (parameters.duration.values),
 ///    qualities (parameters.quality.values), maxReferenceImages
@@ -107,6 +115,14 @@ abstract final class PolzaParser {
       m['supported_parameters'] ?? topProvider?['supported_parameters'],
     );
 
+    // Модальности входа: архитектура записи — основной источник
+    // (ModelArchitecturePresenter.input_modalities). Фоллбэки — корневые
+    // `input_modalities` и `modalities` (форма других провайдеров).
+    final arch = asMap(m['architecture']);
+    final modalities = asStrList(arch?['input_modalities']);
+    if (modalities.isEmpty) modalities.addAll(asStrList(m['input_modalities']));
+    if (modalities.isEmpty) modalities.addAll(asStrList(m['modalities']));
+
     final (reasoning, reasoningUnknown) =
         parseReasoning(m, topProvider, supportedParams);
 
@@ -116,6 +132,18 @@ abstract final class PolzaParser {
     if (supportedParams.isNotEmpty) {
       supportsTools = supportedParams.contains('tools') ||
           supportedParams.contains('function_calling');
+    }
+    // Каталог заявляет поддержку инструментов ещё и через
+    // top_provider.capabilities.tools.status. Явное 'supported' —
+    // источник правды каталога: поддержка подтверждена, даже если имя
+    // параметра не попало в supported_parameters.
+    final toolsStatus = (asStr(
+              asMap(asMap(topProvider?['capabilities'])?['tools'])?['status'],
+            ) ??
+            '')
+        .toLowerCase();
+    if (toolsStatus == 'supported') {
+      supportsTools = true;
     }
 
     final (priceIn, priceOut, currency) = parsePrice(m, topProvider);
@@ -150,6 +178,7 @@ abstract final class PolzaParser {
       id: id,
       name: name,
       type: type,
+      modalities: modalities,
       contextLength: contextLength,
       maxCompletionTokens: maxOut,
       reasoning: reasoning,

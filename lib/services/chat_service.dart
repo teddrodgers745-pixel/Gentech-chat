@@ -894,8 +894,12 @@ class ChatService {
 
   /// Причина неполного ответа; '' — ответ полный.
   ///
-  /// Полный ответ: [DONE] получен ИЛИ finish_reason == 'stop'.
-  /// Неполный: finish_reason != 'stop' (length, content_filter ...)
+  /// Полный ответ: [DONE] получен ИЛИ finish_reason == 'stop' ИЛИ
+  /// finish_reason штатно завершает раунд вызова инструментов
+  /// ('tool_calls' / 'function_call' — стандартное завершение OpenAI-
+  /// совместимого API, когда модель запросила исполнение инструментов;
+  /// исполнение tool calls продолжается в sendMessage).
+  /// Неполный: finish_reason length/content_filter и т.п.
   /// либо поток оборван — ни [DONE], ни finish_reason.
   @visibleForTesting
   static String incompleteReasonOf({
@@ -903,7 +907,10 @@ class ChatService {
     required String finishReason,
   }) {
     final fr = finishReason.trim().toLowerCase();
-    if (fr.isNotEmpty && fr != 'stop') {
+    if (fr.isNotEmpty &&
+        fr != 'stop' &&
+        fr != 'tool_calls' &&
+        fr != 'function_call') {
       return 'Ответ модели неполный: провайдер завершил поток '
           'с finish_reason «$finishReason».';
     }
