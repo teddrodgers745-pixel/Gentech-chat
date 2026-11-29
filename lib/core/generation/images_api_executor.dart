@@ -72,9 +72,23 @@ class ImagesApiExecutor extends GenerationExecutor {
   static const Duration _pollInterval = Duration(seconds: 4);
   static const int _maxPollAttempts = 90;
 
-  /// Сколько раз повторить опрос при транзиентной сетевой ошибке.
-  static const int _maxTransientRetries = 3;
+  /// J4-dns-poll: бюджет транзиентных повторов опроса. Сетевой сбой
+  /// (DNS «Failed host lookup», обрыв, таймаут) длительностью до ~1.5
+  /// минуты больше НЕ убивает задачу: 13 запросов подряд с паузами
+  /// 2..8 с (кап 8 с) дают суммарную выдержку ~84 с. Раньше бюджет
+  /// из 3 повторов (~12 с) исчерпывался одним коротким DNS-сбоем, и
+  /// живая на сервере задача получала карточку «Статус задачи
+  /// неизвестен» — пользователю приходилось вручную нажимать
+  /// «Повторить» (F1-retry-resume), чтобы досмотреть результат.
+  /// Фатальные исходы (failed-статус задачи, 401/402/403/429/404/405)
+  /// повторами не проглатываются — карточки ошибок показываются как
+  /// раньше.
+  static const int _maxTransientRetries = 12;
   static const Duration _transientBackoffBase = Duration(seconds: 2);
+
+  /// Верхняя граница паузы между транзиентными повторами: большой
+  /// бюджет без линейного взрыва пауз (J4-dns-poll).
+  static const Duration _transientBackoffCap = Duration(seconds: 8);
 
   Dio? _dio;
   CancelToken? _cancelToken;
@@ -290,6 +304,7 @@ class ImagesApiExecutor extends GenerationExecutor {
       maxAttempts: _maxPollAttempts,
       maxTransientRetries: _maxTransientRetries,
       transientBackoffBase: _transientBackoffBase,
+      transientBackoffCap: _transientBackoffCap,
       isCancelled: () => _cancelled,
     );
     try {

@@ -107,10 +107,21 @@ class AsyncJobExecutor extends GenerationExecutor {
   static const int _maxAttempts = 150;
   static const Duration _requestTimeout = Duration(seconds: 60);
 
-  /// Сколько раз повторить опрос при транзиентной сетевой ошибке,
-  /// прежде чем признать статус задачи неизвестным.
-  static const int _maxTransientRetries = 3;
+  /// J4-dns-poll: бюджет транзиентных повторов опроса, прежде чем
+  /// признать статус задачи неизвестным. Сетевой сбой (DNS «Failed host
+  /// lookup», обрыв, таймаут) длительностью до ~1.5 минуты больше НЕ
+  /// убивает задачу: 13 запросов подряд с паузами 2..8 с (кап 8 с) дают
+  /// суммарную выдержку ~84 с. Раньше бюджет из 3 повторов (~12 с)
+  /// исчерпывался одним коротким DNS-сбоем — задача была жива на сервере
+  /// и возобновлялась только вручную («Повторить», F1-retry-resume).
+  /// Фатальные исходы (failed-статус, 401/402/403/429, 404/405)
+  /// повторами не проглатываются — карточки ошибок показываются как раньше.
+  static const int _maxTransientRetries = 12;
   static const Duration _transientBackoffBase = Duration(seconds: 2);
+
+  /// Верхняя граница паузы между транзиентными повторами: большой
+  /// бюджет без линейного взрыва пауз (J4-dns-poll).
+  static const Duration _transientBackoffCap = Duration(seconds: 8);
 
   /// Пути создания задачи для провайдеров, отличных от Polza.
   static const List<String> _createPaths = <String>[
@@ -359,6 +370,7 @@ class AsyncJobExecutor extends GenerationExecutor {
       maxAttempts: _maxAttempts,
       maxTransientRetries: _maxTransientRetries,
       transientBackoffBase: _transientBackoffBase,
+      transientBackoffCap: _transientBackoffCap,
       isCancelled: () => _cancelled,
       onTransientRetry: (attempt, retry, message) {
         // Диагностика повторов остаётся в JSONL-журнале задачи.
@@ -919,6 +931,7 @@ class AsyncJobExecutor extends GenerationExecutor {
       maxAttempts: _maxAttempts,
       maxTransientRetries: _maxTransientRetries,
       transientBackoffBase: _transientBackoffBase,
+      transientBackoffCap: _transientBackoffCap,
       isCancelled: isCancelled,
       onTransientRetry: (attempt, retry, message) {
         onProgress(percent, 'сеть недоступна, попытка $attempt');

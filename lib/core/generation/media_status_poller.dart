@@ -32,6 +32,14 @@ class PollTransientFailure implements Exception {
 ///   (бросается повторно после исчерпания [maxTransientRetries]);
 /// - любые прочие исключения ([GenError], Exception) — фатальные для
 ///   попытки, транзитом передаются вызывающему без повторов.
+///
+/// J4-dns-poll: транзиентные сетевые сбои (DNS «Failed host lookup»,
+/// обрыв соединения, таймаут) переживаются бюджетом [maxTransientRetries]
+/// попыток подряд. Пауза между повторами растёт линейно
+/// ([transientBackoffBase] x номер повтора), но ограничивается сверху
+/// [transientBackoffCap] — большой бюджет не превращается в сверхдлинные
+/// паузы в хвосте. Фатальные исходы (failed-статус, 401/402/403/429,
+/// 404/405) повторами не глотаются — передаются вызывающему сразу.
 class MediaStatusPoller<T> {
   /// Пауза между логическими попытками (успешными и «ещё не готово»).
   final Duration interval;
@@ -45,6 +53,14 @@ class MediaStatusPoller<T> {
   /// База нарастающей паузы между транзиентными повторами (x1, x2, ...).
   final Duration transientBackoffBase;
 
+  /// Верхняя граница паузы между транзиентными повторами
+  /// (J4-dns-poll); null — пауза не ограничивается. Кап позволяет
+  /// задать большой бюджет повторов (пережить сбой сети/DNS
+  /// длительностью в минуты) без линейного взрыва пауз в хвосте:
+  /// повторные попытки при недоступной сети идут с постоянным
+  /// максимальным интервалом.
+  final Duration? transientBackoffCap;
+
   /// Внешний признак отмены (кнопка «стоп»); null — отмена не отслеживается.
   final bool Function()? isCancelled;
 
@@ -57,6 +73,7 @@ class MediaStatusPoller<T> {
     required this.maxAttempts,
     required this.maxTransientRetries,
     required this.transientBackoffBase,
+    this.transientBackoffCap,
     this.isCancelled,
     this.onTransientRetry,
   });
@@ -78,7 +95,10 @@ class MediaStatusPoller<T> {
           retry++;
           onTransientRetry?.call(n, retry, e.message);
           if (retry > maxTransientRetries) rethrow;
-          await Future<void>.delayed(transientBackoffBase * retry);
+          var wait = transientBackoffBase * retry;
+          final cap = transientBackoffCap;
+          if (cap != null && wait > cap) wait = cap;
+          await Future<void>.delayed(wait);
         }
       }
       if (n < maxAttempts) {

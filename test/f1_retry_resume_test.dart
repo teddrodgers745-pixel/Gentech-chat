@@ -83,6 +83,23 @@
 // кэшированный клиент, на котором зелёно прошёл F1-T-RESUME-SAME-JOB
 // в fix-tests-3). Владельцы (исполнители) продолжают закрывать
 // только свои клиенты — общий закрываемый ресурс исчез вместе с кэшем.
+//
+// J4-dns-poll: бюджет транзиентных повторов опроса поднят с 3 (~12 с
+// выдержки) до 12 повторов с капом паузы 8 с (~84 с выдержки) —
+// временная потеря сети/DNS на 30–60 с больше не убивает опрос живой
+// задачи. Новые проверки: J4-T-DNS-BLIP-FAST (каркас опроса, сжатые
+// паузы), J4-T-DNS-BLIP (живой ImagesApiExecutor против локального
+// сервера, сеть «рвётся» на ~30 с и возвращается), J4-T-REAL-FAILURE
+// (failed-статус показывается карточкой ошибки и повторами не
+// проглатывается). Приёмка J4-T-RESUME («Повторить» продолжает опрос
+// ТОГО ЖЕ jobId без нового POST) доказана существующим
+// F1-T-RESUME-SAME-JOB — после правки он обязан остаться зелёным.
+//
+// J4-fix-tests-1: тайминги F1-T-NETWORK-POLL-KEEPS-RECORD пересчитаны
+// под новый бюджет: сдача опроса после непрерывного сбоя сети теперь
+// наступает примерно через 84 с на фазу (12 повторов, паузы
+// 2/4/6/8·9 с), фаз две (сдача + повтор по сохранённому jobId) —
+// ожидание поднято с 90 до 200 с, таймаут теста с 2 до 6 минут.
 
 import 'dart:async';
 import 'dart:convert';
@@ -96,6 +113,7 @@ import 'package:gentech_chat/core/generation/active_jobs_store.dart';
 import 'package:gentech_chat/core/generation/generation_event.dart';
 import 'package:gentech_chat/core/generation/generation_request.dart';
 import 'package:gentech_chat/core/generation/generation_service.dart';
+import 'package:gentech_chat/core/generation/images_api_executor.dart';
 import 'package:gentech_chat/core/generation/media_status_poller.dart';
 import 'package:gentech_chat/core/generation/model_type_override_store.dart'
     show ModelTypes;
@@ -330,9 +348,11 @@ void main() {
             await created.future;
             await server.close(force: true);
 
-            // Транзиентные повторы: пауза 2/4/6 секунд перед сдачей.
+            // J4-fix-tests-1: транзиентные повторы — паузы 2/4/6/8 с
+            // (кап 8 с) на 12 повторов, сдача опроса ≈ 84 с после
+            // начала сбоя. Ожидание поднято с 90 до 200 с.
             await done.future
-                .timeout(const Duration(seconds: 90), onTimeout: () {});
+                .timeout(const Duration(seconds: 200), onTimeout: () {});
 
             expect(
               createPosts,
@@ -402,9 +422,10 @@ void main() {
         _RealHttpOverrides(),
       );
     },
-    // Две фазы транзиентных повторов (пауза 2/4/6 с в каждой) — ~24 с
-    // против дефолтных 30 с на тест: явный запас, чтобы не мигать на CI.
-    timeout: const Timeout(Duration(minutes: 2)),
+    // J4-fix-tests-1: две фазы транзиентных повторов (сдача ≈ 84 с +
+    // повтор по сохранённому jobId ≈ 84 с) — против дефолтных 30 с на
+    // тест явный запас, чтобы не мигать на CI.
+    timeout: const Timeout(Duration(minutes: 6)),
   );
 
   test(
@@ -480,6 +501,242 @@ void main() {
       expect(err.code, 'status_unknown');
       expect(err.message, contains('продолжает выполняться'));
       expect(err.message, contains('без нового списания'));
+    },
+  );
+
+  test(
+    'J4-T-DNS-BLIP-FAST: расширенный бюджет транзиентных повторов '
+    'переживает серию DNS-сбоев (8 подряд) БЕЗ карточки ошибки',
+    () async {
+      // Пауза базовая заведомо БОЛЬШАЯ, кап — 1 мс: это одновременно
+      // проверяет и сам кап (без него 8 повторов заняли бы 10+20+30+…
+      // секунд и тест упал бы по таймауту), и работу бюджета.
+      var calls = 0;
+      final poller = MediaStatusPoller<String>(
+        interval: const Duration(milliseconds: 1),
+        maxAttempts: 3,
+        maxTransientRetries: 12,
+        transientBackoffBase: const Duration(seconds: 10),
+        transientBackoffCap: const Duration(milliseconds: 1),
+        isCancelled: () => false,
+      );
+      final results = <String>[];
+      await for (final res in poller.poll((attempt) async {
+        calls++;
+        if (calls <= 8) {
+          // Восемь подряд DNS-сбоев — вдвое больше, чем позволял
+          // прежний бюджет (3 повтора = 4 запроса за попытку).
+          throw const PollTransientFailure(
+              "Failed host lookup: 'polza.ai'");
+        }
+        return 'image-url';
+      })) {
+        results.add(res);
+        break;
+      }
+      expect(results, <String>['image-url']);
+      expect(calls, 9);
+
+      // Контраст: ПРЕЖНИЙ бюджет (3 повтора) на той же серии DNS-сбоев
+      // сдаётся и бросает PollTransientFailure наружу — то есть именно
+      // поднятый бюджет (а не кап паузы) спасает опрос.
+      final oldBudgetPoller = MediaStatusPoller<String>(
+        interval: const Duration(milliseconds: 1),
+        maxAttempts: 3,
+        maxTransientRetries: 3,
+        transientBackoffBase: const Duration(milliseconds: 1),
+        isCancelled: () => false,
+      );
+      await expectLater(
+        oldBudgetPoller.poll((_) async {
+          throw const PollTransientFailure("Failed host lookup: 'polza.ai'");
+        }).toList(),
+        throwsA(isA<PollTransientFailure>()),
+      );
+    },
+  );
+
+  test(
+    'J4-T-DNS-BLIP: сеть недоступна ~30 секунд во время опроса статуса — '
+    'опрос переживает сбой, картинка появляется, '
+    'карточки «Статус задачи неизвестен» НЕТ',
+    () async {
+      // Живой ImagesApiExecutor против локального сервера (зона с
+      // настоящими HttpOverrides). Опрос ранее созданной задачи
+      // (resumeJobId) — точный сценарий J4: создание прошло, сеть
+      // упала на опросе статуса.
+      await HttpOverrides.runWithHttpOverrides<Future<void>>(
+        () async {
+          final server =
+              await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+          final base = 'http://127.0.0.1:${server.port}';
+          var pollGets = 0;
+          DateTime? outageUntil;
+
+          server.listen((request) async {
+            final path = request.uri.path;
+            if (request.method == 'GET' && path == '/media/job-j4-9') {
+              pollGets++;
+              final out = outageUntil;
+              if (out != null && DateTime.now().isBefore(out)) {
+                // «Сеть рвётся»: соединение принимается и сразу рвётся
+                // без HTTP-ответа — исполнитель получает сетевую ошибку
+                // (аналог DNS «Failed host lookup: polza.ai»).
+                final socket = await request.response.detachSocket();
+                socket.destroy();
+                return;
+              }
+              // Сеть вернулась: статус задачи готов.
+              request.response.write(jsonEncode(<String, dynamic>{
+                'status': 'completed',
+                'data': <String, dynamic>{'url': '$base/img.png'},
+              }));
+              await request.response.close();
+              return;
+            }
+            if (path == '/img.png') {
+              request.response.headers.contentType = ContentType.binary;
+              request.response.add(List<int>.filled(32, 9));
+              await request.response.close();
+              return;
+            }
+            request.response.statusCode = 404;
+            await request.response.close();
+          });
+
+          try {
+            // Окно «сети нет»: ~30 секунд с момента первого опроса.
+            // Прежний бюджет (3 повтора, суммарно ~12 с) сдался бы
+            // внутри этого окна; новый (12 повторов, паузы 2..8 с)
+            // обязан дождаться возврата сети.
+            outageUntil = DateTime.now().add(const Duration(seconds: 30));
+
+            final events = <GenerationEvent>[];
+            final executor = ImagesApiExecutor(
+              aspectRatio: '1:1',
+              resumeJobId: 'job-j4-9',
+            );
+            await for (final ev in executor.run(GenerationRequest(
+              baseUrl: base,
+              apiKey: 'fixture-key',
+              model: 'polza-test/flux-image',
+              messages: <Map<String, dynamic>>[
+                <String, dynamic>{
+                  'role': 'user',
+                  'content': 'тестовое изображение',
+                },
+              ],
+              stream: false,
+              parameters: const <String, dynamic>{},
+              routeHint: ModelTypes.image,
+            ))) {
+              events.add(ev);
+            }
+
+            final failures = events.whereType<GenerationFailure>().toList();
+            expect(
+              failures,
+              isEmpty,
+              reason: 'сбой сети ~30 с не должен убивать опрос живой задачи',
+            );
+            final completed = events.whereType<GenCompleted>().toList();
+            expect(completed, isNotEmpty);
+            expect(completed.first.jobId, 'job-j4-9');
+            // Дискриминатор старого бага: прежний бюджет (3 повтора =
+            // 4 запроса за попытку) сдавался при сбое ~12 с. Новый
+            // бюджет обязан сделать БОЛЬШЕ запросов, чем позволял
+            // старый, и дождаться возврата сети.
+            expect(
+              pollGets,
+              greaterThanOrEqualTo(5),
+              reason: 'опрос должен пережить больше транзиентных сбоев, '
+                  'чем позволял прежний бюджет (3 повтора)',
+            );
+          } finally {
+            await server.close(force: true);
+          }
+        },
+        _RealHttpOverrides(),
+      );
+    },
+    // Окно сбоя ~30 с + материализация картинки: запас на CI-машину.
+    timeout: const Timeout(Duration(minutes: 3)),
+  );
+
+  test(
+    'J4-T-REAL-FAILURE: сервер вернул failed-статус задачи — '
+    'карточка ошибки показывается корректно, повторы её НЕ проглатывают',
+    () async {
+      await HttpOverrides.runWithHttpOverrides<Future<void>>(
+        () async {
+          final server =
+              await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+          final base = 'http://127.0.0.1:${server.port}';
+          var pollGets = 0;
+
+          server.listen((request) async {
+            if (request.method == 'GET' &&
+                request.uri.path == '/media/job-j4-fail') {
+              pollGets++;
+              request.response.write(jsonEncode(<String, dynamic>{
+                'status': 'failed',
+                'message': 'Модель отклонила запрос',
+              }));
+              await request.response.close();
+              return;
+            }
+            request.response.statusCode = 404;
+            await request.response.close();
+          });
+
+          try {
+            final events = <GenerationEvent>[];
+            final executor = ImagesApiExecutor(
+              aspectRatio: '1:1',
+              resumeJobId: 'job-j4-fail',
+            );
+            await for (final ev in executor.run(GenerationRequest(
+              baseUrl: base,
+              apiKey: 'fixture-key',
+              model: 'polza-test/flux-image',
+              messages: <Map<String, dynamic>>[
+                <String, dynamic>{
+                  'role': 'user',
+                  'content': 'тестовое изображение',
+                },
+              ],
+              stream: false,
+              parameters: const <String, dynamic>{},
+              routeHint: ModelTypes.image,
+            ))) {
+              events.add(ev);
+            }
+
+            final failures = events.whereType<GenerationFailure>().toList();
+            expect(failures, hasLength(1));
+            final err = failures.single.error;
+            // Фатальный провал задачи НЕ транзиентный: это не
+            // JobStatusUnknown (повтор той же задачи), а честная ошибка.
+            expect(err, isNot(isA<JobStatusUnknown>()));
+            expect(err, isA<UnknownGenError>());
+            // Фатальный статус не повторяется: ровно один GET-опрос —
+            // расширенный бюджет транзиентных повторов его не глотает.
+            expect(
+              pollGets,
+              1,
+              reason: 'фатальный failed-статус не должен повторяться',
+            );
+            expect(
+              events.whereType<GenCompleted>(),
+              isEmpty,
+              reason: 'проваленная задача не завершается картинкой',
+            );
+          } finally {
+            await server.close(force: true);
+          }
+        },
+        _RealHttpOverrides(),
+      );
     },
   );
 }
