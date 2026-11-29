@@ -422,6 +422,15 @@ abstract final class ParameterTranslator {
   /// (туда его сохраняет [translateWithCatalog]); если задан
   /// [maxReferenceImages] — список обрезается до лимита каталога.
   /// Референсов нет — ключ `images` не создаётся.
+  ///
+  /// A5-3-T-NO-SIZE: поле `size` в Polza Media API НЕ передаётся — в
+  /// OpenAPI-схемах `ImageInputDto`/`VideoInputDto`
+  /// (api-reference/media/create.md) поля `size` нет (у картинок
+  /// `aspect_ratio` + `image_resolution`, у видео `resolution`), и в
+  /// каталоге Polza параметра `size` нет. Просочившийся `size`
+  /// (например '1024x1024') провайдер получил бы как неизвестное поле
+  /// `input.size` (warning либо 400). Значение `size` остаётся только
+  /// в [toImageBody]/[toVideoBody] для не-Polza REST провайдеров.
   static Map<String, dynamic> toPolzaMediaInput(
     String prompt,
     Map<String, dynamic> translated, {
@@ -464,8 +473,9 @@ abstract final class ParameterTranslator {
     final quality = UniversalParams._string(translated[ParamKeys.quality]);
     if (quality != null) out['quality'] = quality;
 
-    final size = UniversalParams._string(translated[ParamKeys.size]);
-    if (size != null) out['size'] = size;
+    // A5-3-T-NO-SIZE: ключ 'size' в `input` для Polza не добавляется
+    // (см. doc-комментарий выше); логика `images` не трогается — её
+    // меняет K1 (resume40).
 
     return out;
   }

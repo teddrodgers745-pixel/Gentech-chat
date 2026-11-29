@@ -39,11 +39,17 @@ class _ImagePollState {
   /// (J1-media-cost); null — usage в ответе нет.
   final MessageCost? cost;
 
+  /// Текстовый ответ модели (MediaStatusPresenter.content,
+  /// api-reference/media/status.md): провайдер может завершить задачу
+  /// текстом вместо изображения; '' — текста нет (A5-media-content).
+  final String content;
+
   const _ImagePollState({
     this.url,
     this.percent = 0,
     this.status = 'processing',
     this.cost,
+    this.content = '',
   });
 }
 
@@ -60,6 +66,15 @@ class _ImagePollState {
 /// J1-media-cost: usage из ответа задачи (cost_rub/cost,
 /// input_tokens/output_tokens) извлекается и прикрепляется к GenCompleted —
 /// фактическое списание доходит до UI, а не только оценка каталога.
+///
+/// A5-media-poll-warnings-and-input:
+///  * фатальные коды опроса (400/401/402/403/404/405/429) бросаются
+///    немедленно — мёртвая задача не опрашивается все 90 попыток (~6 мин);
+///  * `error.metadata.raw` (MediaErrorPresenter) включается в текст
+///    карточки ошибки рядом с русским сообщением;
+///  * `warnings` (MediaStatusPresenter.warnings) пишутся в отладочный лог;
+///  * `content` (текстовый ответ модели) показывается в чате, когда
+///    провайдер завершил задачу без ссылки на изображение.
 class ImagesApiExecutor extends GenerationExecutor {
   /// Выбранная пропорция изображения ('1:1', '16:9', '9:16').
   final String aspectRatio;
@@ -71,6 +86,16 @@ class ImagesApiExecutor extends GenerationExecutor {
   static const Duration _timeout = Duration(seconds: 180);
   static const Duration _pollInterval = Duration(seconds: 4);
   static const int _maxPollAttempts = 90;
+
+  /// A5-media-poll: фатальные коды опроса GET /v1/media/{id} —
+  /// документированные ответы Polza (api-reference/media/status.md):
+  /// 400/401/402/403/404/408/409/413/429/5xx. Фатальным считается
+  /// подмножество, при котором дальнейший опрос бессмыслен:
+  /// некорректный запрос, авторизация, баланс, доступ, отсутствующая
+  /// задача и лимит запросов. 408/409/413 и 5xx остаются транзиентными.
+  static const Set<int> _fatalPollCodes = <int>{
+    400, 401, 402, 403, 404, 405, 429,
+  };
 
   /// J4-dns-poll: бюджет транзиентных повторов опроса. Сетевой сбой
   /// (DNS «Failed host lookup», обрыв, таймаут) длительностью до ~1.5
@@ -151,6 +176,9 @@ class ImagesApiExecutor extends GenerationExecutor {
     // J1-media-cost: фактическая стоимость генерации (usage задачи либо
     // синхронного ответа) — прикрепляется к GenCompleted.
     MessageCost? usageCost;
+    // A5-media-content: текстовый ответ модели, если задача завершилась
+    // без изображения, но с текстом (MediaStatusPresenter.content).
+    String pollContent = '';
     try {
       String? asyncJobId;
       List<String> sources = <String>[];
@@ -176,6 +204,9 @@ class ImagesApiExecutor extends GenerationExecutor {
           yield GenerationFailure(GenErrorMapper.fromStatusCode(status, body));
           return;
         }
+        // A5-media-warnings: предупреждения провайдера в ответе создания
+        // (MediaStatusPresenter.warnings) не теряются молча.
+        _logWarningsFromBody(body);
         // J1-media-cost: usage может прийти уже в ответе создания
         // (мгновенная генерация без задачи).
         usageCost = _usageFromBody(body);
@@ -206,6 +237,7 @@ class ImagesApiExecutor extends GenerationExecutor {
               if (st.cost != null) usageCost = st.cost;
               break;
             }
+            if (st.content.isNotEmpty) pollContent = st.content;
             yield GenProgress(jobId: asyncJobId, percent: st.percent);
           }
         } on GenError catch (e) {
@@ -223,6 +255,22 @@ class ImagesApiExecutor extends GenerationExecutor {
 
       if (_cancelled) return;
       if (sources.isEmpty) {
+        // A5-media-content: провайдер завершил задачу текстовым ответом
+        // (MediaStatusPresenter.content) — показываем текст в чате вместо
+        // ошибки «Провайдер не вернул изображение.»
+        final text = pollContent.trim();
+        if (text.isNotEmpty) {
+          yield GenCompleted(
+            jobId: (asyncJobId ?? '').trim().isEmpty
+                ? 'direct'
+                : asyncJobId!.trim(),
+            localPath: '',
+            remoteUrl: '',
+            cost: usageCost,
+          );
+          yield GenerationDelta(content: text);
+          return;
+        }
         yield const GenerationFailure(
           UnknownGenError(details: 'Провайдер не вернул изображение.'),
         );
@@ -329,8 +377,11 @@ class ImagesApiExecutor extends GenerationExecutor {
   }
 
   /// Одна логическая попытка опроса статуса изображения. Фатальные
-  /// коды сводятся к общей типизированной функции
-  /// (GenErrorMapper.fromStatusCode); остальные коды — «ещё не готово».
+  /// коды (400/401/402/403/404/405/429 — [_fatalPollCodes]) сводятся к
+  /// общей типизированной функции GenErrorMapper.fromStatusCode и
+  /// бросаются немедленно: раньше 400/404/405/429 молча возвращали
+  /// «processing», и мёртвая задача опрашивалась все 90 попыток
+  /// (A5-media-poll). Остальные коды — «ещё не готово».
   Future<_ImagePollState> _pollAttempt(
     Dio dio,
     CancelToken token,
@@ -355,8 +406,13 @@ class ImagesApiExecutor extends GenerationExecutor {
     final code = resp.statusCode ?? 0;
     final body = resp.data ?? '';
     if (code < 200 || code >= 300) {
-      final err = GenErrorMapper.fromStatusCode(code, body);
-      if (err is AuthError || err is InsufficientFunds) throw err;
+      // A5-media-poll: фатальные коды опроса не проглатываются —
+      // типизированный GenError доходит до карточки ошибки немедленно
+      // (401 → AuthError, 402 → InsufficientFunds, 429 → RateLimited,
+      // 404/400/403/405 — по карте GenErrorMapper).
+      if (_fatalPollCodes.contains(code)) {
+        throw GenErrorMapper.fromStatusCode(code, body);
+      }
       return _ImagePollState(percent: fallbackPct, status: 'processing');
     }
     Object? json;
@@ -368,6 +424,10 @@ class ImagesApiExecutor extends GenerationExecutor {
     if (json is! Map) {
       return _ImagePollState(percent: fallbackPct, status: 'processing');
     }
+    // A5-media-warnings: предупреждения провайдера в ответе статуса
+    // (например «Параметр isEnhance не поддерживается и будет
+    // проигнорирован») — в отладочный лог.
+    _logWarnings(json);
     // J1-media-cost: usage задачи (cost_rub/cost, токены) — в MessageCost.
     final usageCost = MessageCost.fromUsage(MessageCost.findUsageIn(json));
     final status = (json['status'] ?? json['state'] ?? '')
@@ -393,10 +453,13 @@ class ImagesApiExecutor extends GenerationExecutor {
         status == 'succeeded' ||
         status == 'success' ||
         status == 'done') {
+      // A5-media-content: текстовый ответ модели запоминается — run()
+      // покажет его в чате, если ссылки на изображение нет.
       return _ImagePollState(
         percent: 100,
         status: status,
         cost: usageCost,
+        content: _contentFrom(json),
       );
     }
     return _ImagePollState(
@@ -414,6 +477,38 @@ class ImagesApiExecutor extends GenerationExecutor {
     } catch (_) {
       return null;
     }
+  }
+
+  /// A5-media-warnings: предупреждения провайдера
+  /// (MediaStatusPresenter.warnings, массив строк) — в отладочный лог.
+  /// Раньше они нигде не читались: неподдерживаемые параметры сервера
+  /// игнорировал молча, и при диагностике было не видно, почему модель
+  /// сгенерировала «не то».
+  static void _logWarningsFromBody(String body) {
+    try {
+      _logWarnings(jsonDecode(body));
+    } catch (_) {}
+  }
+
+  static void _logWarnings(Object? json) {
+    if (json is! Map) return;
+    final w = json['warnings'];
+    if (w is! List || w.isEmpty) return;
+    final items = <String>[
+      for (final e in w)
+        if (e != null && e.toString().trim().isNotEmpty) e.toString().trim(),
+    ];
+    if (items.isEmpty) return;
+    debugPrint('[MediaExec] Provider warnings: ${items.join('; ')}');
+  }
+
+  /// Текстовый ответ модели из ответа статуса (поле `content`); '' — нет.
+  static String _contentFrom(Object? json) {
+    if (json is Map) {
+      final c = json['content'];
+      if (c is String) return c.trim();
+    }
+    return '';
   }
 
   static String? _extractAsyncJobId(String body) {
@@ -703,15 +798,52 @@ class ImagesApiExecutor extends GenerationExecutor {
     return s;
   }
 
+  /// Текст ошибки задачи из тела ответа (A5-3-T-ERROR-RAW).
+  ///
+  /// Помимо русскloго `error.message` Polza отдаёт причину апстрима в
+  /// `error.metadata.raw` (MediaErrorPresenter, api-reference/media/status.md)
+  /// — она включается в карточку ошибки, если не дублирует сообщение:
+  /// «Ошибка генерации медиа контента (content policy violation)».
   static String _errorDetails(String body) {
     try {
       final j = jsonDecode(body);
       if (j is Map && j['error'] is Map) {
-        final m = (j['error'] as Map)['message'];
-        if (m != null) return m.toString();
+        final err = j['error'] as Map;
+        final m = err['message'];
+        final msg = (m == null) ? '' : m.toString().trim();
+        final raw = _metadataRaw(err);
+        final combined = _combineMessageAndRaw(msg, raw);
+        if (combined != null) return combined;
       }
       if (j is Map && j['message'] != null) return j['message'].toString();
     } catch (_) {}
     return body.length > 300 ? body.substring(0, 300) : body;
+  }
+
+  /// Причина апстрима из `error.metadata.raw` (MediaErrorPresenter);
+  /// '' — метаданных нет. Поле `provider_name` в текст не включается:
+  /// имя провайдера выбирается в настройках, а не отдаётся пользователю.
+  static String _metadataRaw(Map err) {
+    final md = err['metadata'];
+    if (md is Map) {
+      final raw = md['raw'];
+      if (raw != null) {
+        final t = raw.toString().trim();
+        if (t.isNotEmpty) return t;
+      }
+    }
+    return '';
+  }
+
+  /// Склеивает сообщение и причину апстрима: «msg (raw)».
+  /// Если raw пуст — сообщение (или null, если и оно пустое); если raw
+  /// уже входит в сообщение — сообщение без дублирования.
+  static String? _combineMessageAndRaw(String message, String raw) {
+    final m = message.trim();
+    final r = raw.trim();
+    if (r.isEmpty) return m.isEmpty ? null : m;
+    if (m.isEmpty) return r;
+    if (m.toLowerCase().contains(r.toLowerCase())) return m;
+    return '$m ($r)';
   }
 }

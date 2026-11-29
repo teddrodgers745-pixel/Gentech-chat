@@ -102,6 +102,13 @@ class _CreateResult {
 /// J1-media-cost: ответ задачи GET /v1/media/{id} несёт usage
 /// (cost_rub/cost, input_tokens/output_tokens) — он извлекается и
 /// прикрепляется к GenCompleted, чтобы фактическое списание дошло до UI.
+///
+/// A5-media-poll-warnings-and-input:
+///  * публичный опрос бросает фатальные коды (400/401/402/403/404/405/429)
+///    немедленно — раньше 404/405/429 молча крутились все 150 попыток;
+///  * `error.metadata.raw` (MediaErrorPresenter) включается в текст ошибки;
+///  * `warnings` (MediaStatusPresenter.warnings) попадают в отладочный лог
+///    и в сниппеты карточки ожидания.
 class AsyncJobExecutor extends GenerationExecutor {
   static const Duration _pollInterval = Duration(seconds: 5);
   static const int _maxAttempts = 150;
@@ -122,6 +129,17 @@ class AsyncJobExecutor extends GenerationExecutor {
   /// Верхняя граница паузы между транзиентными повторами: большой
   /// бюджет без линейного взрыва пауз (J4-dns-poll).
   static const Duration _transientBackoffCap = Duration(seconds: 8);
+
+  /// A5-media-poll: фатальные коды опроса GET /v1/media/{id} —
+  /// документированные ответы Polza (api-reference/media/status.md).
+  /// Дальнейший опрос бессмыслен: некорректный запрос, авторизация,
+  /// баланс, доступ, отсутствующая задача и лимит запросов.
+  /// 408/409/413 и 5xx остаются транзиентными. Используется публичным
+  /// опросом [_publicPollAttempt]; внутренний [_pollOnce] сохраняет
+  /// прежнюю логику перебора префиксов для не-Polza провайдеров.
+  static const Set<int> _fatalPollCodes = <int>{
+    400, 401, 402, 403, 404, 405, 429,
+  };
 
   /// Пути создания задачи для провайдеров, отличных от Polza.
   static const List<String> _createPaths = <String>[
@@ -566,6 +584,9 @@ class AsyncJobExecutor extends GenerationExecutor {
       try {
         json = jsonDecode(rawCreate);
       } catch (_) {}
+      // A5-media-warnings: предупреждения провайдера в ответе создания
+      // не теряются молча — в лог и в сниппеты.
+      _handleWarnings(json, phase: 'create');
       // J1-media-cost: usage в ответе создания (мгновенная генерация).
       final createCost =
           MessageCost.fromUsage(MessageCost.findUsageIn(json));
@@ -698,6 +719,10 @@ class AsyncJobExecutor extends GenerationExecutor {
         indeterminate: true,
       );
     }
+    // A5-media-warnings: предупреждения провайдера в ответе статуса
+    // (например «Параметр isEnhance не поддерживается и будет
+    // проигнорирован») — в лог и в сниппеты карточки ожидания.
+    _handleWarnings(json, phase: 'poll');
     final status = (_findStatus(json, 0) ?? '').trim().toLowerCase();
     final pct = _findPercent(json, 0);
     debugPrint('[Polling] status: $status, progress: ${pct ?? '-'}');
@@ -846,6 +871,11 @@ class AsyncJobExecutor extends GenerationExecutor {
   }
 
   /// Текст ошибки задачи из JSON.
+  ///
+  /// A5-3-T-ERROR-RAW: Polza отдаёт причину апстрима в
+  /// `error.metadata.raw` (MediaErrorPresenter, api-reference/media/status.md)
+  /// — она включается рядом с русским сообщением, если не дублирует его:
+  /// «Ошибка генерации медиа контента (content policy violation)».
   static String _pollErrorText(Object? json) {
     if (json is Map) {
       for (final key in const <String>[
@@ -870,11 +900,41 @@ class AsyncJobExecutor extends GenerationExecutor {
   static String? _errorFieldText(Object? v) {
     if (v is Map) {
       final m = v['message'] ?? v['detail'] ?? v['error'];
-      if (m is String && m.trim().isNotEmpty) return m;
+      final msg = (m is String) ? m.trim() : '';
+      final raw = _metadataRaw(v);
+      final combined = _combineMessageAndRaw(msg, raw);
+      if (combined != null) return combined;
       return null;
     }
     if (v is String && v.trim().isNotEmpty) return v;
     return null;
+  }
+
+  /// Причина апстрима из `error.metadata.raw` (MediaErrorPresenter);
+  /// '' — метаданных нет. Поле `provider_name` в текст не включается:
+  /// имя провайдера выбирается в настройках, а не отдаётся пользователю.
+  static String _metadataRaw(Map err) {
+    final md = err['metadata'];
+    if (md is Map) {
+      final raw = md['raw'];
+      if (raw != null) {
+        final t = raw.toString().trim();
+        if (t.isNotEmpty) return t;
+      }
+    }
+    return '';
+  }
+
+  /// Склеивает сообщение и причину апстрима: «msg (raw)».
+  /// Если raw пуст — сообщение (или null, если и оно пустое); если raw
+  /// уже входит в сообщение — сообщение без дублирования.
+  static String? _combineMessageAndRaw(String message, String raw) {
+    final m = message.trim();
+    final r = raw.trim();
+    if (r.isEmpty) return m.isEmpty ? null : m;
+    if (m.isEmpty) return r;
+    if (m.toLowerCase().contains(r.toLowerCase())) return m;
+    return '$m ($r)';
   }
 
   static String? _urlFromMessage(Object? json) {
@@ -913,8 +973,9 @@ class AsyncJobExecutor extends GenerationExecutor {
   /// Публичный опрос медиа-задачи (модель-инструмент): каждые 5 секунд,
   /// максимум 150 попыток. Выполняется тем же каркасом [MediaStatusPoller],
   /// что и внутренний цикл видео-задачи (единый компонент опроса, R6 п.8);
-  /// публичный контракт колбэков и исключений сохранён прежним:
-  /// GenError при 401/403, Exception при остальных неудачах.
+  /// публичный контракт колбэков и исключений сохранён прежним: GenError
+  /// при фатальных HTTP-кодах опроса (400/401/402/403/404/405/429 —
+  /// [_fatalPollCodes], A5-media-poll), Exception при остальных неудачах.
   Future<String> pollMediaJob({
     required http.Client client,
     required String baseUrl,
@@ -962,9 +1023,12 @@ class AsyncJobExecutor extends GenerationExecutor {
     throw Exception('Задача не завершилась за отведённое время.');
   }
 
-  /// Одна логическая попытка публичного опроса. Фатальные коды (401/403)
-  /// сводятся к общей типизированной функции GenErrorMapper.fromStatusCode;
-  /// сбои сети — PollTransientFailure; остальные коды — «ещё не готово».
+  /// Одна логическая попытка публичного опроса. Фатальные коды
+  /// (400/401/402/403/404/405/429 — [_fatalPollCodes]) сводятся к общей
+  /// типизированной функции GenErrorMapper.fromStatusCode и бросаются
+  /// немедленно: раньше 404/405/429 молча возвращали «processing», и
+  /// мёртвая задача опрашивалась все 150 попыток (A5-media-poll).
+  /// Сбои сети — PollTransientFailure; остальные коды — «ещё не готово».
   Future<_PublicJobPoll> _publicPollAttempt(
     http.Client client,
     String base,
@@ -988,7 +1052,9 @@ class AsyncJobExecutor extends GenerationExecutor {
       throw PollTransientFailure('$e');
     }
     final code = resp.statusCode;
-    if (code == 401 || code == 403) {
+    if (_fatalPollCodes.contains(code)) {
+      // A5-media-poll: фатальные коды опроса не проглатываются —
+      // типизированный GenError доходит до карточки ошибки немедленно.
       throw GenErrorMapper.fromStatusCode(code, resp.body);
     }
     if (code < 200 || code >= 300) {
@@ -1000,6 +1066,7 @@ class AsyncJobExecutor extends GenerationExecutor {
       final decoded = jsonDecode(resp.body);
       if (decoded is Map) json = Map<String, dynamic>.from(decoded);
     } catch (_) {}
+    _handleWarnings(json, phase: 'poll_public');
     final status = (_findStatus(json, 0) ?? '').trim().toLowerCase();
     if (_failedStatuses.contains(status)) {
       throw Exception(_pollErrorText(json));
@@ -1084,6 +1151,31 @@ class AsyncJobExecutor extends GenerationExecutor {
     if (_snippets.length > 6) {
       _snippets.removeRange(0, _snippets.length - 6);
     }
+  }
+
+  /// A5-media-warnings: предупреждения провайдера
+  /// (MediaStatusPresenter.warnings, массив строк) попадают в отладочный
+  /// лог и в сниппеты карточки ожидания (A5-3-T-WARNINGS), а не молча
+  /// теряются: раньше пользователь не видел, что сервер проигнорировал
+  /// выбранный им параметр.
+  void _handleWarnings(Object? json, {required String phase}) {
+    if (json is! Map) return;
+    final w = json['warnings'];
+    if (w is! List || w.isEmpty) return;
+    final items = <String>[
+      for (final e in w)
+        if (e != null && e.toString().trim().isNotEmpty)
+          e.toString().trim(),
+    ];
+    if (items.isEmpty) return;
+    final text = items.join('; ');
+    debugPrint('[AsyncJob] provider warnings ($phase): $text');
+    _addSnippet('warnings: $text');
+    unawaited(_logJson(<String, dynamic>{
+      'phase': 'warnings',
+      'where': phase,
+      'items': items,
+    }));
   }
 
   List<String> _debugPayload() {
