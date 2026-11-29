@@ -14,7 +14,7 @@ import 'package:flutter/material.dart';
 ///
 /// Ключи `fullscreen_image_viewer` и `fullscreen_image_double_tap` —
 /// точки проверки в живых тестах (масштаб читается из
-/// TransformationController контроллера InteractiveViewer).
+/// transformationController контроллера InteractiveViewer).
 class FullscreenImageViewer extends StatefulWidget {
   /// Заголовок AppBar (в галерее — имя файла; в чате не задаётся).
   final String? title;
@@ -83,11 +83,13 @@ class _FullscreenImageViewerState extends State<FullscreenImageViewer>
       // При масштабе 1 точка под пальцем совпадает с дочерней точкой:
       // s * p + t = p  =>  t = (1 - s) * p.
       target = Matrix4.identity()
-        ..translate(
+        ..translateByDouble(
           position.dx * (1 - _zoomInScale),
           position.dy * (1 - _zoomInScale),
+          0,
+          1,
         )
-        ..scale(_zoomInScale);
+        ..scaleByDouble(_zoomInScale, _zoomInScale, 1, 1);
     } else {
       target = Matrix4.identity();
     }
@@ -121,7 +123,7 @@ class _FullscreenImageViewerState extends State<FullscreenImageViewer>
           onDoubleTap: () {},
           child: InteractiveViewer(
             key: const ValueKey('fullscreen_image_viewer'),
-            controller: _transform,
+            transformationController: _transform,
             minScale: 0.5,
             maxScale: 5.0,
             panEnabled: true,

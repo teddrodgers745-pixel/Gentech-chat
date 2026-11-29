@@ -29,6 +29,12 @@ import 'package:gentech_chat/core/utils/device_media_saver.dart';
 import 'package:gentech_chat/features/gallery/artifacts_gallery_screen.dart';
 import 'package:gentech_chat/features/gallery/generated_media_collector.dart';
 import 'package:gentech_chat/models/chat_message.dart';
+// J5-image-viewer-heal1: тип `Chat` объявлен в lib/models.dart (его
+// импортирует и artifacts_gallery_screen.dart) — без этого импорта
+// `ArtifactsGalleryScreen(chats: <Chat>[chat])` не компилировалось
+// (analyzer: The name 'Chat' isn't a type). show Chat — без риска
+// пересечений имён с уже импортированными библиотеками.
+import 'package:gentech_chat/models.dart' show Chat;
 import 'package:gentech_chat/widgets/message_view.dart';
 
 void main() {
@@ -240,10 +246,13 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+      // J5-image-viewer-heal1: у InteractiveViewer нет геттера `controller`
+      // — переданный TransformationController читается из публичного поля
+      // `transformationController` виджета.
       final TransformationController controller = tester
           .widget<InteractiveViewer>(
               find.byKey(const ValueKey('fullscreen_image_viewer')))
-          .controller!;
+          .transformationController!;
 
       expect(controller.value.getMaxScaleOnAxis(), closeTo(1.0, 0.01),
           reason: 'просмотр открывается с исходным масштабом (fit)');

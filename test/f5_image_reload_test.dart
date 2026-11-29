@@ -62,7 +62,10 @@ import 'package:flutter/material.dart';
 // (не удалять существующие импорты). Сервисы (MethodChannel/мок
 // path_provider) в этом тесте не используются — он не мокает платформенные
 // каналы, в отличие от f1_retry_resume_test.dart, откуда импорт был скопирован.
-// ignore: unused_import
+// J5-image-viewer-heal1: lint называется `unnecessary_import` (а не
+// `unused_import`) — прежнее имя в ignore-комментарии не гасило
+// диагностику, и Analyze оставался жёлтым.
+// ignore: unnecessary_import
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gentech_chat/core/models/message_part.dart';
@@ -324,10 +327,13 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('part_image_tap')));
       await tester.pumpAndSettle();
 
+      // J5-image-viewer-heal1: у InteractiveViewer нет геттера `controller`
+      // — переданный TransformationController читается из публичного поля
+      // `transformationController` виджета.
       final TransformationController controller = tester
           .widget<InteractiveViewer>(
               find.byKey(const ValueKey('fullscreen_image_viewer')))
-          .controller!;
+          .transformationController!;
 
       expect(controller.value.getMaxScaleOnAxis(), closeTo(1.0, 0.01),
           reason: 'просмотр открывается с исходным масштабом (fit)');
@@ -372,7 +378,8 @@ void main() {
       final Finder viewerFinder =
           find.byKey(const ValueKey('fullscreen_image_viewer'));
       final TransformationController controller =
-          tester.widget<InteractiveViewer>(viewerFinder).controller!;
+          tester.widget<InteractiveViewer>(viewerFinder)
+              .transformationController!;
       final Offset center = tester.getCenter(viewerFinder);
 
       // Pinch: разводим два пальца — зум растёт (встроенный механизм

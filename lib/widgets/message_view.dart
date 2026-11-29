@@ -1122,13 +1122,6 @@ class _RetryableNetworkImageState extends State<_RetryableNetworkImage> {
     stream.addListener(listener);
   }
 
-  @override
-  void dispose() {
-    _detachFrameStream();
-    _timer?.cancel();
-    super.dispose();
-  }
-
   void _retry() {
     _timer?.cancel();
     _scheduled = false;
