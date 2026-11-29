@@ -13,6 +13,10 @@
 // J3-download-mediastore: сохранение картинки из чата
 // (saveChatImageToDevice) регистрирует её в системной галерее
 // (MediaStore) через подменяемый хук saveToGalleryHook.
+//
+// J5-image-viewer: J5-T-GALLERY-VIEWER — просмотр галереи использует
+// тот же FullscreenImageViewer, что и чат: двойной тап зумит до ~2x,
+// повторный двойной тап возвращает к fit.
 
 import 'dart:convert';
 
@@ -22,6 +26,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:gentech_chat/app_state.dart';
 import 'package:gentech_chat/core/models/message_part.dart';
 import 'package:gentech_chat/core/utils/device_media_saver.dart';
+import 'package:gentech_chat/features/gallery/artifacts_gallery_screen.dart';
 import 'package:gentech_chat/features/gallery/generated_media_collector.dart';
 import 'package:gentech_chat/models/chat_message.dart';
 import 'package:gentech_chat/widgets/message_view.dart';
@@ -205,6 +210,72 @@ void main() {
       expect(find.textContaining('Изображение сохранено в галерею'),
           findsOneWidget,
           reason: 'картинка появляется в галерее системы');
+    },
+  );
+
+  testWidgets(
+    'J5-T-GALLERY-VIEWER: двойной тап в просмотре галереи зумит до ~2x, '
+    'повторный двойной тап возвращает к fit (как в чате)',
+    (tester) async {
+      final chat = store.createChat();
+      chat.messages.add(ChatMessage(
+        id: 'j5-gallery',
+        role: 'assistant',
+        parts: <MessagePart>[
+          const ImagePart.fromPath('/storage/emulated/0/GenTech/img_a.png'),
+        ],
+      ));
+
+      await tester.pumpWidget(MaterialApp(
+        home: ArtifactsGalleryScreen(chats: <Chat>[chat]),
+      ));
+      await tester.pumpAndSettle();
+
+      // Тап по плитке открывает полноэкранный просмотр (тот же
+      // FullscreenImageViewer, что и в чате).
+      await tester.tap(
+        find.byKey(
+          const ValueKey('gallery_tile_/storage/emulated/0/GenTech/img_a.png'),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final TransformationController controller = tester
+          .widget<InteractiveViewer>(
+              find.byKey(const ValueKey('fullscreen_image_viewer')))
+          .controller!;
+
+      expect(controller.value.getMaxScaleOnAxis(), closeTo(1.0, 0.01),
+          reason: 'просмотр открывается с исходным масштабом (fit)');
+
+      // Первый двойной тап — зум in до ~2x.
+      final Finder tapTarget =
+          find.byKey(const ValueKey('fullscreen_image_double_tap'));
+      final Offset center = tester.getCenter(tapTarget);
+      final TestGesture gesture = await tester.startGesture(center);
+      await gesture.up();
+      await tester.pump(const Duration(milliseconds: 100));
+      await gesture.down(center);
+      await gesture.up();
+      await tester.pump();
+      await tester.pumpAndSettle();
+
+      expect(controller.value.getMaxScaleOnAxis(), closeTo(2.0, 0.01),
+          reason: 'двойной тап зумит до ~2x — так же, как в чате');
+
+      // Повторный двойной тап — зум out к fit (масштаб 1).
+      final TestGesture gesture2 = await tester.startGesture(
+        tester.getCenter(tapTarget),
+      );
+      await gesture2.up();
+      await tester.pump(const Duration(milliseconds: 100));
+      await gesture2.down(tester.getCenter(tapTarget));
+      await gesture2.up();
+      await tester.pump();
+      await tester.pumpAndSettle();
+
+      expect(controller.value.getMaxScaleOnAxis(), closeTo(1.0, 0.01),
+          reason: 'повторный двойной тап возвращает к fit');
     },
   );
 }

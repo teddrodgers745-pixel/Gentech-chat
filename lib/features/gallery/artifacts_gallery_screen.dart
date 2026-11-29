@@ -9,6 +9,7 @@ import 'package:video_player/video_player.dart';
 import '../../app_state.dart';
 import '../../models.dart';
 import '../../theme.dart';
+import '../../widgets/fullscreen_image_viewer.dart';
 import '../../widgets/video_player_card.dart';
 import 'generated_media_collector.dart';
 
@@ -212,6 +213,7 @@ class _GalleryTile extends StatelessWidget {
     final p = settings.palette;
     if (item.isVideo) {
       return GestureDetector(
+        key: ValueKey('gallery_tile_${item.path}'),
         onTap: () => _openVideoViewer(context, item),
         child: ClipRRect(
           borderRadius: BorderRadius.circular(10),
@@ -254,6 +256,9 @@ class _GalleryTile extends StatelessWidget {
       );
     }
     return GestureDetector(
+      // J5-image-viewer: ключ — точка тапа в живом тесте
+      // J5-T-GALLERY-VIEWER.
+      key: ValueKey('gallery_tile_${item.path}'),
       onTap: () => _openViewer(context, item),
       child: ClipRRect(
         borderRadius: BorderRadius.circular(10),
@@ -589,28 +594,16 @@ class _MediaView extends StatelessWidget {
       );
 }
 
-/// Полноэкранный просмотр с масштабированием.
+/// Полноэкранный просмотр изображения (J5-image-viewer): тот же
+/// [FullscreenImageViewer], что и в чате — чёрный фон, картинка по
+/// центру с fit contain, pinch-zoom и двойной тап зум (in ~2x / out
+/// к fit); работает одинаково в чате и в галерее (J5-T-GALLERY-VIEWER).
 void _openViewer(BuildContext context, GalleryMediaItem item) {
   Navigator.of(context).push(
     MaterialPageRoute<void>(
-      builder: (_) => Scaffold(
-        backgroundColor: Colors.black,
-        appBar: AppBar(
-          backgroundColor: Colors.black,
-          foregroundColor: Colors.white,
-          title: Text(
-            item.displayName,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
-        ),
-        body: Center(
-          child: InteractiveViewer(
-            minScale: 0.5,
-            maxScale: 5.0,
-            child: _MediaView(item: item, fit: BoxFit.contain),
-          ),
-        ),
+      builder: (_) => FullscreenImageViewer(
+        title: item.displayName,
+        child: _MediaView(item: item, fit: BoxFit.contain),
       ),
     ),
   );

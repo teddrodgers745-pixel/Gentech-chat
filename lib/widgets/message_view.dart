@@ -37,6 +37,7 @@ import '../models.dart';
 import '../services/tts_service.dart';
 import '../theme.dart';
 import 'file_card.dart';
+import 'fullscreen_image_viewer.dart';
 import 'thinking_indicator.dart';
 import 'tool_call_card.dart';
 import 'video_player_card.dart';
@@ -878,6 +879,8 @@ class _MarkdownImage extends StatelessWidget {
             child: Stack(
               children: [
                 GestureDetector(
+                  // J5-image-viewer: ключ — точка тапа в живых тестах.
+                  key: const ValueKey('markdown_image_tap'),
                   onTap: () => _openFullscreenImage(context, src),
                   child: Container(
                     width: double.infinity,
@@ -926,6 +929,8 @@ class _PartImage extends StatelessWidget {
         child: Stack(
           children: [
             GestureDetector(
+              // J5-image-viewer: ключ — точка тапа в живых тестах.
+              key: const ValueKey('part_image_tap'),
               onTap: () => _openFullscreenImage(context, src),
               child: Container(
                 width: double.infinity,
@@ -991,6 +996,19 @@ class _PartImage extends StatelessWidget {
 /// только повторную ЗАГРУЗКУ ТОГО ЖЕ URL с нарастающей паузой
 /// (2/4/8/15/30/60/120 секунд) и кнопкой ручного повтора. Когда сеть
 /// восстанавливается, картинка появляется сама — без нового списания.
+///
+/// J5-image-viewer (без мерцания): после УСПЕШНОЙ загрузки кадр
+/// удерживается в статическом LRU-реестре [_heldFrames] (keepAlive-хэндл
+/// ImageCache + «фантомный» слушатель). Пока счётчик слушателей
+/// completer'а не опускается до нуля, ImageCache продолжает считать кадр
+/// «живым» и возвращает его при повторном resolve того же URL без
+/// повторной загрузки — документированное поведение ImageCache
+/// («live» = listeners never dropped to zero; clear() живые ссылки не
+/// трогает). Поэтому перестройка чата / уход на другую вкладку и возврат
+/// больше НЕ вызывают исчезновения картинки на ~1 с (J5-T-NO-FLICKER).
+///_evict при [_retry] сохраняется ТОЛЬКО для неудачной загрузки (и
+/// предваряется снятием удержания), так что ретрай F1 по-прежнему идёт
+/// в сеть.
 class _RetryableNetworkImage extends StatefulWidget {
   final String url;
   final Palette p;
@@ -1021,12 +1039,92 @@ class _RetryableNetworkImageState extends State<_RetryableNetworkImage> {
     Duration(seconds: 120),
   ];
 
+  /// J5-image-viewer: не более стольких удержанных кадров.
+  static const int _maxHeldFrames = 24;
+
+  /// URL -> удержанный успешный кадр (см. [_HeldFrame]).
+  static final Map<String, _HeldFrame> _heldFrames =
+      <String, _HeldFrame>{};
+
   int _attempt = 0;
   bool _scheduled = false;
   Timer? _timer;
 
+  ImageStream? _frameStream;
+  ImageStreamListener? _frameListener;
+
   @override
   void dispose() {
+    _detachFrameStream();
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  /// Удерживает успешный кадр (J5-image-viewer): keepAlive-хэндл
+  /// запрещает утилизацию completer'а, а «фантомный» слушатель держит
+  /// счётчик слушателей выше нуля, чтобы ImageCache продолжал считать
+  /// кадр «живым» и при повторном resolve того же URL возвращал его
+  /// БЕЗ повторной загрузки. Реестр ограничен LRU [_maxHeldFrames].
+  static void _holdFrame(String url, ImageStreamCompleter completer) {
+    final _HeldFrame? existing = _heldFrames.remove(url);
+    if (existing != null && identical(existing.completer, completer)) {
+      _heldFrames[url] = existing; // LRU-обновление без пересоздания.
+      return;
+    }
+    existing?.dispose();
+
+    final ImageStreamCompleterHandle handle = completer.keepAlive();
+    final ImageStreamListener keeper = ImageStreamListener(
+      (ImageInfo _, bool __) {},
+      onError: (Object _, StackTrace? __) {},
+    );
+    completer.addListener(keeper);
+
+    _heldFrames[url] = _HeldFrame(completer, handle, keeper);
+    while (_heldFrames.length > _maxHeldFrames) {
+      final String oldest = _heldFrames.keys.first;
+      _heldFrames.remove(oldest)?.dispose();
+    }
+  }
+
+  /// Снимает удержание кадра для URL (перед evict при ретрае).
+  static void _releaseFrame(String url) {
+    _heldFrames.remove(url)?.dispose();
+  }
+
+  void _detachFrameStream() {
+    final ImageStream? stream = _frameStream;
+    final ImageStreamListener? listener = _frameListener;
+    if (stream != null && listener != null) {
+      stream.removeListener(listener);
+    }
+    _frameStream = null;
+    _frameListener = null;
+  }
+
+  /// Резолвит ТОТ ЖЕ NetworkImage-провайдер, что использует
+  /// Image.network ниже (тот же ключ кэша), и слушает его: при первом
+  /// успешно загруженном кадре кадр удерживается (см. [_holdFrame]).
+  void _attachFrameStream() {
+    final ImageStream stream = NetworkImage(widget.url)
+        .resolve(createLocalImageConfiguration(context));
+    if (identical(stream, _frameStream)) return;
+    _detachFrameStream();
+    _frameStream = stream;
+    final ImageStreamListener listener = ImageStreamListener(
+      (ImageInfo image, bool synchronousCall) {
+        final ImageStreamCompleter? completer = stream.completer;
+        if (completer != null) _holdFrame(widget.url, completer);
+      },
+      onError: (Object error, StackTrace? stackTrace) {},
+    );
+    _frameListener = listener;
+    stream.addListener(listener);
+  }
+
+  @override
+  void dispose() {
+    _detachFrameStream();
     _timer?.cancel();
     super.dispose();
   }
@@ -1034,8 +1132,11 @@ class _RetryableNetworkImageState extends State<_RetryableNetworkImage> {
   void _retry() {
     _timer?.cancel();
     _scheduled = false;
-    // Кэш изображений мог запомнить неудачную загрузку: выталкиваем
-    // запись, чтобы повтор действительно пошёл в сеть.
+    // Снимаем своё удержание ДО evict. Кэш изображений мог запомнить
+    // неудачную загрузку: выталкиваем запись (includeLive снимает и
+    // live-трекинг неудавшейся загрузки), чтобы повтор действительно
+    // пошёл в сеть — F1-retry-resume сохраняется.
+    _releaseFrame(widget.url);
     try {
       PaintingBinding.instance.imageCache.evict(NetworkImage(widget.url));
     } catch (_) {}
@@ -1054,6 +1155,7 @@ class _RetryableNetworkImageState extends State<_RetryableNetworkImage> {
   @override
   Widget build(BuildContext context) {
     final p = widget.p;
+    _attachFrameStream();
     return Image.network(
       // Уникальный ключ попытки: после повтора виджет пересоздаётся
       // и загрузка идёт заново.
@@ -1090,6 +1192,23 @@ class _RetryableNetworkImageState extends State<_RetryableNetworkImage> {
         );
       },
     );
+  }
+}
+
+/// Удержанный успешный кадр (J5-image-viewer): completer загруженной
+/// картинки + keepAlive-хэндл + «фантомный» слушатель, который не даёт
+/// счётчику слушателей упасть до нуля (иначе ImageCache перестаёт
+/// считать кадр живым и повторный resolve уходит в сеть — мерцание).
+class _HeldFrame {
+  _HeldFrame(this.completer, this.handle, this.keeper);
+
+  final ImageStreamCompleter completer;
+  final ImageStreamCompleterHandle handle;
+  final ImageStreamListener keeper;
+
+  void dispose() {
+    completer.removeListener(keeper);
+    handle.dispose();
   }
 }
 
@@ -1160,32 +1279,23 @@ class _ImageActions extends StatelessWidget {
   }
 }
 
-/// Открывает полноэкранный просмотр изображения с масштабированием.
+/// Открывает полноэкранный просмотр изображения (J5-image-viewer):
+/// общий FullscreenImageViewer — чёрный фон, картинка по центру с
+/// fit contain, pinch-zoom и двойной тап зум (in ~2x / out к fit).
 void _openFullscreenImage(BuildContext context, String source) {
   final s = source.trim();
   if (s.isEmpty) return;
   Navigator.of(context).push(
     MaterialPageRoute<void>(
-      builder: (ctx) => Scaffold(
-        backgroundColor: Colors.black,
-        appBar: AppBar(
-          backgroundColor: Colors.black,
-          foregroundColor: Colors.white,
-          actions: [
-            IconButton(
-              tooltip: 'Скачать',
-              icon: const Icon(Icons.download),
-              onPressed: () => saveChatImageToDevice(ctx, s),
-            ),
-          ],
-        ),
-        body: Center(
-          child: InteractiveViewer(
-            minScale: 0.5,
-            maxScale: 5.0,
-            child: _buildFullscreenImageWidget(s),
+      builder: (ctx) => FullscreenImageViewer(
+        actions: [
+          IconButton(
+            tooltip: 'Скачать',
+            icon: const Icon(Icons.download),
+            onPressed: () => saveChatImageToDevice(ctx, s),
           ),
-        ),
+        ],
+        child: _buildFullscreenImageWidget(s),
       ),
     ),
   );

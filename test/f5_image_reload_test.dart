@@ -41,6 +41,17 @@
 // Мок HttpClientResponse наследует Stream<List<int>> и обязан вернуть
 // StreamSubscription в listen — тип нужен явно. Исправление минимальное:
 // добавлен import 'dart:async'; логика теста не менялась.
+//
+// J5-image-viewer (добавлены тесты):
+// - J5-T-DOUBLE-TAP: двойной тап в полноэкранном просмотре из чата зумит
+//   до ~2x (TransformationController InteractiveViewer), повторный —
+//   возвращает к fit;
+// - J5-T-PINCH: pinch-зум и панорама работают, когда увеличено;
+// - J5-T-NO-FLICKER: после успешной загрузки кадр удерживается (J5):
+//   вытеснение кэша (imageCache.clear()) + уход с экрана и возврат НЕ
+//   перезагружают картинку — счётчик GET остаётся 1, заглушки нет.
+//   URL тестов различаются: удержанные кадры — статический реестр,
+//   чтобы тесты не влияли друг на друга через «живой» кэш ImageCache.
 
 import 'dart:async';
 import 'dart:convert';
@@ -66,6 +77,12 @@ const String _pngBase64 =
 /// Счётчики HTTP-вызовов фикстуры: GET — по URL (проверка «тот же URL»),
 /// POST — любая новая генерация обязана дать ноль.
 class _FixtureState {
+  _FixtureState({this.failFirstGet = true});
+
+  /// true — первый GET отвечает 503 (сценарий F5-T-IMAGE-RELOAD-NO-REGEN);
+  /// false — все GET успешны сразу (сценарий J5-T-NO-FLICKER).
+  final bool failFirstGet;
+
   final List<String> gets = <String>[];
   final List<String> posts = <String>[];
 }
@@ -96,7 +113,7 @@ class _MockHttpClient implements HttpClient {
     final String m = method.toUpperCase();
     if (m == 'GET') {
       state.gets.add(url.toString());
-      if (state.gets.length <= 1) {
+      if (state.gets.length <= 1 && state.failFirstGet) {
         return Future<HttpClientRequest>.value(
           _MockHttpClientRequest(
             _MockHttpClientResponse(503, const <int>[]),
@@ -202,6 +219,19 @@ class _MockHttpHeaders implements HttpHeaders {
   dynamic noSuchMethod(Invocation invocation) => null;
 }
 
+/// Двойной тап в фиксированной точке: два down/up с паузой 100 мс —
+/// внутри kDoubleTapMinTime..kDoubleTapTimeout, распознаётся как
+/// double-tap.
+Future<void> _doubleTapAt(WidgetTester tester, Finder finder) async {
+  final Offset center = tester.getCenter(finder);
+  final TestGesture gesture = await tester.startGesture(center);
+  await gesture.up();
+  await tester.pump(const Duration(milliseconds: 100));
+  await gesture.down(center);
+  await gesture.up();
+  await tester.pump();
+}
+
 void main() {
   testWidgets(
     'F5-T-IMAGE-RELOAD-NO-REGEN: «Повторить загрузку» перезапрашивает '
@@ -268,5 +298,185 @@ void main() {
       }, _MockHttpOverrides(state));
     },
     timeout: const Timeout(Duration(minutes: 2)),
+  );
+
+  testWidgets(
+    'J5-T-DOUBLE-TAP: двойной тап в полноэкранном просмотре из чата '
+    'зумит до ~2x, повторный двойной тап возвращает к fit',
+    (tester) async {
+      const String dataUrl = 'data:image/png;base64,$_pngBase64';
+      final msg = ChatMessage(
+        id: 'j5-double-tap',
+        role: 'assistant',
+        parts: <MessagePart>[const ImagePart.fromUrl(dataUrl)],
+      );
+
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: MessageView(message: msg),
+          ),
+        ),
+      ));
+
+      // Тап по картинке в чате открывает НОРМАЛЬНЫЙ полноэкранный
+      // просмотр (отдельная страница, чёрный фон, InteractiveViewer).
+      await tester.tap(find.byKey(const ValueKey('part_image_tap')));
+      await tester.pumpAndSettle();
+
+      final TransformationController controller = tester
+          .widget<InteractiveViewer>(
+              find.byKey(const ValueKey('fullscreen_image_viewer')))
+          .controller!;
+
+      expect(controller.value.getMaxScaleOnAxis(), closeTo(1.0, 0.01),
+          reason: 'просмотр открывается с исходным масштабом (fit)');
+
+      // Первый двойной тап — зум in до ~2x.
+      await _doubleTapAt(
+          tester, find.byKey(const ValueKey('fullscreen_image_double_tap')));
+      await tester.pumpAndSettle();
+      expect(controller.value.getMaxScaleOnAxis(), closeTo(2.0, 0.01),
+          reason: 'двойной тап зумит до ~2x');
+
+      // Повторный двойной тап — зум out к fit (масштаб 1).
+      await _doubleTapAt(
+          tester, find.byKey(const ValueKey('fullscreen_image_double_tap')));
+      await tester.pumpAndSettle();
+      expect(controller.value.getMaxScaleOnAxis(), closeTo(1.0, 0.01),
+          reason: 'повторный двойной тап возвращает к fit');
+    },
+  );
+
+  testWidgets(
+    'J5-T-PINCH: pinch-зум работает, панорама работает, когда увеличено',
+    (tester) async {
+      const String dataUrl = 'data:image/png;base64,$_pngBase64';
+      final msg = ChatMessage(
+        id: 'j5-pinch',
+        role: 'assistant',
+        parts: <MessagePart>[const ImagePart.fromUrl(dataUrl)],
+      );
+
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: MessageView(message: msg),
+          ),
+        ),
+      ));
+
+      await tester.tap(find.byKey(const ValueKey('part_image_tap')));
+      await tester.pumpAndSettle();
+
+      final Finder viewerFinder =
+          find.byKey(const ValueKey('fullscreen_image_viewer'));
+      final TransformationController controller =
+          tester.widget<InteractiveViewer>(viewerFinder).controller!;
+      final Offset center = tester.getCenter(viewerFinder);
+
+      // Pinch: разводим два пальца — зум растёт (встроенный механизм
+      // InteractiveViewer, сохранили при добавлении double-tap).
+      final TestGesture finger1 =
+          await tester.startGesture(center - const Offset(40, 0));
+      final TestGesture finger2 =
+          await tester.startGesture(center + const Offset(40, 0));
+      await tester.pump();
+      for (var i = 0; i < 6; i++) {
+        await finger1.moveBy(const Offset(-20, 0));
+        await finger2.moveBy(const Offset(20, 0));
+        await tester.pump();
+      }
+      await finger1.up();
+      await finger2.up();
+      await tester.pumpAndSettle();
+
+      expect(controller.value.getMaxScaleOnAxis(), greaterThan(1.5),
+          reason: 'pinch-зум работает');
+
+      // Панорама при увеличении: сдвиг одним пальцем меняет смещение
+      // трансформации (перевод матрицы — элементы 3-го столбца).
+      final double beforeX = controller.value.entry(0, 3);
+      final double beforeY = controller.value.entry(1, 3);
+      final TestGesture pan = await tester.startGesture(center);
+      await pan.moveBy(const Offset(30, 10));
+      await tester.pump();
+      await pan.up();
+      await tester.pumpAndSettle();
+
+      expect(
+        controller.value.entry(0, 3) != beforeX ||
+            controller.value.entry(1, 3) != beforeY,
+        isTrue,
+        reason: 'панорама работает, когда картинка увеличена',
+      );
+    },
+  );
+
+  testWidgets(
+    'J5-T-NO-FLICKER: уход на другую вкладку и возврат в чат НЕ '
+    'перезагружает картинку — исчезновения на ~1с нет',
+    (tester) async {
+      // Отдельный URL: удержанный кадр — статический реестр, тесты в
+      // одном файле не должны пересекаться через «живой» кэш.
+      final state = _FixtureState(failFirstGet: false);
+      const url = 'http://fixture.invalid/j5-noflicker.png';
+      final msg = ChatMessage(
+        id: 'j5-no-flicker',
+        role: 'assistant',
+        parts: <MessagePart>[const ImagePart.fromUrl(url)],
+      );
+
+      await HttpOverrides.runWithHttpOverrides<Future<void>>(() async {
+        await tester.pumpWidget(MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: MessageView(message: msg),
+            ),
+          ),
+        ));
+
+        // Первая (успешная) загрузка: ровно один GET.
+        for (var i = 0; i < 30 && state.gets.isEmpty; i++) {
+          await tester.pump(const Duration(milliseconds: 100));
+        }
+        expect(state.gets, hasLength(1),
+            reason: 'картинка загружена один раз');
+        // Даём кадру раскодироваться и удержаться (J5).
+        for (var i = 0; i < 10; i++) {
+          await tester.pump(const Duration(milliseconds: 100));
+        }
+
+        // Вытеснение из кэша — симуляция давления памяти/перестройки.
+        // clear() НЕ трогает «живые» ссылки: удержанный (J5) кадр
+        // остаётся доступным для повторного resolve.
+        PaintingBinding.instance.imageCache.clear();
+
+        // «Уйти на другую вкладку»: чат размонтируется.
+        await tester.pumpWidget(
+          MaterialApp(home: Scaffold(body: Container())),
+        );
+        await tester.pump(const Duration(milliseconds: 100));
+
+        // «Вернуться в чат»: виджет пересоздаётся, картинка должна
+        // появиться МГНОВЕННО из удержанного кэша — без новой загрузки.
+        await tester.pumpWidget(MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: MessageView(message: msg),
+            ),
+          ),
+        ));
+        for (var i = 0; i < 10; i++) {
+          await tester.pump(const Duration(milliseconds: 100));
+        }
+
+        expect(find.text('Не удалось загрузить изображение'), findsNothing,
+            reason: 'картинка остаётся видимой — исчезновения на ~1с нет');
+        expect(state.gets, hasLength(1),
+            reason: 'кадр взят из удержанного кэша — повторной '
+                'загрузки (и мерцания) нет');
+      }, _MockHttpOverrides(state));
+    },
   );
 }
