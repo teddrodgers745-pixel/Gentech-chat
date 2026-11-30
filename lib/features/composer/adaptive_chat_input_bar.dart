@@ -280,11 +280,25 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
   /// чипсы каталога; пользовательские значения добавляются в конец
   /// (без дублей), чтобы их можно было выбрать повторно.
 
-  /// Каталог + фоллбэки панели (без override).
+  /// Каталог + фоллбэки панели (без override) — база списков листа.
+  ///
+  /// M2-flow-heal2: когда каталог ДАЛ спецификацию модели
+  /// (capabilities.params != null), чипсы листа строятся СТРОГО из
+  /// каталога: если пропорций в спецификации нет — чипсов пропорций
+  /// нет. Фоллбэки ImageGenMode и видео-набора (видимые на ПАНЕЛИ,
+  /// когда каталога нет вовсе) в лист не подмешиваются: иначе
+  /// «Сбросить к значениям каталога» + «Сохранить» давали результат
+  /// с выдуманными пропорциями ('1:1, 16:9, 9:16'), не совпадающий
+  /// с каталогом (у которого список пропорций пуст), — override не
+  /// распознавался как «равный каталогу» и НЕ удалялся из хранилища
+  /// (M2-T-RESET-CLEARS-STORE).
   List<String> _catalogAspectRatios() {
-    final fromCaps =
-        widget.capabilities.params?.aspectRatios ?? const <String>[];
+    final params = widget.capabilities.params;
+    final fromCaps = params?.aspectRatios ?? const <String>[];
     if (fromCaps.isNotEmpty) return fromCaps;
+    // Спецификация каталога есть, но пропорций она не сообщает:
+    // каталог — источник правды, выдуманные чипсы не подставляются.
+    if (params != null) return const <String>[];
     final cfg = widget.config;
     if (cfg is ImageGenModelConfig && cfg.availableAspectRatios.isNotEmpty) {
       return cfg.availableAspectRatios;

@@ -1,26 +1,23 @@
-```markdown
 НЕДОСТАЮЩИЕ ФАЙЛЫ: нет
 
-## Причина бага
-1. Чипсы листа «Свои параметры модели» строились из методов `_available*()`, которые читают `_override` вместо каталога: выбрав один чипс, пользователь терял остальные значения каталога при следующем открытии листа.
-2. `_availableDurations()` через `_durationList()` разворачивала диапазон min..max без discrete в выдуманные чипсы с шагом 5 (3/8/13 у Omni 3–15) и сбрасывала выбор на первый чипс.
-3. После сохранения листа `_selectedRatio/_selectedDuration/_selectedResolution/_selectedQuality` безусловно перезаписывались на `.first` — выбранный чипс молча менялся.
-4. Совпадение результата с каталогом (`_sameMediaParams`) делало `return` без `userParamOverrideStore.clear` — сброс к каталогу не удалял override.
-5. Seed: `ActiveModelController._resolve` затирал `_selectedSeed` при смене модели (`modelChanged → null`), хотя `_mergeFieldLevel` уже слил seed из override в `params.seed`; `ParameterTranslator` читал только `p.seed`, игнорируя `spec.seed`.
+HEAL-2 (лог запуска 46499106332 + предупреждение о попытке 1/2).
 
-## Что изменено по слоям
-- UI (`adaptive_chat_input_bar.dart`): чипсы листа теперь собираются из КАТАЛОГОВЫХ списков (`_sheet*` = каталог ∪ пользовательские значения без дублей), в шторку передаётся `catalogDefaults: catalogParams`; `_availableDurations()` отдаёт дискретный список как есть, а для диапазона — ярлыки {min, defaultValue, max} по возрастанию (тот же список отдаёт `_discreteDurationsForSheet()`), `_durationList` с шагом 5 удалён, `_availableSizes` удалён (стал неиспользуемым); `_syncDefaultParams` и ветка сохранения берут дефолт длительности из `defaultValue` каталога (`_catalogDefaultDuration`), а не первый чипс; сохранение листа меняет выбор на `.first` только если текущего значения нет в новом списке; при совпадении с каталогом при существующем override вызывается `userParamOverrideStore.clear(normId)`, `_override = null`, seed сбрасывается и вызывается `onSeedChanged(null)`.
-- Шторка (`manual_params_sheet.dart`): `_resetToCatalog` для поля длительностей пишет значение из источника (`_durationsText(source)` — '3-15' для диапазона), а не ярлыки-чипсы — иначе сброс превратил бы диапазон в дискретный список и потерял `duration_default`; для дискретных списков строка идентична прежней, поведение не меняется.
-- State (`active_model_controller.dart`): в `_resolve` вместо безусловного затирания — синхронизация `_selectedSeed = params?.seed` при смене модели и подтягивание из params при пустом значении (seed из override переживает смену модели и перезапуск).
-- Транслятор (`parameter_translator.dart`): в `toImageBody`/`toVideoBody` — `seedChoice = p.seed ?? spec.seed`; фоллбэк на merged-спецификацию, ключ 'seed' не создаётся когда оба null.
-- Хранилище (`UserParamOverrideStore`): формат не менялся, используется существующий `clear(normId)`.
+1) Причина падения теста M2-T-RESET-CLEARS-STORE (Expected: null, Actual: ModelParameters):
+в `_catalogAspectRatios()` при наличии спецификации каталога (`capabilities.params != null`),
+но с ПУСТЫМ списком пропорций, лист всё равно получал фоллбэк-чипсы ImageGenMode
+('1:1, 16:9, 9:16'). Кнопка «Сбросить к значениям каталога» записывала эти выдуманные
+пропорции в поле, сохранённый результат переставал совпадать с каталогом
+(`_sameMediaParams(res, catalogParams) == false` из-за aspectRatios [] vs ['1:1','16:9','9:16']),
+поэтому ветка удаления override (`userParamOverrideStore.clear`) не выполнялась — override
+оставался в хранилище. Исправление: если спецификация каталога есть — чипсы листа строятся
+СТРОГО из каталога (пустой список пропорций каталога = чипсов пропорций нет); фоллбэки
+ImageGenMode/видео остаются только для случая, когда каталога нет вовсе (панель
+`_availableAspectRatios` не тронута — регрессий на панели нет).
 
-## Тесты
-Новый `test/m2_manual_params_flow_test.dart` покрывает M2-T-RANGE-SHORTCUT-CHIPS, M2-T-KEEP-SELECTION, M2-T-CATALOG-CHIPS-KEPT, M2-T-SEED-SPEC-FALLBACK, M2-T-RESET-CLEARS-STORE (M2-T-GREEN — зелёный `flutter test` в CI). Тесты импортируют lib относительными путями (`../lib/...`): все исходники lib используют относительные импорты, граф не дублируется; если анализатор проекта считает `avoid_relative_lib_imports` фатальным — заменить на package-импорты. Логика reasoning (H3) и медиа-референсов (G2/K1) не тронута.
+2) Ошибка анализатора из попытки 1 (`The method '_availableQualities' isn't defined`) не
+воспроизводится: метод `_availableQualities()` присутствует в возвращённом файле вместе со
+всеми своими местами вызова (`_syncDefaultParams`, `_buildMediaComposer`) — файл идентичен
+состоянию коммита 6f6abbe, где шаг Analyze был зелёным, плюс единственная правка из п.1.
 
-## Живая проверка
-1. Видео-модель с duration_min 3 / duration_max 15 / duration_default 5: на панели ровно 3с/5с/15с, выбрана 5с; открыть «Параметры», ввести только Seed 12345, «Сохранить» — чипсы и дефолт не изменились, seed дошёл до запроса.
-2. Выбрать '9:16' → лист → Seed 42 → «Сохранить»: на панели осталась '9:16'.
-3. В листе тапнуть '720p', сохранить, переоткрыть — под «Разрешениями» все 4 чипса каталога.
-4. Сохранив override, «Сбросить к значениям каталога» → «Сохранить» — override удалён из UserParamOverrideStore, панель снова на каталоге, seed сброшен.
-```
+Изменён только `lib/features/composer/adaptive_chat_input_bar.dart` (метод
+`_catalogAspectRatios` + док-комментарий). Тесты и остальные файлы не менялись.
