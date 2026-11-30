@@ -16,17 +16,27 @@ import '../../../theme.dart';
 /// а когда override нет — параметры каталога активной модели
 /// (M1-prefill; вызывающий код передаёт `override ?? caps.params`).
 ///
+/// [catalogDefaults] — опциональные ЧИСТЫЕ параметры каталога модели
+/// (caps.params без override). Используется кнопкой «Сбросить к
+/// значениям каталога»: когда она передана, сброс восстанавливает
+/// именно каталог, даже если [initial] — пользовательский override.
+/// Когда не передана, сброс откатывает к [initial] (M2-совместимость
+/// со старыми вызовами).
+///
 /// Списки allowed* — значения, которые поддерживает ИМЕННО ЭТА модель
 /// (из каталога через caps/params): непустой список включает чипсы под
-/// соответствующим полем — тап подставляет значение в поле. У
-/// длительностей чипсы строятся только из дискретных значений каталога;
-/// если у модели диапазон (min-max), чипсов нет — вместо них подсказка
-/// «от min до max с» ([durationRange]). Пустой список каталога для поля —
-/// чипсов нет, только поле ввода. Итог сохраняется вызывающим кодом в
-/// UserParamOverrideStore как раньше.
+/// соответствующим полем — тап подставляет значение в поле, повторный
+/// тап по единственному выбранному чипсу возвращает полный список
+/// каталога (M2). У длительностей чипсы строятся только из дискретных
+/// значений каталога; если у модели диапазон (min-max), чипсов нет —
+/// вместо них подсказка «от min до max с» ([durationRange]). Пустой
+/// список каталога для поля — чипсов нет, только поле ввода с честным
+/// helperText «Нет в каталоге модели — свободный ввод». Итог
+/// сохраняется вызывающим кодом в UserParamOverrideStore как раньше.
 Future<ModelParameters?> showManualParamsSheet(
   BuildContext context, {
   ModelParameters? initial,
+  ModelParameters? catalogDefaults,
   List<String> allowedAspectRatios = const <String>[],
   List<int> allowedDurations = const <int>[],
   DurationRange? durationRange,
@@ -40,6 +50,7 @@ Future<ModelParameters?> showManualParamsSheet(
     showDragHandle: true,
     builder: (_) => _ManualParamsSheet(
       initial: initial,
+      catalogDefaults: catalogDefaults,
       allowedAspectRatios: allowedAspectRatios,
       allowedDurations: allowedDurations,
       durationRange: durationRange,
@@ -52,11 +63,16 @@ Future<ModelParameters?> showManualParamsSheet(
 
 /// Шторка ручного ввода параметров: пять текстовых полей
 /// (пропорции, длительности, разрешения, размеры, качества) с чипсами
-/// значений каталога под каждым полем плюс секция «Параметры без
-/// чипсов» (Seed — числовой ввод). Значения разбираются терпимо:
-/// списки через запятую, длительности — «5, 10» либо диапазон «2-30».
+/// значений каталога ПОД каждым полем плюс секция «Параметры без
+/// чипсов» (Seed — числовой ввод с валидацией на самом поле). Значения
+/// разбираются терпимо: списки через запятую, длительности — «5, 10»
+/// либо диапазон «2-30».
 class _ManualParamsSheet extends StatefulWidget {
   final ModelParameters? initial;
+
+  /// Чистые параметры каталога для кнопки сброса (см. док
+  /// [showManualParamsSheet]); null — сброс откатывает к [initial].
+  final ModelParameters? catalogDefaults;
 
   /// Поддерживаемые моделью значения полей (из caps.params); непустой
   /// список включает чипсы под соответствующим полем.
@@ -69,6 +85,7 @@ class _ManualParamsSheet extends StatefulWidget {
 
   const _ManualParamsSheet({
     this.initial,
+    this.catalogDefaults,
     this.allowedAspectRatios = const <String>[],
     this.allowedDurations = const <int>[],
     this.durationRange,
@@ -89,6 +106,11 @@ class _ManualParamsSheetState extends State<_ManualParamsSheet> {
   late final TextEditingController _qualities;
   late final TextEditingController _seed;
 
+  /// Ошибка валидации поля Seed — показывается на самом поле
+  /// (errorText), т.к. SnackBar ПОД модальной шторкой ненадёжен
+  /// (M2). Обнуляется при вводе и при сбросе к каталогу.
+  String? _seedError;
+
   late final List<String> _chipRatios;
   late final List<int> _chipDurations;
   late final List<String> _chipResolutions;
@@ -108,6 +130,17 @@ class _ManualParamsSheetState extends State<_ManualParamsSheet> {
       if (s.isNotEmpty && !out.contains(s)) out.add(s);
     }
     return out;
+  }
+
+  /// Токены строки поля: список через запятую (пробелы и пустые
+  /// элементы отброшены). Используется и подсветкой чипсов, и тапом.
+  static List<String> _tokensOf(String text) {
+    final t = text.trim();
+    if (t.isEmpty) return const <String>[];
+    return <String>[
+      for (final e in t.split(','))
+        if (e.trim().isNotEmpty) e.trim(),
+    ];
   }
 
   @override
@@ -270,9 +303,14 @@ class _ManualParamsSheetState extends State<_ManualParamsSheet> {
     return null;
   }
 
-  /// Поле с чипсами поддерживаемых моделью значений над ним (тап
-  /// подставляет значение в поле); сохранение — общим путём через
-  /// «Сохранить» (UserParamOverrideStore).
+  /// Поле с чипсами поддерживаемых моделью значений ПОД ним (M2:
+  /// раскладка «Поле → чипсы под полем» — тап подставляет значение в
+  /// поле, поле визуально «владеет» своими чипсами); сохранение —
+  /// общим путём через «Сохранить» (UserParamOverrideStore).
+  ///
+  /// M2: если каталог не дал ни чипсов, ни подсказки — честный
+  /// helperText «Нет в каталоге модели — свободный ввод» вместо
+  /// hint'а, маскирующегося под пресет модели.
   Widget _paramField(
     Palette p, {
     required String label,
@@ -281,19 +319,11 @@ class _ManualParamsSheetState extends State<_ManualParamsSheet> {
     String? hint,
     String? helper,
   }) {
+    final effectiveHelper =
+        (helper == null && chips.isEmpty) ? 'Нет в каталоге модели — свободный ввод' : helper;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        if (chips.isNotEmpty) ...[
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              for (final v in chips) _mediaChip(p, v, controller),
-            ],
-          ),
-          const SizedBox(height: 8),
-        ],
         TextField(
           controller: controller,
           autocorrect: false,
@@ -301,16 +331,28 @@ class _ManualParamsSheetState extends State<_ManualParamsSheet> {
           decoration: InputDecoration(
             labelText: label,
             hintText: hint,
-            helperText: helper,
+            helperText: effectiveHelper,
           ),
         ),
-        const SizedBox(height: 12),
+        if (chips.isNotEmpty) ...[
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final v in chips)
+                _mediaChip(p, v, controller, allChips: chips),
+            ],
+          ),
+        ],
+        const SizedBox(height: 16),
       ],
     );
   }
 
   /// Секция «Параметры без чипсов» (M1): числовой ввод Seed. Пустое
   /// поле — seed не задан, ключ 'seed' в запрос не отправляется.
+  /// M2: ошибка валидации показывается на самом поле (errorText).
   Widget _extraSection(Palette p) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -337,30 +379,55 @@ class _ManualParamsSheetState extends State<_ManualParamsSheet> {
           autocorrect: false,
           cursorColor: p.accent,
           keyboardType: TextInputType.number,
+          onChanged: (_) {
+            // Любой новый ввод снимает прошлую ошибку валидации.
+            if (_seedError != null) {
+              setState(() => _seedError = null);
+            }
+          },
           inputFormatters: <TextInputFormatter>[
             FilteringTextInputFormatter.digitsOnly,
           ],
-          decoration: const InputDecoration(
+          decoration: InputDecoration(
             labelText: 'Seed',
             hintText: 'например, 12345',
+            helperText: 'Целое число ≥ 0; пусто — не отправляется',
+            errorText: _seedError,
           ),
         ),
       ],
     );
   }
 
+  /// Чипс значения каталога. M2: подсветка честная — по токенам поля
+  /// (список через запятую), а не сравнением всей строки целиком:
+  /// поле '360p, 720p, 1080p, 4k' подсвечивает каждый входящий в него
+  /// чипс. Повторный тап по единственному выбранному чипсу (когда у
+  /// поля больше одного чипса) возвращает в поле ПОЛНЫЙ список
+  /// каталога; первый тап — всегда ровно [value] (контракт
+  /// M1-T-PER-FIELD-CHIPS).
   Widget _mediaChip(
     Palette p,
     String value,
-    TextEditingController target,
-  ) {
-    final selected = target.text.trim() == value;
+    TextEditingController target, {
+    required List<String> allChips,
+  }) {
+    final selected = _tokensOf(target.text).contains(value);
     return InkWell(
       borderRadius: BorderRadius.circular(18),
       onTap: () {
         setState(() {
-          target.text = value;
-          target.selection = TextSelection.collapsed(offset: value.length);
+          final tokens = _tokensOf(target.text);
+          if (tokens.length == 1 &&
+              tokens.first == value &&
+              allChips.length > 1) {
+            final full = allChips.join(', ');
+            target.text = full;
+            target.selection = TextSelection.collapsed(offset: full.length);
+          } else {
+            target.text = value;
+            target.selection = TextSelection.collapsed(offset: value.length);
+          }
         });
       },
       child: AnimatedContainer(
@@ -402,14 +469,46 @@ class _ManualParamsSheetState extends State<_ManualParamsSheet> {
     );
   }
 
+  /// M2: сброс всех полей к значениям каталога ([catalogDefaults]),
+  /// а когда каталог не передан — к изначальному предзаполнению
+  /// ([initial]). Поля с чипсами восстанавливаются из списков
+  /// каталога (_chip*), остальные — из исходного ModelParameters
+  /// (длительности-диапазон — как 'min-max'). Seed очищается,
+  /// ошибка валидации снимается.
+  void _resetToCatalog() {
+    final source = widget.catalogDefaults ?? widget.initial;
+    if (source == null) return;
+    setState(() {
+      _ratios.text = _chipRatios.isNotEmpty
+          ? _chipRatios.join(', ')
+          : source.aspectRatios.join(', ');
+      _durations.text = _chipDurations.isNotEmpty
+          ? _chipDurations.join(', ')
+          : _durationsText(source);
+      _resolutions.text = _chipResolutions.isNotEmpty
+          ? _chipResolutions.join(', ')
+          : source.resolutions.join(', ');
+      _sizes.text = _chipSizes.isNotEmpty
+          ? _chipSizes.join(', ')
+          : source.sizes.join(', ');
+      _qualities.text = _chipQualities.isNotEmpty
+          ? _chipQualities.join(', ')
+          : source.qualities.join(', ');
+      _seed.clear();
+      _seedError = null;
+    });
+  }
+
   void _save() {
     // Валидация seed: только целое неотрицательное число; нечисловой
-    // ввод (страховка поверх форматтера) — сообщение об ошибке, лист
-    // не сохраняется.
+    // ввод (страховка поверх форматтера) — ошибка НА САМОМ ПОЛЕ
+    // (errorText через setState; SnackBar под модальной шторкой
+    // ненадёжен, поэтому дублируем), лист не сохраняется.
     final seedRaw = _seed.text.trim();
     if (seedRaw.isNotEmpty) {
       final v = int.tryParse(seedRaw);
       if (v == null || v < 0) {
+        setState(() => _seedError = 'Seed — целое неотрицательное число');
         _snack('Seed — целое неотрицательное число');
         return;
       }
@@ -451,9 +550,9 @@ class _ManualParamsSheetState extends State<_ManualParamsSheet> {
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  'Значения сохраняются для этой модели и применяются '
-                  'к чипсам панели. Под полями — чипсы значений этой '
-                  'модели; ниже — параметры без чипсов.',
+                  'Настройка параметров для этой модели (одно значение '
+                  'или список через запятую для чипсов панели). Под '
+                  'каждым полем — доступные значения из каталога модели.',
                   style: TextStyle(color: p.muted, fontSize: 12.5),
                 ),
                 const SizedBox(height: 14),
@@ -462,7 +561,7 @@ class _ManualParamsSheetState extends State<_ManualParamsSheet> {
                   label: 'Пропорции',
                   controller: _ratios,
                   chips: _chipRatios,
-                  hint: '1:1, 16:9, 9:16',
+                  hint: 'например: 16:9 или 1:1, 16:9',
                 ),
                 _paramField(
                   p,
@@ -471,7 +570,7 @@ class _ManualParamsSheetState extends State<_ManualParamsSheet> {
                   chips: <String>[for (final v in _chipDurations) '$v'],
                   hint: (_chipDurations.isEmpty &&
                           _durationHelper() == null)
-                      ? '5, 10 или 2-30'
+                      ? 'например: 5, 10 или 3-15'
                       : null,
                   helper: _durationHelper(),
                 ),
@@ -480,25 +579,36 @@ class _ManualParamsSheetState extends State<_ManualParamsSheet> {
                   label: 'Разрешения',
                   controller: _resolutions,
                   chips: _chipResolutions,
-                  hint: '720p, 1080p',
+                  hint: 'например: 720p, 1080p',
                 ),
                 _paramField(
                   p,
                   label: 'Размеры',
                   controller: _sizes,
                   chips: _chipSizes,
-                  hint: '1024x1024, 1792x1024',
+                  hint: 'например: 1024x1024',
                 ),
                 _paramField(
                   p,
                   label: 'Качество',
                   controller: _qualities,
                   chips: _chipQualities,
-                  hint: 'low, medium, high',
+                  hint: 'например: high',
                 ),
                 const SizedBox(height: 4),
                 _extraSection(p),
                 const SizedBox(height: 16),
+                // M2: сброс к каталогу. Показывается, когда есть
+                // чему «откатываться» (каталог либо предзаполнение).
+                if (widget.catalogDefaults != null ||
+                    widget.initial != null) ...[
+                  TextButton.icon(
+                    key: const ValueKey('m2_reset_catalog_button'),
+                    onPressed: _resetToCatalog,
+                    icon: const Icon(Icons.restart_alt, size: 20),
+                    label: const Text('Сбросить к значениям каталога'),
+                  ),
+                ],
                 SizedBox(
                   height: 48,
                   child: ElevatedButton.icon(
