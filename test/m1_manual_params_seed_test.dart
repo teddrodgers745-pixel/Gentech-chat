@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Minkail. All rights reserved.
-
+//
 // Тесты задачи M1-manual-params-seed-prefill:
 //  - M1-T-SEED-FIELD: в листе есть поле Seed и пять полей чипсов;
 //  - M1-T-SEED-SAVE: seed 12345 сохраняется в override (sheet -> store);
@@ -13,6 +13,34 @@
 //  - M1-T-PER-FIELD-CHIPS: чипсы у каждого поля из каталога модели,
 //    тап заполняет поле; у длительности-диапазона чипсов нет —
 //    подсказка «от 3 до 15 с».
+//
+// M1-fix-tests-heal1 (лог упавшего шага 46408077543, оба падения —
+// в этом файле; код листа и транслятора зелёными тестами
+// SEED-REQUEST/SEED-EMPTY/PREFILL подтверждён и не меняется):
+//
+//  1) M1-T-SEED-SAVE падал по TimeoutException «Test timed out after
+//     10 minutes». Две причины в связке:
+//     а) кнопка «Сохранить» стоит ниже видимой области шторки (окно
+//        виджет-теста 800×600, содержимое листа не влезает и
+//        прокручивается): тап промахивался (warnIfMissed только
+//        предупреждает), шторка не закрывалась, future от
+//        showModalBottomSheet не завершался никогда;
+//     б) после enterText поле Seed сфокусировано и курсор мигает —
+//        pumpAndSettle после тапа не мог «устаканиться», продолжал
+//        качать кадры и накручивал фейковое время теста до
+//        10-минутного таймаута.
+//     Исправление теста: перед enterText прокручиваем кнопку
+//     «Сохранить» в видимую область (ensureVisible), а после тапа
+//     используем ОГРАНИЧЕННЫЕ pumps вместо pumpAndSettle.
+//
+//  2) M1-T-PER-FIELD-CHIPS падал на findsNothing «5»: pumpWidget в
+//     _openSheet ОБНОВЛЯЕТ тот же MaterialApp/Navigator
+//     (Widget.canUpdate: одинаковый runtimeType без ключа — состояние
+//     State сохраняется), поэтому ОТКРЫТАЯ шторка переживает замену
+//     дерева: второй showModalBottomSheet открывался ПОВЕРХ первой
+//     шторки, и её чипс «5» находился finder'ом второго сценария.
+//     Исправление теста: первый лист закрывается (Navigator.pop +
+//     pumpAndSettle) перед открытием второго.
 
 import 'dart:async';
 
@@ -124,12 +152,27 @@ void main() {
   testWidgets('M1-T-SEED-SAVE: seed 12345 сохраняется в override',
       (tester) async {
     final env = await _openSheetWithResult(tester, _omniCatalog());
+    // M1-fix-tests-heal1: кнопка «Сохранить» ниже видимой области
+    // шторки (окно 800×600) — без прокрутки тап промахивался, шторка
+    // не закрывалась и future никогда не завершался. Фокуса ещё нет —
+    // ожидание прокрутки безопасно.
+    final saveButton = find.text('Сохранить');
+    await tester.ensureVisible(saveButton);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
     await tester.enterText(
       find.byKey(const ValueKey('m1_seed_field')),
       '12345',
     );
-    await tester.tap(find.text('Сохранить'));
-    await tester.pumpAndSettle();
+    await tester.pump();
+    await tester.tap(saveButton);
+    // M1-fix-tests-heal1: ОГРАНИЧЕННЫЕ pumps вместо pumpAndSettle —
+    // пока поле Seed сфокусировано, курсор мигает и pumpAndSettle не
+    // завершался. Шторка к этому моменту закрыта (pop по тапу),
+    // мигание остановлено вместе с ней; 500 мс покрывают анимацию
+    // закрытия шторки.
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump(const Duration(milliseconds: 200));
     final res = await env.done.future;
     // Лист вернул override с seed.
     expect(res?.seed, 12345);
@@ -256,6 +299,15 @@ void main() {
     await tester.tap(find.text('10'));
     await tester.pumpAndSettle();
     expect(find.text('10'), findsNWidgets(2));
+
+    // M1-fix-tests-heal1: закрываем первый лист ПЕРЕД открытием
+    // второго. pumpWidget в _openSheet обновляет тот же
+    // MaterialApp/Navigator (Widget.canUpdate — состояние State
+    // сохраняется), поэтому открытая шторка переживает замену дерева:
+    // второй showModalBottomSheet открывался поверх первой шторки, и
+    // её чипс «5» находился finder'ом и ломал findsNothing ниже.
+    tester.state<NavigatorState>(find.byType(Navigator)).pop();
+    await tester.pumpAndSettle();
 
     // Модель с диапазоном длительностей (Omni 3-15): чипсов длительностей
     // нет, вместо них подсказка «от 3 до 15 с».
