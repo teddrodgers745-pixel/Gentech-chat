@@ -51,6 +51,11 @@ import 'user_param_override_store.dart';
 /// только default_effort) — supportsReasoning = false, уровней нет,
 /// капсула «Мышление» остаётся видимой как DISABLED. Никаких базовых
 /// наборов ['off', 'low', 'medium', 'high'] больше не существует.
+///
+/// M1-manual-params-seed: seed — параметр, задаваемый ТОЛЬКО
+/// пользователем (лист «Свои параметры модели»); хранится как статика
+/// [selectedSeed] по образцу остальных выбранных медиа-параметров и
+/// сбрасывается при смене модели / переходе на текстовую модель.
 class ActiveModelController extends ChangeNotifier {
   /// [SearchCapabilityResolver] пробрасывается снаружи (main.dart /
   /// место создания контроллера); по умолчанию — статический резолвер.
@@ -211,22 +216,27 @@ class ActiveModelController extends ChangeNotifier {
       <String, ModelParameters>{};
 
   /// Выбранные пользователем в UI медиа-пресеты (aspect_ratio, duration,
-  /// resolution, quality). Служат надёжным резервным источником для
+  /// resolution, quality, seed). Служат надёжным резервным источником для
   /// [ParameterTranslator], если вызывающий код не положил их в
   /// GenerationRequest.parameters.
   static String? _selectedAspectRatio;
   static int? _selectedDuration;
   static String? _selectedResolution;
   static String? _selectedQuality;
+  static int? _selectedSeed;
 
   static String? get selectedAspectRatio => _selectedAspectRatio;
   static int? get selectedDuration => _selectedDuration;
   static String? get selectedResolution => _selectedResolution;
   static String? get selectedQuality => _selectedQuality;
 
+  /// M1-manual-params-seed: выбранный пользователем seed генерации;
+  /// null — seed не задан (в запрос ключ 'seed' не отправляется).
+  static int? get selectedSeed => _selectedSeed;
+
   /// Выбранные медиа-параметры единой картой (aspect_ratio — String
-  /// "16:9", duration — int, resolution — String). Пустые значения не
-  /// попадают в карту — исполнитель их просто не отправит.
+  /// "16:9", duration — int, resolution — String, seed — int). Пустые
+  /// значения не попадают в карту — исполнитель их просто не отправит.
   static Map<String, dynamic> get selectedMediaParams {
     final out = <String, dynamic>{};
     final ratio = _selectedAspectRatio;
@@ -243,6 +253,8 @@ class ActiveModelController extends ChangeNotifier {
     if (q != null && q.trim().isNotEmpty) {
       out['quality'] = q.trim();
     }
+    final sd = _selectedSeed;
+    if (sd != null) out['seed'] = sd;
     return out;
   }
 
@@ -252,6 +264,7 @@ class ActiveModelController extends ChangeNotifier {
     int? duration,
     String? resolution,
     String? quality,
+    int? seed,
     bool clearNulls = false,
   }) {
     if (aspectRatio != null || clearNulls) {
@@ -273,6 +286,11 @@ class ActiveModelController extends ChangeNotifier {
       final clean = quality?.trim();
       _selectedQuality =
           (clean != null && clean.isNotEmpty) ? clean : null;
+    }
+    if (seed != null || clearNulls) {
+      // M1-manual-params-seed: seed задаётся листом «Свои параметры
+      // модели»; clearNulls из листа и при смене модели затирает его.
+      _selectedSeed = (seed != null && seed >= 0) ? seed : null;
     }
   }
 
@@ -318,6 +336,7 @@ class ActiveModelController extends ChangeNotifier {
       sizes: List<String>.of(p.sizes),
       qualities: List<String>.of(p.qualities),
       constraints: List<String>.of(p.constraints),
+      seed: p.seed,
       type: p.type,
       confidence: p.confidence,
       isUserDefined: p.isUserDefined,
@@ -560,8 +579,9 @@ class ActiveModelController extends ChangeNotifier {
   /// [curated] (курированный каталог + пресеты). Непустое значение более
   /// приоритетного источника всегда побеждает; пустое поле источника
   /// просто пропускается. Ограничения (constraints) объединяются из всех
-  /// источников. null — ни один источник не дал полей генерации
-  /// (кроме SKIP-спецификации: модель не генератор).
+  /// источников. Seed приходит только от пользователя (каталог его не
+  /// сообщает списком — M1). null — ни один источник не дал полей
+  /// генерации (кроме SKIP-спецификации: модель не генератор).
   static ModelParameters? _mergeFieldLevel({
     ModelParameters? user,
     ModelParameters? fromCatalog,
@@ -608,6 +628,10 @@ class ActiveModelController extends ChangeNotifier {
       }
       if (out.qualities.isEmpty && s.qualities.isNotEmpty) {
         out.qualities = List<String>.of(s.qualities);
+        claim();
+      }
+      if (out.seed == null && s.seed != null) {
+        out.seed = s.seed;
         claim();
       }
       final t = s.type?.trim() ?? '';
@@ -748,6 +772,7 @@ class ActiveModelController extends ChangeNotifier {
         sizes: existing?.sizes ?? const <String>[],
         qualities: existing?.qualities ?? const <String>[],
         constraints: existing?.constraints ?? const <String>[],
+        seed: existing?.seed,
         confidence: existing?.confidence ?? 'auto',
         isUserDefined: existing?.isUserDefined ?? false,
       );
@@ -766,6 +791,7 @@ class ActiveModelController extends ChangeNotifier {
         sizes: existing?.sizes ?? const <String>[],
         qualities: existing?.qualities ?? const <String>[],
         constraints: existing?.constraints ?? const <String>[],
+        seed: existing?.seed,
         confidence: existing?.confidence ?? 'auto',
         isUserDefined: existing?.isUserDefined ?? false,
       );
@@ -1038,6 +1064,11 @@ class ActiveModelController extends ChangeNotifier {
       } else {
         _selectedQuality = null;
       }
+
+      // M1-manual-params-seed: seed задаёт только пользователь
+      // (лист «Свои параметры модели»); при смене модели выбор
+      // сбрасывается вместе с остальными медиа-параметрами.
+      if (modelChanged) _selectedSeed = null;
     } else {
       // Текстовая модель: медиа-параметры не применяются — сбрасываем
       // выбранные значения, чтобы они не утекли в следующий запрос.
@@ -1045,6 +1076,7 @@ class ActiveModelController extends ChangeNotifier {
       _selectedDuration = null;
       _selectedResolution = null;
       _selectedQuality = null;
+      _selectedSeed = null;
     }
 
     _publishMergedParams(modelId, params);
@@ -1253,6 +1285,7 @@ class ActiveModelController extends ChangeNotifier {
       sizes: List<String>.of(p.sizes),
       qualities: List<String>.of(p.qualities),
       constraints: List<String>.of(p.constraints),
+      seed: p.seed,
       type: p.type,
       confidence: confidence,
       isUserDefined: p.isUserDefined,

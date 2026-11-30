@@ -120,6 +120,11 @@ class _ChatScreenState extends State<ChatScreen> {
   String? _mediaResolution;
   String? _mediaQuality;
 
+  /// M1-manual-params-seed: выбранный seed генерации (лист «Свои
+  /// параметры модели»); null — не задан: ключ 'seed' в параметры
+  /// запроса не добавляется и дефолт не выдумывается.
+  int? _mediaSeed;
+
   /// Активный исполнитель генерации изображений (для кнопки «стоп»).
   ImagesApiExecutor? _imageExecutor;
 
@@ -254,6 +259,9 @@ class _ChatScreenState extends State<ChatScreen> {
       _videoDuration = null;
       _mediaResolution = null;
       _mediaQuality = null;
+      // M1-manual-params-seed: seed — выбор пользователя и тоже не
+      // переживает смену модели.
+      _mediaSeed = null;
     }
     if (ActiveModelController.isHeuristicSearch(modelId) &&
         settings.searchMode == 'off') {
@@ -1097,6 +1105,9 @@ class _ChatScreenState extends State<ChatScreen> {
         ParamKeys.resolution: _mediaResolution!.trim(),
       if ((_mediaQuality ?? '').trim().isNotEmpty)
         ParamKeys.quality: _mediaQuality!.trim(),
+      // M1-manual-params-seed: seed задаётся листом «Свои параметры
+      // модели» и уходит в input.seed Polza Media API как есть.
+      if (_mediaSeed != null) ParamKeys.seed: _mediaSeed!,
     };
     // Референсы уходят ТОЛЬКО в тело запроса: в снимок повтора они не
     // попадают — base64 раздувало бы хранилище чатов, а повтор и так
@@ -1345,6 +1356,9 @@ class _ChatScreenState extends State<ChatScreen> {
         ParamKeys.resolution: _mediaResolution!.trim(),
       if ((_mediaQuality ?? '').trim().isNotEmpty)
         ParamKeys.quality: _mediaQuality!.trim(),
+      // M1-manual-params-seed: seed задаётся листом «Свои параметры
+      // модели» и уходит в input.seed Polza Media API как есть.
+      if (_mediaSeed != null) ParamKeys.seed: _mediaSeed!,
     };
     // В снимок повтора референсы не попадают (base64 раздувает хранилище).
     final requestParams = <String, dynamic>{
@@ -2354,6 +2368,9 @@ class _ChatScreenState extends State<ChatScreen> {
                       onDurationChanged: (d) => _videoDuration = d,
                       onResolutionChanged: (r) => _mediaResolution = r,
                       onQualityChanged: (q) => _mediaQuality = q,
+                      // M1-manual-params-seed: seed из листа «Свои
+                      // параметры модели» — тот же канал, что duration.
+                      onSeedChanged: (s) => _mediaSeed = s,
                       streaming: _streaming,
                       reasoningLevel: effectiveLevel.index,
                       onCycleReasoning: _cycleReasoning,

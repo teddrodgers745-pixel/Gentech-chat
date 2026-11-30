@@ -1,0 +1,284 @@
+// Copyright (c) 2026 Minkail. All rights reserved.
+
+// Тесты задачи M1-manual-params-seed-prefill:
+//  - M1-T-SEED-FIELD: в листе есть поле Seed и пять полей чипсов;
+//  - M1-T-SEED-SAVE: seed 12345 сохраняется в override (sheet -> store);
+//  - M1-T-SEED-REQUEST: seed проходит в тело toVideoBody/toImageBody
+//    и в input тела POST /v1/media (toPolzaMediaInput);
+//  - M1-T-SEED-EMPTY: без seed ключа 'seed' нигде нет (дефолт не
+//    выдумывается);
+//  - M1-T-PREFILL: поля листа предзаполняются значениями каталога
+//    (например, google/gemini-omni-1.2-flash: «16:9, 9:16, auto»,
+//    «3-15», «360p, 720p, 1080p, 4k»);
+//  - M1-T-PER-FIELD-CHIPS: чипсы у каждого поля из каталога модели,
+//    тап заполняет поле; у длительности-диапазона чипсов нет —
+//    подсказка «от 3 до 15 с».
+
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import 'package:gentech_chat/core/generation/parameter_translator.dart';
+import 'package:gentech_chat/core/generation/user_param_override_store.dart';
+import 'package:gentech_chat/core/models/generation_schema.dart';
+import 'package:gentech_chat/core/models/param_spec.dart';
+import 'package:gentech_chat/features/composer/widgets/manual_params_sheet.dart';
+
+/// Каталог «google/gemini-omni-1.2-flash» (упрощённо, из реального
+/// каталога): пропорции, диапазон длительностей 3-15, 4 разрешения.
+ModelParameters _omniCatalog() => ModelParameters(
+      aspectRatios: const <String>['16:9', '9:16', 'auto'],
+      durations: DurationRange(min: 3, max: 15),
+      resolutions: const <String>['360p', '720p', '1080p', '4k'],
+      type: 'video',
+      confidence: 'catalog',
+    );
+
+/// Открывает лист параметров в тестовом виджете и ждёт его появления.
+Future<void> _openSheet(
+  WidgetTester tester,
+  ModelParameters initial, {
+  List<String> ratios = const <String>[],
+  List<int> durations = const <int>[],
+  DurationRange? durationRange,
+  List<String> resolutions = const <String>[],
+  List<String> sizes = const <String>[],
+  List<String> qualities = const <String>[],
+}) async {
+  await tester.pumpWidget(MaterialApp(
+    home: Scaffold(
+      body: Builder(
+        builder: (context) {
+          Future<void>.microtask(() {
+            showManualParamsSheet(
+              context,
+              initial: initial,
+              allowedAspectRatios: ratios,
+              allowedDurations: durations,
+              durationRange: durationRange,
+              allowedResolutions: resolutions,
+              allowedSizes: sizes,
+              allowedQualities: qualities,
+            );
+          });
+          return const SizedBox.shrink();
+        },
+      ),
+    ),
+  ));
+  await tester.pumpAndSettle();
+}
+
+/// Открывает лист и отдаёт Completer с результатом сохранения.
+Future<({WidgetTester tester, Completer<ModelParameters?> done})>
+    _openSheetWithResult(
+  WidgetTester tester,
+  ModelParameters initial,
+) async {
+  final done = Completer<ModelParameters?>();
+  await tester.pumpWidget(MaterialApp(
+    home: Scaffold(
+      body: Builder(
+        builder: (context) {
+          Future<void>.microtask(() {
+            showManualParamsSheet(context, initial: initial)
+                .then((v) {
+              if (!done.isCompleted) done.complete(v);
+            });
+          });
+          return const SizedBox.shrink();
+        },
+      ),
+    ),
+  ));
+  await tester.pumpAndSettle();
+  return (tester: tester, done: done);
+}
+
+void main() {
+  setUp(() {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+  });
+
+  testWidgets('M1-T-SEED-FIELD: есть поле Seed и пять полей чипсов',
+      (tester) async {
+    await _openSheet(
+      tester,
+      _omniCatalog(),
+      ratios: const <String>['16:9', '9:16', 'auto'],
+      resolutions: const <String>['360p', '720p', '1080p', '4k'],
+    );
+    // Пять полей чипсов на месте.
+    expect(find.text('Пропорции'), findsWidgets);
+    expect(find.text('Длительности (для видео)'), findsOneWidget);
+    expect(find.text('Разрешения'), findsWidgets);
+    expect(find.text('Размеры'), findsOneWidget);
+    expect(find.text('Качество'), findsWidgets);
+    // Секция параметров без чипсов с полем Seed.
+    expect(find.text('ПАРАМЕТРЫ БЕЗ ЧИПСОВ'), findsOneWidget);
+    expect(find.text('Seed'), findsOneWidget);
+  });
+
+  testWidgets('M1-T-SEED-SAVE: seed 12345 сохраняется в override',
+      (tester) async {
+    final env = await _openSheetWithResult(tester, _omniCatalog());
+    await tester.enterText(
+      find.byKey(const ValueKey('m1_seed_field')),
+      '12345',
+    );
+    await tester.tap(find.text('Сохранить'));
+    await tester.pumpAndSettle();
+    final res = await env.done.future;
+    // Лист вернул override с seed.
+    expect(res?.seed, 12345);
+    // Сохранение в UserParamOverrideStore переживает round-trip.
+    final store = UserParamOverrideStore();
+    const modelId = 'google/gemini-omni-1.2-flash';
+    await store.save(modelId, res!);
+    final loaded = await store.load(modelId);
+    expect(loaded?.seed, 12345);
+    // Старые override без seed разбираются терпимо (seed == null).
+    final legacy = ModelParameters.fromJson(
+      ModelParameters(aspectRatios: const <String>['1:1']).toJson(),
+    );
+    expect(legacy.seed, isNull);
+    expect(legacy.aspectRatios, const <String>['1:1']);
+  });
+
+  test('M1-T-SEED-REQUEST: seed 12345 доходит до тела видео и картинки',
+      () async {
+    final spec = _omniCatalog();
+    final raw = <String, dynamic>{
+      ParamKeys.aspectRatio: '16:9',
+      ParamKeys.duration: 8,
+      ParamKeys.seed: 12345,
+    };
+    final p = UniversalParams.fromRaw(raw);
+    final videoBody = ParameterTranslator.toVideoBody(p, spec);
+    // В translated-параметрах есть 'seed': 12345 (int).
+    expect(videoBody[ParamKeys.seed], 12345);
+    // В out (input тела POST /v1/media) есть 'seed': 12345.
+    final videoInput =
+        ParameterTranslator.toPolzaMediaInput('тест', videoBody, isVideo: true);
+    expect(videoInput['seed'], 12345);
+
+    // Тот же путь для картинки.
+    final imageSpec = ModelParameters(
+      aspectRatios: const <String>['1:1', '16:9'],
+      type: 'image',
+      confidence: 'catalog',
+    );
+    final pImg = UniversalParams.fromRaw(<String, dynamic>{
+      ParamKeys.aspectRatio: '1:1',
+      ParamKeys.seed: 12345,
+    }, useControllerFallback: false);
+    final imageBody = ParameterTranslator.toImageBody(pImg, imageSpec);
+    expect(imageBody[ParamKeys.seed], 12345);
+    final imageInput = ParameterTranslator.toPolzaMediaInput(
+      'тест',
+      imageBody,
+      isVideo: false,
+    );
+    expect(imageInput['seed'], 12345);
+  });
+
+  test('M1-T-SEED-EMPTY: без seed ключа «seed» нет в теле и в input',
+      () async {
+    final spec = _omniCatalog();
+    final p = UniversalParams.fromRaw(<String, dynamic>{
+      ParamKeys.aspectRatio: '16:9',
+      ParamKeys.duration: 8,
+    }, useControllerFallback: false);
+    final body = ParameterTranslator.toVideoBody(p, spec);
+    expect(body.containsKey(ParamKeys.seed), isFalse);
+    final input =
+        ParameterTranslator.toPolzaMediaInput('тест', body, isVideo: true);
+    expect(input.containsKey('seed'), isFalse);
+  });
+
+  testWidgets('M1-T-PREFILL: поля предзаполняются каталогом без override',
+      (tester) async {
+    await _openSheet(
+      tester,
+      _omniCatalog(),
+      ratios: const <String>['16:9', '9:16', 'auto'],
+      resolutions: const <String>['360p', '720p', '1080p', '4k'],
+      durationRange: DurationRange(min: 3, max: 15),
+    );
+    // Предзаполнение из каталога (Omni).
+    expect(find.text('16:9, 9:16, auto'), findsOneWidget);
+    expect(find.text('3-15'), findsOneWidget);
+    expect(find.text('360p, 720p, 1080p, 4k'), findsOneWidget);
+    // Seed пуст, когда не задан.
+    final seedField = tester.widget<TextField>(
+      find.byKey(const ValueKey('m1_seed_field')),
+    );
+    expect(seedField.controller!.text, isEmpty);
+  });
+
+  testWidgets('M1-T-PER-FIELD-CHIPS: чипсы по каждому полю из каталога',
+      (tester) async {
+    // Модель с дискретными длительностями: у каждого поля есть чипсы.
+    final discrete = ModelParameters(
+      aspectRatios: const <String>[
+        '1:1', '16:9', '9:16', '3:2', '2:3', '4:3', '3:4',
+      ],
+      durations: DurationRange(discrete: <int>[5, 10]),
+      resolutions: const <String>['1K', '2K', '4K'],
+      sizes: const <String>['1024x1024', '1792x1024'],
+      qualities: const <String>['low', 'medium', 'high'],
+      type: 'image',
+      confidence: 'catalog',
+    );
+    await _openSheet(
+      tester,
+      discrete,
+      ratios: discrete.aspectRatios,
+      durations: const <int>[5, 10],
+      resolutions: discrete.resolutions,
+      sizes: discrete.sizes,
+      qualities: discrete.qualities,
+    );
+    // Чипсы присутствуют у КАЖДОГО поля.
+    expect(find.text('3:4'), findsOneWidget);
+    expect(find.text('10'), findsOneWidget);
+    expect(find.text('4K'), findsOneWidget);
+    expect(find.text('1024x1024'), findsOneWidget);
+    expect(find.text('high'), findsOneWidget);
+    // Тап по чипсу заполняет поле этим значением: '3:4' встречается
+    // в чипсе и в значении поля.
+    await tester.tap(find.text('3:4'));
+    await tester.pumpAndSettle();
+    expect(find.text('3:4'), findsNWidgets(2));
+    // Тап по чипсу длительности '10' заполняет поле длительностей.
+    await tester.tap(find.text('10'));
+    await tester.pumpAndSettle();
+    expect(find.text('10'), findsNWidgets(2));
+
+    // Модель с диапазоном длительностей (Omni 3-15): чипсов длительностей
+    // нет, вместо них подсказка «от 3 до 15 с».
+    final flux = ModelParameters(
+      aspectRatios: const <String>['1:1', '16:9'],
+      resolutions: const <String>['1K', '2K'],
+      type: 'image',
+      confidence: 'catalog',
+    );
+    await _openSheet(
+      tester,
+      _omniCatalog(),
+      ratios: _omniCatalog().aspectRatios,
+      resolutions: _omniCatalog().resolutions,
+      durationRange: DurationRange(min: 3, max: 15),
+    );
+    expect(find.text('от 3 до 15 с'), findsOneWidget);
+    // Дискретных чипсов длительности у диапазонной модели нет.
+    expect(find.text('5'), findsNothing);
+    expect(find.text('10'), findsNothing);
+    // Пустой список каталога для поля — чипсов нет (проверка на sizes
+    // у Omni: чипс '1024x1024' нет).
+    expect(find.text('1024x1024'), findsNothing);
+    expect(flux.aspectRatios, isNotEmpty); // use: каталог изображения
+  });
+}

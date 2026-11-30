@@ -1,24 +1,37 @@
 // Copyright (c) 2026 Minkail. All rights reserved.
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../../app_state.dart';
 import '../../../core/models/param_spec.dart';
-// ignore: unused_import не нужен: Palette используется в _mediaSection/_mediaChip.
+// Palette используется в секциях полей и чипсов ниже.
 import '../../../theme.dart';
 
 /// Показывает нижнюю шторку ручного ввода параметров модели.
 /// Возвращает разобранный [ModelParameters] (confidence 'user') либо
 /// null — шторка закрыта без сохранения.
 ///
-/// [allowedResolutions] / [allowedQualities] — поддерживаемые моделью
-/// значения из каталога (caps.params). Непустые списки включают секцию
-/// MEDIA с чипсами: тап подставляет значение в соответствующее поле;
-/// итог сохраняется вызывающим кодом в UserParamOverrideStore как раньше.
+/// [initial] — предзаполнение полей: сохранённый override пользователя,
+/// а когда override нет — параметры каталога активной модели
+/// (M1-prefill; вызывающий код передаёт `override ?? caps.params`).
+///
+/// Списки allowed* — значения, которые поддерживает ИМЕННО ЭТА модель
+/// (из каталога через caps/params): непустой список включает чипсы под
+/// соответствующим полем — тап подставляет значение в поле. У
+/// длительностей чипсы строятся только из дискретных значений каталога;
+/// если у модели диапазон (min-max), чипсов нет — вместо них подсказка
+/// «от min до max с» ([durationRange]). Пустой список каталога для поля —
+/// чипсов нет, только поле ввода. Итог сохраняется вызывающим кодом в
+/// UserParamOverrideStore как раньше.
 Future<ModelParameters?> showManualParamsSheet(
   BuildContext context, {
   ModelParameters? initial,
+  List<String> allowedAspectRatios = const <String>[],
+  List<int> allowedDurations = const <int>[],
+  DurationRange? durationRange,
   List<String> allowedResolutions = const <String>[],
+  List<String> allowedSizes = const <String>[],
   List<String> allowedQualities = const <String>[],
 }) {
   return showModalBottomSheet<ModelParameters>(
@@ -27,27 +40,40 @@ Future<ModelParameters?> showManualParamsSheet(
     showDragHandle: true,
     builder: (_) => _ManualParamsSheet(
       initial: initial,
+      allowedAspectRatios: allowedAspectRatios,
+      allowedDurations: allowedDurations,
+      durationRange: durationRange,
       allowedResolutions: allowedResolutions,
+      allowedSizes: allowedSizes,
       allowedQualities: allowedQualities,
     ),
   );
 }
 
 /// Шторка ручного ввода параметров: пять текстовых полей
-/// (пропорции, длительности, разрешения, размеры, качества).
-/// Значения разбираются терпимо: списки через запятую,
-/// длительности — «5, 10» либо диапазон «2-30».
+/// (пропорции, длительности, разрешения, размеры, качества) с чипсами
+/// значений каталога под каждым полем плюс секция «Параметры без
+/// чипсов» (Seed — числовой ввод). Значения разбираются терпимо:
+/// списки через запятую, длительности — «5, 10» либо диапазон «2-30».
 class _ManualParamsSheet extends StatefulWidget {
   final ModelParameters? initial;
 
-  /// Поддерживаемые моделью разрешения и качества (из caps.params);
-  /// непустой список включает секцию MEDIA.
+  /// Поддерживаемые моделью значения полей (из caps.params); непустой
+  /// список включает чипсы под соответствующим полем.
+  final List<String> allowedAspectRatios;
+  final List<int> allowedDurations;
+  final DurationRange? durationRange;
   final List<String> allowedResolutions;
+  final List<String> allowedSizes;
   final List<String> allowedQualities;
 
   const _ManualParamsSheet({
     this.initial,
+    this.allowedAspectRatios = const <String>[],
+    this.allowedDurations = const <int>[],
+    this.durationRange,
     this.allowedResolutions = const <String>[],
+    this.allowedSizes = const <String>[],
     this.allowedQualities = const <String>[],
   });
 
@@ -61,9 +87,18 @@ class _ManualParamsSheetState extends State<_ManualParamsSheet> {
   late final TextEditingController _resolutions;
   late final TextEditingController _sizes;
   late final TextEditingController _qualities;
+  late final TextEditingController _seed;
 
+  late final List<String> _chipRatios;
+  late final List<int> _chipDurations;
   late final List<String> _chipResolutions;
+  late final List<String> _chipSizes;
   late final List<String> _chipQualities;
+
+  /// Диапазон длительностей каталога (min..max). Чипсов для диапазона
+  /// не даёт — вместо них подсказка «от min до max с» (значения не
+  /// выдумываются — каталог источник правды).
+  DurationRange? _durationRange;
 
   /// Трим, дубликаты и пустые значения из списка caps убираются.
   static List<String> _cleanList(List<String> raw) {
@@ -78,8 +113,17 @@ class _ManualParamsSheetState extends State<_ManualParamsSheet> {
   @override
   void initState() {
     super.initState();
+    _chipRatios = _cleanList(widget.allowedAspectRatios);
+    final seenD = <int>{};
+    _chipDurations = <int>[
+      for (final v in widget.allowedDurations)
+        if (v > 0 && seenD.add(v)) v,
+    ];
     _chipResolutions = _cleanList(widget.allowedResolutions);
+    _chipSizes = _cleanList(widget.allowedSizes);
     _chipQualities = _cleanList(widget.allowedQualities);
+    final range = widget.durationRange;
+    _durationRange = (range != null && !range.isEmpty) ? range : null;
     final s = widget.initial;
     _ratios = TextEditingController(text: s?.aspectRatios.join(', ') ?? '');
     _durations = TextEditingController(text: _durationsText(s));
@@ -87,6 +131,8 @@ class _ManualParamsSheetState extends State<_ManualParamsSheet> {
         TextEditingController(text: s?.resolutions.join(', ') ?? '');
     _sizes = TextEditingController(text: s?.sizes.join(', ') ?? '');
     _qualities = TextEditingController(text: s?.qualities.join(', ') ?? '');
+    final seedVal = s?.seed;
+    _seed = TextEditingController(text: seedVal == null ? '' : '$seedVal');
   }
 
   /// Начальное значение поля длительностей: дискретный список через
@@ -109,6 +155,7 @@ class _ManualParamsSheetState extends State<_ManualParamsSheet> {
     _resolutions.dispose();
     _sizes.dispose();
     _qualities.dispose();
+    _seed.dispose();
     super.dispose();
   }
 
@@ -153,13 +200,36 @@ class _ManualParamsSheetState extends State<_ManualParamsSheet> {
           durations = DurationRange(discrete: discrete);
         }
       }
+      // Если введённый диапазон/список совпадает с исходным (каталог
+      // либо прежний override), сохраняем ИСХОДНЫЙ объект DurationRange:
+      // defaultValue каталога (duration_default) не теряется.
+      final source = widget.initial?.durations;
+      if (durations != null && source != null && _sameRange(durations, source)) {
+        durations = DurationRange(
+          min: source.min,
+          max: source.max,
+          defaultValue: source.defaultValue,
+          discrete: source.discrete,
+        );
+      }
+    }
+
+    // Seed: только целое неотрицательное число. Нечисловой ввод
+    // отсекается форматтером; эта проверка — страховка (пустое поле —
+    // seed не задан, дефолт не выдумывается).
+    int? seed;
+    final seedRaw = _seed.text.trim();
+    if (seedRaw.isNotEmpty) {
+      seed = int.tryParse(seedRaw);
+      if (seed != null && seed < 0) seed = null;
     }
 
     if (ratios.isEmpty &&
         durations == null &&
         resolutions.isEmpty &&
         sizes.isEmpty &&
-        qualities.isEmpty) {
+        qualities.isEmpty &&
+        seed == null) {
       return null;
     }
     return ModelParameters(
@@ -168,20 +238,85 @@ class _ManualParamsSheetState extends State<_ManualParamsSheet> {
       resolutions: resolutions,
       sizes: sizes,
       qualities: qualities,
+      seed: seed,
       confidence: 'user',
       isUserDefined: true,
     );
   }
 
-  /// Секция MEDIA (Stage 2c): чипсы поддерживаемых моделью разрешений
-  /// и качеств. Тап подставляет значение в соответствующее поле шторки;
-  /// сохранение — общим путём через «Сохранить» (UserParamOverrideStore).
-  Widget _mediaSection(Palette p) {
+  static bool _sameRange(DurationRange a, DurationRange b) {
+    if (a.min != b.min || a.max != b.max) return false;
+    final ad = a.discrete ?? const <int>[];
+    final bd = b.discrete ?? const <int>[];
+    if (ad.length != bd.length) return false;
+    for (var i = 0; i < ad.length; i++) {
+      if (ad[i] != bd[i]) return false;
+    }
+    return true;
+  }
+
+  /// Подсказка для длительностей, когда каталог дал диапазон без
+  /// дискретного списка: «от 3 до 15 с» — значения не выдумываются.
+  String? _durationHelper() {
+    final r = _durationRange;
+    if (r == null) return null;
+    final min = r.min;
+    final max = r.max;
+    if (min != null && max != null) {
+      return max > min ? 'от $min до $max с' : '$min с';
+    }
+    if (min != null) return 'от $min с';
+    if (max != null) return 'до $max с';
+    return null;
+  }
+
+  /// Поле с чипсами поддерживаемых моделью значений над ним (тап
+  /// подставляет значение в поле); сохранение — общим путём через
+  /// «Сохранить» (UserParamOverrideStore).
+  Widget _paramField(
+    Palette p, {
+    required String label,
+    required TextEditingController controller,
+    List<String> chips = const <String>[],
+    String? hint,
+    String? helper,
+  }) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (chips.isNotEmpty) ...[
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final v in chips) _mediaChip(p, v, controller),
+            ],
+          ),
+          const SizedBox(height: 8),
+        ],
+        TextField(
+          controller: controller,
+          autocorrect: false,
+          cursorColor: p.accent,
+          decoration: InputDecoration(
+            labelText: label,
+            hintText: hint,
+            helperText: helper,
+          ),
+        ),
+        const SizedBox(height: 12),
+      ],
+    );
+  }
+
+  /// Секция «Параметры без чипсов» (M1): числовой ввод Seed. Пустое
+  /// поле — seed не задан, ключ 'seed' в запрос не отправляется.
+  Widget _extraSection(Palette p) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
-          'MEDIA',
+          'ПАРАМЕТРЫ БЕЗ ЧИПСОВ',
           style: TextStyle(
             fontSize: 13,
             fontWeight: FontWeight.w700,
@@ -191,49 +326,25 @@ class _ManualParamsSheetState extends State<_ManualParamsSheet> {
         ),
         const SizedBox(height: 4),
         Text(
-          'Значения из каталога модели. Тап подставляет значение в поле '
-          'ниже (поле можно отредактировать вручную).',
+          'Необязательные параметры без списка значений. Пустое поле — '
+          'параметр не отправляется, дефолт не подставляется.',
           style: TextStyle(color: p.muted, fontSize: 12.5, height: 1.35),
         ),
         const SizedBox(height: 10),
-        if (_chipResolutions.isNotEmpty) ...[
-          Text(
-            'Разрешения',
-            style: TextStyle(
-              fontSize: 12.5,
-              fontWeight: FontWeight.w600,
-              color: p.text,
-            ),
+        TextField(
+          key: const ValueKey('m1_seed_field'),
+          controller: _seed,
+          autocorrect: false,
+          cursorColor: p.accent,
+          keyboardType: TextInputType.number,
+          inputFormatters: <TextInputFormatter>[
+            FilteringTextInputFormatter.digitsOnly,
+          ],
+          decoration: const InputDecoration(
+            labelText: 'Seed',
+            hintText: 'например, 12345',
           ),
-          const SizedBox(height: 6),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              for (final v in _chipResolutions)
-                _mediaChip(p, v, _resolutions),
-            ],
-          ),
-          const SizedBox(height: 10),
-        ],
-        if (_chipQualities.isNotEmpty) ...[
-          Text(
-            'Качество',
-            style: TextStyle(
-              fontSize: 12.5,
-              fontWeight: FontWeight.w600,
-              color: p.text,
-            ),
-          ),
-          const SizedBox(height: 6),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              for (final v in _chipQualities) _mediaChip(p, v, _qualities),
-            ],
-          ),
-        ],
+        ),
       ],
     );
   }
@@ -292,6 +403,17 @@ class _ManualParamsSheetState extends State<_ManualParamsSheet> {
   }
 
   void _save() {
+    // Валидация seed: только целое неотрицательное число; нечисловой
+    // ввод (страховка поверх форматтера) — сообщение об ошибке, лист
+    // не сохраняется.
+    final seedRaw = _seed.text.trim();
+    if (seedRaw.isNotEmpty) {
+      final v = int.tryParse(seedRaw);
+      if (v == null || v < 0) {
+        _snack('Seed — целое неотрицательное число');
+        return;
+      }
+    }
     final params = _parse();
     if (params == null) {
       _snack('Заполните хотя бы одно поле');
@@ -330,62 +452,52 @@ class _ManualParamsSheetState extends State<_ManualParamsSheet> {
                 const SizedBox(height: 4),
                 Text(
                   'Значения сохраняются для этой модели и применяются '
-                  'к чипсам панели.',
+                  'к чипсам панели. Под полями — чипсы значений этой '
+                  'модели; ниже — параметры без чипсов.',
                   style: TextStyle(color: p.muted, fontSize: 12.5),
                 ),
                 const SizedBox(height: 14),
-                if (_chipResolutions.isNotEmpty || _chipQualities.isNotEmpty)
-                  _mediaSection(p),
-                TextField(
+                _paramField(
+                  p,
+                  label: 'Пропорции',
                   controller: _ratios,
-                  autocorrect: false,
-                  cursorColor: p.accent,
-                  decoration: const InputDecoration(
-                    labelText: 'Пропорции',
-                    hintText: '1:1, 16:9, 9:16',
-                  ),
+                  chips: _chipRatios,
+                  hint: '1:1, 16:9, 9:16',
                 ),
-                const SizedBox(height: 12),
-                TextField(
+                _paramField(
+                  p,
+                  label: 'Длительности (для видео)',
                   controller: _durations,
-                  autocorrect: false,
-                  cursorColor: p.accent,
-                  keyboardType: TextInputType.text,
-                  decoration: const InputDecoration(
-                    labelText: 'Длительности (для видео)',
-                    hintText: '5, 10 или 2-30',
-                  ),
+                  chips: <String>[for (final v in _chipDurations) '$v'],
+                  hint: (_chipDurations.isEmpty &&
+                          _durationHelper() == null)
+                      ? '5, 10 или 2-30'
+                      : null,
+                  helper: _durationHelper(),
                 ),
-                const SizedBox(height: 12),
-                TextField(
+                _paramField(
+                  p,
+                  label: 'Разрешения',
                   controller: _resolutions,
-                  autocorrect: false,
-                  cursorColor: p.accent,
-                  decoration: const InputDecoration(
-                    labelText: 'Разрешения',
-                    hintText: '720p, 1080p',
-                  ),
+                  chips: _chipResolutions,
+                  hint: '720p, 1080p',
                 ),
-                const SizedBox(height: 12),
-                TextField(
+                _paramField(
+                  p,
+                  label: 'Размеры',
                   controller: _sizes,
-                  autocorrect: false,
-                  cursorColor: p.accent,
-                  decoration: const InputDecoration(
-                    labelText: 'Размеры',
-                    hintText: '1024x1024, 1792x1024',
-                  ),
+                  chips: _chipSizes,
+                  hint: '1024x1024, 1792x1024',
                 ),
-                const SizedBox(height: 12),
-                TextField(
+                _paramField(
+                  p,
+                  label: 'Качество',
                   controller: _qualities,
-                  autocorrect: false,
-                  cursorColor: p.accent,
-                  decoration: const InputDecoration(
-                    labelText: 'Качество',
-                    hintText: 'low, medium, high',
-                  ),
+                  chips: _chipQualities,
+                  hint: 'low, medium, high',
                 ),
+                const SizedBox(height: 4),
+                _extraSection(p),
                 const SizedBox(height: 16),
                 SizedBox(
                   height: 48,

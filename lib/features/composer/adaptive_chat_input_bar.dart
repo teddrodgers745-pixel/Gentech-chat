@@ -30,6 +30,11 @@ import 'modes/image_gen_mode.dart';
 /// G2-media-references: в медиа-композере скрепка референсов и полоса
 /// миниатюр показываются ТОЛЬКО когда каталог активной модели сообщил
 /// maxReferenceImages > 0 (ActiveModelCapabilities.supportsReferenceImages).
+///
+/// M1-manual-params-seed: лист «Свои параметры модели» предзаполняется
+/// параметрами каталога (когда сохранённого override нет), показывает
+/// чипсы по каждому полю и поле Seed; выбранный seed уходит в
+/// [ActiveModelController] и через [onSeedChanged] в ChatScreen.
 class AdaptiveChatInputBar extends StatefulWidget {
   final ModelConfig config;
   final ActiveModelCapabilities capabilities;
@@ -51,6 +56,11 @@ class AdaptiveChatInputBar extends StatefulWidget {
   final ValueChanged<int>? onDurationChanged;
   final ValueChanged<String>? onResolutionChanged;
   final ValueChanged<String>? onQualityChanged;
+
+  /// M1-manual-params-seed: seed из листа «Свои параметры модели»;
+  /// null — seed не задан (в запрос ключ 'seed' не идёт).
+  final ValueChanged<int?>? onSeedChanged;
+
   final VoidCallback? onCycleReasoning;
   final VoidCallback? onToggleSearch;
   final VoidCallback? onToggleMic;
@@ -80,6 +90,7 @@ class AdaptiveChatInputBar extends StatefulWidget {
     this.onDurationChanged,
     this.onResolutionChanged,
     this.onQualityChanged,
+    this.onSeedChanged,
     this.onCycleReasoning,
     this.onToggleSearch,
     this.onToggleMic,
@@ -189,10 +200,35 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
     return const <int>[5, 10];
   }
 
+  /// M1: дискретные длительности ДЛЯ ЛИСТА параметров — только то, что
+  /// перечислил каталог/override. Диапазон min..max НЕ разворачивается в
+  /// выдуманные значения (в отличие от чипсов панели): у листа вместо
+  /// чипсов появится подсказка «от min до max с» ([_durationRangeForSheet]).
+  List<int> _discreteDurationsForSheet() {
+    final d = _override?.durations ?? widget.capabilities.params?.durations;
+    final disc = d?.discrete;
+    if (disc == null || disc.isEmpty) return const <int>[];
+    return List<int>.of(disc);
+  }
+
+  /// M1: диапазон длительностей для подсказки листа «от min до max с».
+  DurationRange? _durationRangeForSheet() {
+    final d = _override?.durations ?? widget.capabilities.params?.durations;
+    return (d != null && !d.isEmpty) ? d : null;
+  }
+
   List<String> _availableResolutions() {
     final ov = _override?.resolutions;
     if (ov != null && ov.isNotEmpty) return ov;
     return widget.capabilities.params?.resolutions ?? const <String>[];
+  }
+
+  /// Размеры холста (M1: чипсы в листе параметров). Override пользователя
+  /// приоритетен; пустой список — чипсов нет.
+  List<String> _availableSizes() {
+    final ov = _override?.sizes;
+    if (ov != null && ov.isNotEmpty) return ov;
+    return widget.capabilities.params?.sizes ?? const <String>[];
   }
 
   /// Качества генерации модели ('standard', 'hd' ...); пустой список —
@@ -259,6 +295,9 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
       duration: _selectedDuration,
       resolution: _selectedResolution,
       quality: _selectedQuality,
+      // M1: seed задаётся только листом «Свои параметры модели» —
+      // сохраняем текущий выбор, clearNulls его не затирает.
+      seed: ActiveModelController.selectedSeed,
       clearNulls: true,
     );
 
@@ -307,20 +346,75 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
     super.dispose();
   }
 
-  /// Ручной ввод параметров (когда модель неизвестна каталогу): открывает
-  /// шторку ManualParamsSheet с полями пропорций/длительностей и секцией
-  /// MEDIA (чипсы разрешений/качества из caps). Результат сохраняется
-  /// как override пользователя (UserParamOverrideStore).
+  /// Совпадают ли строковые списки по элементам.
+  static bool _sameStrings(List<String> a, List<String> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
+  }
+
+  /// Совпадают ли числовые списки по элементам.
+  static bool _sameInts(List<int> a, List<int> b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
+  }
+
+  /// M1: совпадает ли сохранённый пользователем результат с параметрами
+  /// каталога (списки и диапазон длительностей; confidence/defaultValue
+  /// и тип не сравниваются) — сохранять идентичный override незачем.
+  static bool _sameMediaParams(ModelParameters a, ModelParameters b) {
+    if (!_sameStrings(a.aspectRatios, b.aspectRatios)) return false;
+    if (!_sameStrings(a.resolutions, b.resolutions)) return false;
+    if (!_sameStrings(a.sizes, b.sizes)) return false;
+    if (!_sameStrings(a.qualities, b.qualities)) return false;
+    final ad = a.durations;
+    final bd = b.durations;
+    if ((ad == null) != (bd == null)) return false;
+    if (ad != null && bd != null) {
+      if (ad.min != bd.min || ad.max != bd.max) return false;
+      if (!_sameInts(ad.discrete ?? const <int>[],
+          bd.discrete ?? const <int>[])) {
+        return false;
+      }
+    }
+    return a.seed == b.seed;
+  }
+
+  /// Ручной ввод параметров: открывает шторку ManualParamsSheet с полями
+  /// пропорций/длительностей/разрешений/размеров/качества, чипсами
+  /// поддерживаемых значений у каждого поля, секцией «Параметры без
+  /// чипсов» (Seed) и предзаполнением из каталога, когда сохранённого
+  /// override нет (M1-prefill). Результат сохраняется как override
+  /// пользователя (UserParamOverrideStore).
   Future<void> _openManualParamsDialog() async {
     final normId = widget.capabilities.normalizedId;
     if (normId.isEmpty) return;
+    final catalogParams = widget.capabilities.params;
     final res = await showManualParamsSheet(
       context,
-      initial: _override,
+      // M1-prefill: без сохранённого override поля предзаполняются
+      // значениями каталога этой модели.
+      initial: _override ?? catalogParams,
+      allowedAspectRatios: _availableAspectRatios(),
+      allowedDurations: _discreteDurationsForSheet(),
+      durationRange: _durationRangeForSheet(),
       allowedResolutions: _availableResolutions(),
+      allowedSizes: _availableSizes(),
       allowedQualities: _availableQualities(),
     );
     if (res == null || !res.hasAny) return;
+    if (_override == null &&
+        catalogParams != null &&
+        _sameMediaParams(res, catalogParams)) {
+      // Значения совпали с каталогом (включая отсутствие seed): override
+      // не создаётся — чипсы панели уже показывают значения каталога.
+      return;
+    }
     if (_isVideoMode) {
       res.type = 'video';
     } else if (_isImageMode) {
@@ -354,8 +448,11 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
         duration: _selectedDuration,
         resolution: _selectedResolution,
         quality: _selectedQuality,
+        seed: res.seed,
         clearNulls: true,
       );
+      // M1: seed уходит в ChatScreen тем же механизмом, что duration.
+      widget.onSeedChanged?.call(res.seed);
     });
   }
 

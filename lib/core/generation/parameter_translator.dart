@@ -17,7 +17,8 @@ import 'user_param_override_store.dart';
 
 /// Универсальные параметры генерации, собранные интерфейсом нейтрально:
 /// пропорция (`aspect_ratio` формата "16:9"), длительность (`duration` — int),
-/// разрешение (`resolution` — строка), размер холста и качество.
+/// разрешение (`resolution` — строка), размер холста, качество и seed
+/// (целое неотрицательное число; null — не задан).
 class UniversalParams {
   final String? aspectRatio;
   final int? duration;
@@ -25,12 +26,17 @@ class UniversalParams {
   final String? size;
   final String? quality;
 
+  /// M1-manual-params-seed: seed генерации; null — не задан (ключ
+  /// 'seed' в payload не создаётся, дефолт не выдумывается).
+  final int? seed;
+
   const UniversalParams({
     this.aspectRatio,
     this.duration,
     this.resolution,
     this.size,
     this.quality,
+    this.seed,
   });
 
   /// Читает нейтральные параметры из сырой карты запроса (ключи
@@ -52,6 +58,7 @@ class UniversalParams {
     );
     final rawSize = _string(raw[ParamKeys.size]);
     final rawQuality = _string(raw[ParamKeys.quality]);
+    final rawSeed = _int(raw[ParamKeys.seed] ?? raw['seed']);
 
     return UniversalParams(
       aspectRatio: rawRatio ??
@@ -70,6 +77,10 @@ class UniversalParams {
       quality: rawQuality ??
           (useControllerFallback
               ? _string(ActiveModelController.selectedQuality)
+              : null),
+      seed: rawSeed ??
+          (useControllerFallback
+              ? ActiveModelController.selectedSeed
               : null),
     );
   }
@@ -129,7 +140,8 @@ abstract final class ParameterTranslator {
       PayloadStyle.standardFlat => _standardFlat(clean, model),
     };
     // Если схема отфильтровала явно выбранные пользователем параметры
-    // (aspect_ratio, duration, resolution), сохраняем их в корректных типах.
+    // (aspect_ratio, duration, resolution, seed), сохраняем их в
+    // корректных типах.
     if (schema.payloadStyle == PayloadStyle.standardFlat) {
       final p = UniversalParams.fromRaw(enriched);
       if (p.aspectRatio != null && !result.containsKey(ParamKeys.aspectRatio)) {
@@ -144,6 +156,9 @@ abstract final class ParameterTranslator {
           !result.containsKey(ParamKeys.resolution) &&
           !result.containsKey('image_resolution')) {
         result[ParamKeys.resolution] = p.resolution!;
+      }
+      if (p.seed != null && !result.containsKey(ParamKeys.seed)) {
+        result[ParamKeys.seed] = p.seed!;
       }
     }
     return result;
@@ -176,6 +191,13 @@ abstract final class ParameterTranslator {
       out[ParamKeys.quality] ?? ActiveModelController.selectedQuality,
     );
     if (qual != null) out[ParamKeys.quality] = qual;
+
+    // M1: seed — только явный выбор пользователя (лист параметров);
+    // контроллер служит резервным источником того же выбора.
+    final seed = UniversalParams._int(
+      out[ParamKeys.seed] ?? ActiveModelController.selectedSeed,
+    );
+    if (seed != null) out[ParamKeys.seed] = seed;
     return out;
   }
 
@@ -190,6 +212,7 @@ abstract final class ParameterTranslator {
     if (p.resolution != null) out[ParamKeys.resolution] = p.resolution!;
     if (p.size != null) out[ParamKeys.size] = p.size!;
     if (p.quality != null) out[ParamKeys.quality] = p.quality!;
+    if (p.seed != null) out[ParamKeys.seed] = p.seed!;
     return out;
   }
 
@@ -209,6 +232,8 @@ abstract final class ParameterTranslator {
   /// Поля, которых нет в схеме модели ([spec]), не отправляются.
   /// Значения, которых нет в списке допустимых, заменяются на дефолт
   /// (первый элемент каталога) — не первое попавшееся значение контроллера.
+  /// Seed (если задан пользователем) проходит как есть: он не входит в
+  /// списки допустимых значений, а проверяется только на целое >= 0.
   static Map<String, dynamic> toImageBody(
     UniversalParams p,
     ModelParameters spec,
@@ -244,6 +269,11 @@ abstract final class ParameterTranslator {
     }
 
     _addQuality(out, p, spec);
+    // M1-manual-params-seed: seed уходит в тело запроса только когда
+    // пользователь его задал; дефолт не выдумывается.
+    if (p.seed != null) {
+      out[ParamKeys.seed] = p.seed!;
+    }
     return out;
   }
 
@@ -252,7 +282,7 @@ abstract final class ParameterTranslator {
   ///
   /// Поля, которых нет в схеме модели, не отправляются; duration берётся
   /// из `defaultValue` каталога (у Seedance это 15), а не из первого
-  /// элемента списка.
+  /// элемента списка. Seed (если задан пользователем) проходит как есть.
   static Map<String, dynamic> toVideoBody(
     UniversalParams p,
     ModelParameters spec,
@@ -299,6 +329,11 @@ abstract final class ParameterTranslator {
     }
 
     _addQuality(out, p, spec);
+    // M1-manual-params-seed: seed уходит в тело запроса только когда
+    // пользователь его задал; дефолт не выдумывается.
+    if (p.seed != null) {
+      out[ParamKeys.seed] = p.seed!;
+    }
     return out;
   }
 
@@ -327,7 +362,8 @@ abstract final class ParameterTranslator {
   }
 
   /// Точка входа для исполнителей: собирает и приводит параметры
-  /// `aspect_ratio` (String), `duration` (int), `resolution` (String).
+  /// `aspect_ratio` (String), `duration` (int), `resolution` (String),
+  /// `seed` (int — M1).
   static Future<Map<String, dynamic>> translateWithCatalog({
     required String modelId,
     required Map<String, dynamic> rawParams,
@@ -385,6 +421,11 @@ abstract final class ParameterTranslator {
       if (p.quality != null && !fb.containsKey(ParamKeys.quality)) {
         fb[ParamKeys.quality] = p.quality!;
       }
+      // M1-manual-params-seed: seed задан пользователем — доходит до
+      // тела запроса как int.
+      if (p.seed != null && !fb.containsKey(ParamKeys.seed)) {
+        fb[ParamKeys.seed] = p.seed!;
+      }
       if (refs != null) fb['images'] = refs;
       return fb;
     }
@@ -431,6 +472,12 @@ abstract final class ParameterTranslator {
   /// (например '1024x1024') провайдер получил бы как неизвестное поле
   /// `input.size` (warning либо 400). Значение `size` остаётся только
   /// в [toImageBody]/[toVideoBody] для не-Polza REST провайдеров.
+  ///
+  /// M1-manual-params-seed: `seed` — легальное поле входа и
+  /// ImageInputDto, и VideoInputDto (api-reference/media/create.md,
+  /// тип number, «зерно генерации для воспроизводимости»). Задан
+  /// пользователем — передаётся как int в `input.seed` для обоих типов;
+  /// не задан — ключ `seed` не создаётся (дефолт не выдумывается).
   static Map<String, dynamic> toPolzaMediaInput(
     String prompt,
     Map<String, dynamic> translated, {
@@ -472,6 +519,12 @@ abstract final class ParameterTranslator {
 
     final quality = UniversalParams._string(translated[ParamKeys.quality]);
     if (quality != null) out['quality'] = quality;
+
+    // M1-manual-params-seed: seed легален для обоих input DTO.
+    final seed = UniversalParams._int(
+      translated[ParamKeys.seed] ?? translated['seed'],
+    );
+    if (seed != null) out['seed'] = seed;
 
     // A5-3-T-NO-SIZE: ключ 'size' в `input` для Polza не добавляется
     // (см. doc-комментарий выше); логика `images` не трогается — её
@@ -565,6 +618,8 @@ abstract final class ParameterTranslator {
           ? List<String>.of(user.qualities)
           : List<String>.of(base.qualities),
       constraints: constraints,
+      // M1: seed задаётся только пользователем — переживает слияние.
+      seed: user.seed ?? base.seed,
       type: (user.type?.trim().isNotEmpty ?? false) ? user.type : base.type,
       confidence: 'user',
       isUserDefined: true,
@@ -668,6 +723,9 @@ abstract final class ParameterTranslator {
           model.isImageGenerator ? 'image_resolution' : ParamKeys.resolution;
       out[key] = resolution.trim();
     }
+    // M1: seed проходит как есть (int) в плоском стиле payload.
+    final seed = _asInt(params[ParamKeys.seed]);
+    if (seed != null) out[ParamKeys.seed] = seed;
     return out;
   }
 

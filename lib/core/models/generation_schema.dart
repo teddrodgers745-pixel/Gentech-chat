@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Minkail. All rights reserved.
 
 /// Схема параметров генерации: описание того, какие параметры запроса
-/// (пропорции, размер, длительность, качество, референсное изображение)
+/// (пропорция, размер, длительность, качество, референсное изображение)
 /// поддерживает модель, как их показывает интерфейс и как собирает
 /// payload запроса к провайдеру. Данные нейтральны: значения и подписи
 /// приходят из каталога/настроек, в коде ничего не зашито.
@@ -24,6 +24,11 @@ abstract final class ParamKeys {
 
   /// Качество генерации ('standard', 'hd', ...).
   static const String quality = 'quality';
+
+  /// M1-manual-params-seed: seed генерации (целое неотрицательное
+  /// число). Задан — уходит в input.seed Polza Media API
+  /// (ImageInputDto/VideoInputDto); не задан — ключ не создаётся.
+  static const String seed = 'seed';
 
   /// Референсное изображение (путь либо ссылка на файл).
   static const String referenceImage = 'reference_image';
@@ -246,7 +251,9 @@ class GenerationSchema {
       for (final e in rawSpecs) {
         if (e is Map) {
           try {
-            specs.add(ParamSpec.fromJson(Map<String, dynamic>.from(e)));
+            specs.add(
+              ParamSpec.fromJson(Map<String, dynamic>.from(e)),
+            );
           } catch (_) {
             // Битая спецификация пропускается.
           }

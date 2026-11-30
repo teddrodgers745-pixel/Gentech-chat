@@ -94,6 +94,13 @@ class ModelParameters {
   /// Особые ограничения модели в свободной текстовой форме.
   List<String> constraints;
 
+  /// M1-manual-params-seed: значение seed генерации, заданное
+  /// пользователем (лист «Свои параметры модели»). null — seed не задан:
+  /// ключ 'seed' в запрос не добавляется и дефолт не выдумывается.
+  /// Для Polza Media API это легальное поле входа
+  /// ImageInputDto/VideoInputDto (api-reference/media/create.md).
+  int? seed;
+
   /// Тип модели ('video' и т.п.); null — тип не задан (авто).
   String? type;
 
@@ -111,6 +118,7 @@ class ModelParameters {
     List<String>? sizes,
     List<String>? qualities,
     List<String>? constraints,
+    this.seed,
     this.type,
     this.confidence = 'low',
     this.isUserDefined = false,
@@ -133,12 +141,14 @@ class ModelParameters {
       ModelParameters(confidence: confidence, isUserDefined: false);
 
   /// Есть ли у модели хоть один настраиваемый параметр.
+  /// Заданный пользователем seed тоже считается параметром.
   bool get hasAny =>
       aspectRatios.isNotEmpty ||
       (durations != null && !durations!.isEmpty) ||
       resolutions.isNotEmpty ||
       sizes.isNotEmpty ||
-      qualities.isNotEmpty;
+      qualities.isNotEmpty ||
+      seed != null;
 
   Map<String, dynamic> toJson() => <String, dynamic>{
         'aspectRatios': <String>[...aspectRatios],
@@ -147,13 +157,15 @@ class ModelParameters {
         'sizes': <String>[...sizes],
         'qualities': <String>[...qualities],
         'constraints': <String>[...constraints],
+        if (seed != null) 'seed': seed,
         if (type != null) 'type': type,
         'confidence': confidence,
         'isUserDefined': isUserDefined,
       };
 
   /// Терпимый разбор: отсутствующие поля -> пустые значения,
-  /// битые элементы пропускаются.
+  /// битые элементы пропускаются. Старые override без ключа 'seed'
+  /// разбираются как seed == null (M1: round-trip не ломается).
   factory ModelParameters.fromJson(Map<String, dynamic> j) {
     List<String> strings(Object? raw) {
       if (raw is! List) return <String>[];
@@ -180,6 +192,7 @@ class ModelParameters {
       sizes: strings(j['sizes']),
       qualities: strings(j['qualities']),
       constraints: strings(j['constraints']),
+      seed: (j['seed'] as num?)?.toInt(),
       type: (j['type'] as String?),
       confidence: (j['confidence'] as String?) ?? 'low',
       isUserDefined: j['isUserDefined'] == true,
