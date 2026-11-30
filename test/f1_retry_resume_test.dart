@@ -9,6 +9,20 @@
 // анализатора были только в этом файле, lib не пострадал). Заголовок
 // собран заново: импорты, реальный HTTP-override и main(); добавленные
 // в V7-2 живые тесты сохранены дословно.
+//
+// V7-2-video-lifecycle-chat-heal2 (лог CI run 46524222145, шаг Run
+// tests: оба теста V7-T-RESUME-AUTO и V7-T-FATAL-CLEARS-JOBID пали
+// «Binding has not yet been initialized»): тесты вызывают store.save()
+// (ChatStore.save в app_state.dart), который читает SharedPreferences
+// через платформенный канал — ServicesBinding должен быть инициализирован
+// до первого обращения. Документированный приём: TestWidgetsFlutterBinding
+// .ensureInitialized() первой строкой в main() теста. Дополнительно
+// SharedPreferences.setMockInitialValues(<String, Object>{}) — без мока
+// платформенный канал getAll в тест-окружении отвечает
+// MissingPluginException, а ChatStore.save ошибки чтения не глотает.
+// Реальный HTTP внутри HttpOverrides.runWithHttpOverrides не затронут:
+// зона _RealHttpOverrides перекрывает любые глобальные подмены клиента.
+// Логика самих тестов не менялась.
 
 import 'dart:convert';
 import 'dart:io';
@@ -22,6 +36,7 @@ import 'package:gentech_chat/core/models/message_part.dart';
 import 'package:gentech_chat/models.dart';
 import 'package:gentech_chat/models/chat_message.dart';
 import 'package:gentech_chat/screens/chat_screen.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 /// Реальный HTTP внутри flutter_test: пустой override сохраняет
 /// стандартное поведение HttpClient — тесты общаются с локальным
@@ -29,6 +44,13 @@ import 'package:gentech_chat/screens/chat_screen.dart';
 class _RealHttpOverrides extends HttpOverrides {}
 
 void main() {
+  // heal2: ServicesBinding обязателен до первого обращения к
+  // SharedPreferences (store.save() внутри обоих тестов ниже), а мок
+  // начальных значений обязателен, чтобы канал getAll не отвечал
+  // MissingPluginException в тест-окружении.
+  TestWidgetsFlutterBinding.ensureInitialized();
+  SharedPreferences.setMockInitialValues(<String, Object>{});
+
   test(
     'V7-T-RESUME-AUTO: возврат из фона возобновляет живую задачу — '
     'карточка ошибки status_unknown автоматически сменяется на видео',
