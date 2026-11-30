@@ -502,6 +502,11 @@ class _ManualParamsSheetState extends State<_ManualParamsSheet> {
                 SizedBox(
                   height: 48,
                   child: ElevatedButton.icon(
+                    // Ключ для детерминированного поиска кнопки в
+                    // живом тесте (M1-fix-tests-heal3): поиск по
+                    // widgetWithText хрупок, когда кнопка стоит ниже
+                    // видимой области шторки.
+                    key: const ValueKey('m1_save_button'),
                     onPressed: _save,
                     icon: const Icon(Icons.check_rounded, size: 20),
                     label: const Text('Сохранить'),
