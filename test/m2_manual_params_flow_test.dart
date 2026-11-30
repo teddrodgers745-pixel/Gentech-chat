@@ -15,6 +15,13 @@
 // Примечание: тесты импортируют lib по относительным путям
 // ('../lib/...') — исходники lib сами используют относительные
 // импорты, поэтому граф библиотек не дублируется.
+//
+// V7-3-video-duration-pipeline-heal1 (лог CI run 46528513814, шаг
+// Analyze Code): тип onDurationChanged панели в 79c971c стал
+// ValueChanged<int?>? (длительность nullable — V7-3, Б3). Хост теста
+// _Host и параметр _pumpBar обновлены на ValueChanged<int?>?;
+// tear-off durations.add обёрнут в замыкание с проверкой на null
+// (void Function(int) не присваивается void Function(int?)?).
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -60,7 +67,7 @@ class _Host extends StatelessWidget {
   final ActiveModelCapabilities caps;
   final String modelType;
   final ValueChanged<String>? onAspectRatioChanged;
-  final ValueChanged<int>? onDurationChanged;
+  final ValueChanged<int?>? onDurationChanged;
   final ValueChanged<int?>? onSeedChanged;
 
   const _Host({
@@ -96,7 +103,7 @@ Future<void> _pumpBar(
   required ActiveModelCapabilities caps,
   required String modelType,
   ValueChanged<String>? onRatio,
-  ValueChanged<int>? onDuration,
+  ValueChanged<int?>? onDuration,
   ValueChanged<int?>? onSeed,
 }) async {
   await tester.pumpWidget(_Host(
@@ -163,7 +170,12 @@ void main() {
         caps: caps,
         modelType: ModelTypes.video,
         onRatio: ratios.add,
-        onDuration: durations.add,
+        // heal1: onDuration стал ValueChanged<int?>? — tear-off
+        // durations.add (void Function(int)) больше не присваивается;
+        // фильтруем null в замыкании.
+        onDuration: (d) {
+          if (d != null) durations.add(d);
+        },
         onSeed: seeds.add,
       );
 

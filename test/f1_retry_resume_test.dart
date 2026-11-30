@@ -29,6 +29,16 @@
 // «Свои параметры модели» → хранилище override → транслятор при разных
 // ключах идентификатора (normId и сырой 'models/...'), чипсы-ярлыки
 // min/дефолт/max диапазона, валидация длительностей в листе.
+//
+// V7-3-video-duration-pipeline-heal1 (лог CI run 46528513814, шаг
+// Analyze Code): в анализаторе Flutter 3.35.7 результат
+// `await tester.runAsync(...)` для тестов V7-T-DUR-* вывелся как
+// `Map<String, dynamic>?` — передача `translated` в toPolzaMediaInput
+// (argument_type_not_assignable, строки 400/454/496) и чтение
+// translated['duration'] (unchecked_use_of_nullable_value, строка 451)
+// перестали компилироваться. Значение никогда не null:
+// translateWithCatalog всегда возвращает карту. Добавлен `!`.
+// PendingPart в V7-T-FATAL сделан const (prefer_const_constructors).
 
 import 'dart:convert';
 import 'dart:io';
@@ -253,7 +263,9 @@ void main() {
               id: newId(),
               role: 'assistant',
               parts: <MessagePart>[
-                PendingPart(
+                // heal1: const — prefer_const_constructors (все аргументы
+                // константны, конструктор const).
+                const PendingPart(
                   name: 'Генерация видео',
                   jobId: 'job-fatal-1',
                   indeterminate: true,
@@ -388,6 +400,8 @@ void main() {
       expect(lastSeed, 42);
 
       // Сквозной путь: панель → override → транслятор → тело POST /v1/media.
+      // heal1: runAsync даёт Map<String, dynamic>? — `!` безопасен,
+      // translateWithCatalog карту возвращает всегда.
       final translated = await tester.runAsync(
         () => ParameterTranslator.translateWithCatalog(
           modelId: modelId,
@@ -397,7 +411,7 @@ void main() {
       );
       final polzaInput = ParameterTranslator.toPolzaMediaInput(
         'тестовое видео',
-        translated,
+        translated!,
         isVideo: true,
       );
       expect(polzaInput['duration'], '5');
@@ -441,6 +455,7 @@ void main() {
 
       // Ожидание: override найден независимо от префикса 'models/' —
       // ключ ищется по кандидатам (нормализованный, сырой, короткий id).
+      // heal1: runAsync даёт Map<String, dynamic>? — `!` безопасен.
       final translated = await tester.runAsync(
         () => ParameterTranslator.translateWithCatalog(
           modelId: rawId,
@@ -448,7 +463,7 @@ void main() {
           fallback: () => <String, dynamic>{},
         ),
       );
-      expect(translated['duration'], 12);
+      expect(translated!['duration'], 12);
       final polzaInput = ParameterTranslator.toPolzaMediaInput(
         'тестовое видео',
         translated,
@@ -484,6 +499,7 @@ void main() {
       expect(lastDuration, 10);
 
       // Тело запроса: длительность 10 уходит строкой в input Polza.
+      // heal1: runAsync даёт Map<String, dynamic>? — `!` безопасен.
       final translated = await tester.runAsync(
         () => ParameterTranslator.translateWithCatalog(
           modelId: modelId,
@@ -493,7 +509,7 @@ void main() {
       );
       final polzaInput = ParameterTranslator.toPolzaMediaInput(
         'тестовое видео',
-        translated,
+        translated!,
         isVideo: true,
       );
       expect(polzaInput['duration'], '10');
