@@ -545,7 +545,10 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   /// выбранным значением из каталога.
   String _aspectRatio = '';
 
-  /// Выбранная длительность видео в секундах (режим генерации видео).
+  /// Выбранная длительность видео в секундах (режим генерации видео);
+  /// null — не выбрана либо у модели нет длительностей (V7-3: панель
+  /// сообщает null через onDurationChanged, старое значение предыдущей
+  /// модели не остаётся).
   int? _videoDuration;
 
   /// Выбранное разрешение и качество генерации (чипсы панели ввода);
@@ -709,6 +712,10 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   /// Реактивная синхронизация контроллера текущей моделью без мутации
   /// PresetStore: при переключении пресета подтягиваются параметры
   /// (aspectRatios, durations) именно модели выбранного пресета.
+  ///
+  /// V7-3 (п.8): выбранная длительность (_videoDuration) при повторной
+  /// синхронизации ТЕЙ ЖЕ модели не теряется — сброс только при смене
+  /// модели (в _onConfigChanged) либо когда панель сообщит null.
   Future<void> _syncActiveModel(String modelId) async {
     final id = modelId.trim();
     try {
@@ -923,8 +930,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         },
       );
     } on SpeechServiceException catch (e) {
-      if (!mounted) return;
-      _snack(e.message);
+      if (mounted) _snack(e.message);
     } catch (_) {
       if (mounted) _snack('Не удалось запустить голосовой ввод');
     }
@@ -2567,12 +2573,22 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                       modelType: effType,
                       attachmentsBusy: _attachments.any((a) => a.isBusy),
                       onAspectRatioChanged: (r) => _aspectRatio = r,
+                      // V7-3 (Б3/п.8): длительность — nullable-канал;
+                      // null означает «у модели нет длительностей» —
+                      // старое значение предыдущей модели не остаётся.
                       onDurationChanged: (d) => _videoDuration = d,
                       onResolutionChanged: (r) => _mediaResolution = r,
                       onQualityChanged: (q) => _mediaQuality = q,
                       // M1-manual-params-seed: seed из листа «Свои
                       // параметры модели» — тот же канал, что duration.
                       onSeedChanged: (s) => _mediaSeed = s,
+                      // V7-3: панель сохранила override параметров —
+                      // контроллер активной модели немедленно
+                      // пере-резолвится: mergedParamsFor и caps.params
+                      // обновятся без ожидания следующего события.
+                      onParamsOverrideSaved: () {
+                        unawaited(_syncActiveModel(effectiveConfig().model));
+                      },
                       streaming: _streaming,
                       reasoningLevel: effectiveLevel.index,
                       onCycleReasoning: _cycleReasoning,

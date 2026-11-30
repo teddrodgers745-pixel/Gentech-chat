@@ -8,6 +8,7 @@
 // GenerationRequest и пример parameters из каталога Polza.
 
 import '../models/generation_schema.dart';
+import '../models/model_id_normalizer.dart';
 import '../models/model_info.dart';
 import '../models/param_spec.dart';
 import 'active_model_controller.dart';
@@ -218,11 +219,47 @@ abstract final class ParameterTranslator {
 
   // ---------- каталог параметров (приоритет user > curated) ----------
 
+  /// V7-3 (Б2): единый поиск пользовательского override по кандидатам
+  /// идентификатора модели — В ТОМ ЖЕ порядке, что и
+  /// [ActiveModelController._loadUserOverride]:
+  ///   1) нормализованный [ModelIdNormalizer.normalize];
+  ///   2) сырой id без лишних пробелов;
+  ///   3) короткий id без префикса провайдера
+  ///      [ModelIdNormalizer.withoutProviderPrefix].
+  ///
+  /// Раньше транслятор читал override ТОЛЬКО по сырому modelId
+  /// (`ov.load(modelId)`): панель сохраняла override по нормализованному
+  /// id, при расхождении ключей (регистр, префикс models/, пробелы) load
+  /// возвращал null, mergedParamsFor содержал старый spec, и toVideoBody
+  /// МОЛЧА сбрасывал выбранную длительность на дефолт каталога.
+  static Future<ModelParameters?> _loadUserOverrideFor(
+    String modelId,
+    UserParamOverrideStore ov,
+  ) async {
+    final raw = modelId.trim();
+    final norm = ModelIdNormalizer.normalize(raw);
+    final short = ModelIdNormalizer.withoutProviderPrefix(
+      norm.isNotEmpty ? norm : raw,
+    );
+    final candidates = <String>[
+      if (norm.isNotEmpty) norm,
+      if (raw.isNotEmpty) raw,
+      if (short.isNotEmpty) short,
+    ];
+    for (final c in candidates) {
+      try {
+        final loaded = await ov.load(c);
+        if (loaded != null && loaded.hasAny) return loaded;
+      } catch (_) {}
+    }
+    return null;
+  }
+
   static Future<ModelParameters?> resolveParams(
     String modelId,
     UserParamOverrideStore ov,
   ) async {
-    final user = await ov.load(modelId);
+    final user = await _loadUserOverrideFor(modelId, ov);
     if (user != null) return user;
     return CuratedParameterCatalog.byId(modelId);
   }
@@ -379,12 +416,12 @@ abstract final class ParameterTranslator {
   }) async {
     var spec = ActiveModelController.mergedParamsFor(modelId);
     if (spec != null && spec.hasAny) {
-      ModelParameters? user;
-      try {
-        user = await userParamOverrideStore.load(modelId);
-      } catch (_) {
-        user = null;
-      }
+      // V7-3 (Б2): override ищется по кандидатам идентификатора
+      // ([_loadUserOverrideFor]), а не только по сырому modelId.
+      final user = await _loadUserOverrideFor(
+        modelId,
+        userParamOverrideStore,
+      );
       if (user != null && user.hasAny) {
         spec = _userOverBase(user, spec);
       }

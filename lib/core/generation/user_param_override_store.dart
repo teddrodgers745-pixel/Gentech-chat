@@ -4,6 +4,7 @@ import 'dart:convert';
 
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../models/model_id_normalizer.dart';
 import '../models/param_spec.dart';
 
 /// Хранилище пользовательских override параметров моделей.
@@ -34,6 +35,39 @@ class UserParamOverrideStore {
     } catch (_) {
       return null;
     }
+  }
+
+  /// V7-3 (Б2): единое чтение override по модели независимо от формы
+  /// идентификатора, под которым запись была сохранена.
+  ///
+  /// Порядок кандидатов — как в [ActiveModelController._loadUserOverride]:
+  ///  1) точный ключ по [rawModelId] (после трима);
+  ///  2) нормализованный ключ [ModelIdNormalizer.normalize];
+  ///  3) короткий ключ без префикса провайдера
+  ///     [ModelIdNormalizer.withoutProviderPrefix].
+  ///
+  /// Раньше `load` проверял ТОЛЬКО точный ключ: панель сохраняла override
+  /// по нормализованному id, а транслятор читал по сырому modelId —
+  /// load возвращал null, и выбранная длительность молча сбрасывалась
+  /// на дефолт каталога в toVideoBody.
+  Future<ModelParameters?> loadForModel(String rawModelId) async {
+    final id = rawModelId.trim();
+    if (id.isEmpty) return null;
+    final exact = await load(id);
+    if (exact != null) return exact;
+    final norm = ModelIdNormalizer.normalize(id);
+    if (norm.isNotEmpty && norm != id) {
+      final byNorm = await load(norm);
+      if (byNorm != null) return byNorm;
+    }
+    final short = ModelIdNormalizer.withoutProviderPrefix(
+      norm.isNotEmpty ? norm : id,
+    );
+    if (short.isNotEmpty && short != norm && short != id) {
+      final byShort = await load(short);
+      if (byShort != null) return byShort;
+    }
+    return null;
   }
 
   /// Сохраняет override модели: запись помечается isUserDefined=true

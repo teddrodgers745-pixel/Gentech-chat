@@ -48,6 +48,19 @@ import 'modes/image_gen_mode.dart';
 ///  - если результат совпал с каталогом, а override был сохранён —
 ///    override УДАЛЯЕТСЯ из UserParamOverrideStore (панель возвращается
 ///    к каталогу), seed сбрасывается.
+///
+/// V7-3-video-duration-pipeline: сквозной путь длительности.
+///  - сохранённый override подгружается в [_override] при initState и
+///    при смене модели (панель пересоздаётся по key: normalizedId+тип —
+///    без загрузки выбранная длительность стирали на дефолт каталога);
+///  - после сохранения override вызывается [onParamsOverrideSaved] —
+///    ChatScreen пере-резолвит контроллер, mergedParamsFor/caps.params
+///    обновляются немедленно;
+///  - для диапазона min..max после сохранения выбранная длительность
+///    не сбрасывается на min: она остаётся внутри границ, иначе —
+///    defaultValue каталога/override;
+///  - [onDurationChanged] теперь принимает null (модель без
+///    длительностей — ChatScreen не держит старое значение).
 class AdaptiveChatInputBar extends StatefulWidget {
   final ModelConfig config;
   final ActiveModelCapabilities capabilities;
@@ -66,13 +79,24 @@ class AdaptiveChatInputBar extends StatefulWidget {
   final int reasoningLevel;
 
   final ValueChanged<String>? onAspectRatioChanged;
-  final ValueChanged<int>? onDurationChanged;
+
+  /// V7-3 (Б3): длительность видео; null — у модели нет длительностей
+  /// (панель сообщает null, чтобы ChatScreen не держал старое значение
+  /// от предыдущей модели) либо значение не выбрано.
+  final ValueChanged<int?>? onDurationChanged;
+
   final ValueChanged<String>? onResolutionChanged;
   final ValueChanged<String>? onQualityChanged;
 
   /// M1-manual-params-seed: seed из листа «Свои параметры модели»;
   /// null — seed не задан (в запрос ключ 'seed' не идёт).
   final ValueChanged<int?>? onSeedChanged;
+
+  /// V7-3: панель сохранила (или очистила) override параметров модели.
+  /// ChatScreen вызывает _syncActiveModel, чтобы
+  /// [ActiveModelController.mergedParamsFor] и caps.params обновились
+  /// немедленно, без ожидания следующего события каталога/пресета.
+  final VoidCallback? onParamsOverrideSaved;
 
   final VoidCallback? onCycleReasoning;
   final VoidCallback? onToggleSearch;
@@ -104,6 +128,7 @@ class AdaptiveChatInputBar extends StatefulWidget {
     this.onResolutionChanged,
     this.onQualityChanged,
     this.onSeedChanged,
+    this.onParamsOverrideSaved,
     this.onCycleReasoning,
     this.onToggleSearch,
     this.onToggleMic,
@@ -142,6 +167,11 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
     // `key` содержит normalizedId + тип, поэтому initState срабатывает
     // при смене модели/типа — форсируем сброс на дефолты новой модели.
     _syncDefaultParams(forceReset: true);
+    // V7-3 (Б2/Б5): подгружаем сохранённый override параметров — панель
+    // пересоздаётся по key при смене модели, и без этой загрузки
+    // [_override] оставался null, а [_syncDefaultParams] стирал
+    // выбранную длительность на дефолт каталога.
+    _loadOverrideForCurrentModel();
   }
 
   @override
@@ -149,7 +179,10 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
     super.didUpdateWidget(oldWidget);
     final modelChanged = oldWidget.capabilities.normalizedId !=
         widget.capabilities.normalizedId;
-    if (modelChanged) _override = null;
+    if (modelChanged) {
+      _override = null;
+      _loadOverrideForCurrentModel();
+    }
     if (modelChanged ||
         oldWidget.capabilities.params != widget.capabilities.params ||
         oldWidget.modelType != widget.modelType ||
@@ -160,6 +193,32 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
 
   void _onFocusChange() {
     if (mounted) setState(() {});
+  }
+
+  /// V7-3: асинхронная загрузка сохранённого override параметров для
+  /// текущей модели ([UserParamOverrideStore.loadForModel] — чтение по
+  /// кандидатам идентификатора). После загрузки панель перестраивается
+  /// и выбранные значения синхронизируются с сохранённым набором
+  /// (сохранённая длительность переживает пересоздание панели).
+  Future<void> _loadOverrideForCurrentModel() async {
+    final normId = widget.capabilities.normalizedId;
+    if (normId.isEmpty) return;
+    ModelParameters? loaded;
+    try {
+      loaded = await userParamOverrideStore.loadForModel(normId);
+    } catch (_) {
+      loaded = null;
+    }
+    if (!mounted) return;
+    // Модель сменилась, пока шла загрузка — результат устарел.
+    if (widget.capabilities.normalizedId != normId) return;
+    if (loaded == null || !loaded.hasAny) return;
+    setState(() {
+      _override = loaded;
+      // Восстанавливаем сохранённый выбор поверх дефолтов каталога
+      // (не forceReset: часть значений уже валидна).
+      _syncDefaultParams();
+    });
   }
 
   List<String> _availableAspectRatios() {
@@ -225,6 +284,22 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
     final disc = d.discrete;
     if (disc != null && disc.isNotEmpty) return disc.first;
     return d.min ?? d.max;
+  }
+
+  /// Попадает ли значение в границы min..max (границы необязательны).
+  static bool _withinRange(int? value, int? min, int? max) {
+    if (value == null) return false;
+    if (min != null && value < min) return false;
+    if (max != null && value > max) return false;
+    return true;
+  }
+
+  /// Валидно ли значение для диапазона/списка длительностей.
+  static bool _durationValid(int? value, DurationRange? range) {
+    if (value == null || range == null || range.isEmpty) return false;
+    final disc = range.discrete;
+    if (disc != null && disc.isNotEmpty) return disc.contains(value);
+    return _withinRange(value, range.min, range.max);
   }
 
   /// Длительности ДЛЯ ЛИСТА параметров (M2-flow): тот же список
@@ -362,8 +437,15 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
       _selectedDuration = null;
     }
     if (durations.isNotEmpty) {
-      if (_selectedDuration == null ||
-          !durations.contains(_selectedDuration)) {
+      // V7-3: валидность — не только «значение в списке чипсов», но и
+      // «значение внутри диапазона min..max каталога/override»: после
+      // сохранения override-диапазона выбранная длительность (например
+      // 12 внутри 3..15) не должна молча сбрасываться на дефолт.
+      final range =
+          _override?.durations ?? widget.capabilities.params?.durations;
+      final valid = durations.contains(_selectedDuration) ||
+          _durationValid(_selectedDuration, range);
+      if (!valid) {
         // M2-flow: дефолт — defaultValue каталога (duration_default),
         // а не первый чипс списка (у Omni это 5 при ярлыках 3/5/15).
         _selectedDuration = _catalogDefaultDuration() ?? durations.first;
@@ -412,9 +494,9 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
       if (_selectedRatio.isNotEmpty) {
         widget.onAspectRatioChanged?.call(_selectedRatio);
       }
-      if (_selectedDuration != null) {
-        widget.onDurationChanged?.call(_selectedDuration!);
-      }
+      // V7-3 (Б3/п.8): null тоже сообщается — у модели нет
+      // длительностей, ChatScreen не должен держать старое значение.
+      widget.onDurationChanged?.call(_selectedDuration);
       if (_selectedResolution != null) {
         widget.onResolutionChanged?.call(_selectedResolution!);
       }
@@ -505,6 +587,12 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
   /// из хранилища и панель возвращается к каталогу. Выбранные чипсы
   /// панели не сбрасываются молча: значение меняется на .first только
   /// когда его нет в сохранённом списке.
+  ///
+  /// V7-3: после сохранения override вызывается
+  /// [AdaptiveChatInputBar.onParamsOverrideSaved] — контроллер модели
+  /// пере-резолвится и merged-параметры обновляются немедленно. Для
+  /// диапазона min..max выбранная длительность не сбрасывается на
+  /// min: она остаётся внутри границ, иначе — defaultValue.
   Future<void> _openManualParamsDialog() async {
     final normId = widget.capabilities.normalizedId;
     if (normId.isEmpty) return;
@@ -550,6 +638,9 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
       res.type = 'image';
     }
     await userParamOverrideStore.save(normId, res);
+    // V7-3: уведомляем контроллер модели — mergedParamsFor/caps.params
+    // обновятся немедленно (ChatScreen вызывает _syncActiveModel).
+    widget.onParamsOverrideSaved?.call();
     if (!mounted) return;
     setState(() {
       _override = res;
@@ -563,12 +654,26 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
         }
         widget.onAspectRatioChanged?.call(_selectedRatio);
       }
-      final durs = _availableDurations();
-      if (durs.isNotEmpty) {
-        if (_selectedDuration == null || !durs.contains(_selectedDuration)) {
-          _selectedDuration = _catalogDefaultDuration() ?? durs.first;
+      // V7-3 (Б1/Б4): длительность после сохранения override не
+      // сбрасывается молча на min/первый чипс.
+      final rd = res.durations;
+      if (rd != null && !rd.isEmpty && (rd.discrete == null ||
+          rd.discrete!.isEmpty)) {
+        // Диапазон min..max без discrete: сохраняем выбранное значение,
+        // пока оно внутри границ; иначе — defaultValue каталога/override.
+        final inRange = _withinRange(_selectedDuration, rd.min, rd.max);
+        if (!inRange) {
+          _selectedDuration = rd.defaultValue ?? rd.min ?? rd.max;
         }
-        widget.onDurationChanged?.call(_selectedDuration!);
+        widget.onDurationChanged?.call(_selectedDuration);
+      } else {
+        final durs = _availableDurations();
+        if (durs.isNotEmpty) {
+          if (_selectedDuration == null || !durs.contains(_selectedDuration)) {
+            _selectedDuration = _catalogDefaultDuration() ?? durs.first;
+          }
+          widget.onDurationChanged?.call(_selectedDuration);
+        }
       }
       if (res.resolutions.isNotEmpty) {
         if (_selectedResolution == null ||
@@ -617,7 +722,7 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
       controller: _effectiveController,
       streaming: widget.streaming,
       // H3: reasoningLevel (int) — устаревший канал, уровни капсула
-      // берёт из capabilities.reasoningLevels.
+      // берет из capabilities.reasoningLevels.
       reasoningLevel: widget.reasoningLevel,
       attachmentsBusy: widget.attachmentsBusy,
       onCycleReasoning: widget.onCycleReasoning,

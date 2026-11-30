@@ -34,6 +34,12 @@ import '../../../theme.dart';
 /// чипсов нет, только поле ввода с честным helperText «Нет в каталоге
 /// модели — свободный ввод». Итог сохраняется вызывающим кодом в
 /// UserParamOverrideStore как раньше.
+///
+/// V7-3 (Б4): если [durationRange] задаёт границы min и/или max,
+/// введённые длительности проверяются на попадание в [min..max].
+/// Значение вне диапазона — ошибка НА САМОМ ПОЛЕ (errorText; SnackBar
+/// под модальной шторкой ненадёжен — только как дополнение), лист НЕ
+/// закрывается и невалидное значение не сохраняется.
 Future<ModelParameters?> showManualParamsSheet(
   BuildContext context, {
   ModelParameters? initial,
@@ -111,6 +117,11 @@ class _ManualParamsSheetState extends State<_ManualParamsSheet> {
   /// (errorText), т.к. SnackBar ПОД модальной шторкой ненадёжен
   /// (M2). Обнуляется при вводе и при сбросе к каталогу.
   String? _seedError;
+
+  /// V7-3 (Б4): ошибка валидации поля длительностей против диапазона
+  /// каталога (min..max). Показывается на самом поле (errorText);
+  /// обнуляется при вводе и при сбросе к каталогу.
+  String? _durationsError;
 
   late final List<String> _chipRatios;
   late final List<int> _chipDurations;
@@ -305,6 +316,55 @@ class _ManualParamsSheetState extends State<_ManualParamsSheet> {
     return null;
   }
 
+  /// V7-3 (Б4): текст ошибки «вне диапазона» — в формулировке всегда
+  /// видны границы каталога («от 3 до 15 с»).
+  String _rangeErrorText() {
+    final r = _durationRange!;
+    final min = r.min;
+    final max = r.max;
+    if (min != null && max != null) {
+      return max > min
+          ? 'Значение вне диапазона: от $min до $max с'
+          : 'Допустима только длительность $min с';
+    }
+    if (min != null) return 'Значение вне диапазона: от $min с';
+    return 'Значение вне диапазона: до $max с';
+  }
+
+  /// V7-3 (Б4): валидация введённых длительностей против диапазона
+  /// каталога. Проверяются и одиночные значения/список discrete, и
+  /// границы диапазона «min-max». null — ошибок нет (либо диапазон
+  /// каталога не задаёт границ).
+  String? _durationsValidationError() {
+    final range = _durationRange;
+    if (range == null) return null;
+    final min = range.min;
+    final max = range.max;
+    if (min == null && max == null) return null;
+    final raw = _durations.text.trim();
+    if (raw.isEmpty) return null;
+    final rangeMatch = RegExp(r'^(\d+)\s*-\s*(\d+)$').firstMatch(raw);
+    final List<int> values;
+    if (rangeMatch != null) {
+      final a = int.tryParse(rangeMatch.group(1)!);
+      final b = int.tryParse(rangeMatch.group(2)!);
+      if (a == null || b == null) return null; // разбор — слой _parse
+      values = <int>[a, b];
+    } else {
+      values = <int>[
+        for (final e in raw.split(','))
+          if (int.tryParse(e.trim()) != null) int.parse(e.trim()),
+      ];
+      if (values.isEmpty) return null;
+    }
+    for (final v in values) {
+      if ((min != null && v < min) || (max != null && v > max)) {
+        return _rangeErrorText();
+      }
+    }
+    return null;
+  }
+
   /// Поле с чипсами поддерживаемых моделью значений ПОД ним (M2:
   /// раскладка «Поле → чипсы под полем» — тап подставляет значение в
   /// поле, поле визуально «владеет» своими чипсами); сохранение —
@@ -320,6 +380,8 @@ class _ManualParamsSheetState extends State<_ManualParamsSheet> {
     List<String> chips = const <String>[],
     String? hint,
     String? helper,
+    String? errorText,
+    ValueChanged<String>? onChanged,
   }) {
     final effectiveHelper =
         (helper == null && chips.isEmpty) ? 'Нет в каталоге модели — свободный ввод' : helper;
@@ -330,10 +392,12 @@ class _ManualParamsSheetState extends State<_ManualParamsSheet> {
           controller: controller,
           autocorrect: false,
           cursorColor: p.accent,
+          onChanged: onChanged,
           decoration: InputDecoration(
             labelText: label,
             hintText: hint,
             helperText: effectiveHelper,
+            errorText: errorText,
           ),
         ),
         if (chips.isNotEmpty) ...[
@@ -482,7 +546,7 @@ class _ManualParamsSheetState extends State<_ManualParamsSheet> {
   /// duration_default). Для дискретных списков [_durationsText] даёт
   /// ту же строку, что и чипсы, — поведение не меняется. Поля с
   /// чипсами восстанавливаются из списков каталога (_chip*), Seed
-  /// очищается, ошибка валидации снимается.
+  /// очищается, ошибки валидации снимаются.
   void _resetToCatalog() {
     final source = widget.catalogDefaults ?? widget.initial;
     if (source == null) return;
@@ -502,10 +566,21 @@ class _ManualParamsSheetState extends State<_ManualParamsSheet> {
           : source.qualities.join(', ');
       _seed.clear();
       _seedError = null;
+      _durationsError = null;
     });
   }
 
   void _save() {
+    // V7-3 (Б4): валидация длительностей против диапазона каталога —
+    // ошибка НА САМОМ ПОЛЕ (errorText), лист не закрывается,
+    // невалидное значение не сохраняется. SnackBar под модальной
+    // шторкой ненадёжен — дублируем как дополнение.
+    final durError = _durationsValidationError();
+    if (durError != null) {
+      setState(() => _durationsError = durError);
+      _snack(durError);
+      return;
+    }
     // Валидация seed: только целое неотрицательное число; нечисловой
     // ввод (страховка поверх форматтера) — ошибка НА САМОМ ПОЛЕ
     // (errorText через setState; SnackBar под модальной шторкой
@@ -579,6 +654,13 @@ class _ManualParamsSheetState extends State<_ManualParamsSheet> {
                       ? 'например: 5, 10 или 3-15'
                       : null,
                   helper: _durationHelper(),
+                  errorText: _durationsError,
+                  onChanged: (_) {
+                    // Любой новый ввод снимает прошлую ошибку валидации.
+                    if (_durationsError != null) {
+                      setState(() => _durationsError = null);
+                    }
+                  },
                 ),
                 _paramField(
                   p,
