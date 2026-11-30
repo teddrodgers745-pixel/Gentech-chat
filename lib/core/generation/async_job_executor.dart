@@ -109,6 +109,20 @@ class _CreateResult {
 ///  * `error.metadata.raw` (MediaErrorPresenter) включается в текст ошибки;
 ///  * `warnings` (MediaStatusPresenter.warnings) попадают в отладочный лог
 ///    и в сниппеты карточки ожидания.
+///
+/// V7-video-lifecycle: опрос УЖЕ созданной задачи различает фатальные
+/// и транзиентные коды без потери оплаченной задачи:
+///  * 429/408/5xx при опросе статуса — транзиентный сбой опроса
+///    ([PollTransientFailure]): задача жива и оплачена, повторяем опрос
+///    бюджетом [MediaStatusPoller], а не убиваем задачу;
+///  * 400 — фатальный исход (повторные опросы не исправят);
+///  * при исчерпании лимита попыток (JobTimeout) запись задачи
+///    СОХРАНЯЕТСЯ в [ActiveJobsStore] (сервер не сообщал failed/404 —
+///    задача, возможно, ещё жива), «Повторить» и
+///    [GenerationService.restorePendingJobs] продолжат опрос той же
+///    задачи без повторной оплаты;
+///  * сбой скачивания готового видео не роняет поток исключением
+///    с потерей jobId — отдаётся GenCompleted с удалённой ссылкой.
 class AsyncJobExecutor extends GenerationExecutor {
   static const Duration _pollInterval = Duration(seconds: 5);
   static const int _maxAttempts = 150;
@@ -121,7 +135,7 @@ class AsyncJobExecutor extends GenerationExecutor {
   /// суммарную выдержку ~84 с. Раньше бюджет из 3 повторов (~12 с)
   /// исчерпывался одним коротким DNS-сбоем — задача была жива на сервере
   /// и возобновлялась только вручную («Повторить», F1-retry-resume).
-  /// Фатальные исходы (failed-статус, 401/402/403/429, 404/405)
+  /// Фатальные исходы (failed-статус, 401/402/403, 404/405, 400)
   /// повторами не проглатываются — карточки ошибок показываются как раньше.
   static const int _maxTransientRetries = 12;
   static const Duration _transientBackoffBase = Duration(seconds: 2);
@@ -134,9 +148,10 @@ class AsyncJobExecutor extends GenerationExecutor {
   /// документированные ответы Polza (api-reference/media/status.md).
   /// Дальнейший опрос бессмыслен: некорректный запрос, авторизация,
   /// баланс, доступ, отсутствующая задача и лимит запросов.
-  /// 408/409/413 и 5xx остаются транзиентными. Используется публичным
-  /// опросом [_publicPollAttempt]; внутренний [_pollOnce] сохраняет
-  /// прежнюю логику перебора префиксов для не-Polza провайдеров.
+  /// V7-video-lifecycle: 429 выведен из этого набора для ВНУТРЕННЕГО
+  /// опроса [_pollOnce] (там он транзиентный сбой опроса живой задачи),
+  /// публичный опрос [_publicPollAttempt] сохраняет прежний контракт.
+  /// 408/409/413 и 5xx остаются транзиентными.
   static const Set<int> _fatalPollCodes = <int>{
     400, 401, 402, 403, 404, 405, 429,
   };
@@ -209,6 +224,12 @@ class AsyncJobExecutor extends GenerationExecutor {
     }
   }
 
+  /// V7-video-lifecycle: выполняется ли опрос задачи в текущем процессе.
+  /// [GenerationService.restorePendingJobs] обязан пропускать задачи,
+  /// чей исполнитель ещё жив (например, после возврата приложения из
+  /// фона), — иначе на один jobId работает второй параллельный поллер.
+  static bool isJobActive(String jobId) => _active.containsKey(jobId.trim());
+
   @override
   void cancel() {
     _cancelled = true;
@@ -247,13 +268,27 @@ class AsyncJobExecutor extends GenerationExecutor {
         return;
       }
       if (created.directUrl.isNotEmpty) {
-        final local = await ArtifactMaterializer.materializeVideo(
-          created.directUrl,
-          client: client,
-          prompt: prompt,
-          modelId: request.model,
-          cost: request.estimatedUsd,
-        );
+        // V7-video-lifecycle: сбой скачивания готового видео не должен
+        // ронять поток неперехваченным исключением (NetworkError со
+        // сбросом jobId) — ссылка уже оплачена и получена, отдаём
+        // GenCompleted с удалённым URL как fallback.
+        String? local;
+        try {
+          local = await ArtifactMaterializer.materializeVideo(
+            created.directUrl,
+            client: client,
+            prompt: prompt,
+            modelId: request.model,
+            cost: request.estimatedUsd,
+          );
+        } catch (e, st) {
+          await _logJson(<String, dynamic>{
+            'phase': 'materialize_failed',
+            'error': '$e',
+            'stack': st.toString(),
+          });
+          local = null;
+        }
         if (_cancelled) {
           yield const GenerationFailure(
             UnknownGenError(details: 'Задача отменена.'),
@@ -423,12 +458,28 @@ class AsyncJobExecutor extends GenerationExecutor {
             debugSnippets: _debugPayload(),
             debugLogPath: debugLogPath,
           );
-          final local = await ArtifactMaterializer.materializeVideo(
-            res.videoUrl,
-            client: client,
-            prompt: record.prompt,
-            modelId: record.model,
-          );
+          // V7-video-lifecycle: сбой скачивания готового видео не роняет
+          // поток неперехваченным исключением — задача на сервере УЖЕ
+          // завершена (статус не failed/404), ссылка получена. Отдаём
+          // GenCompleted с удалённым URL: видео не теряется, а jobId
+          // не сбрасывается.
+          String? local;
+          try {
+            local = await ArtifactMaterializer.materializeVideo(
+              res.videoUrl,
+              client: client,
+              prompt: record.prompt,
+              modelId: record.model,
+            );
+          } catch (e, st) {
+            await _logJson(<String, dynamic>{
+              'phase': 'materialize_failed',
+              'jobId': record.jobId,
+              'error': '$e',
+              'stack': st.toString(),
+            });
+            local = null;
+          }
           if (_cancelled) {
             await ActiveJobsStore.instance.remove(record.jobId);
             yield const GenerationFailure(
@@ -458,7 +509,12 @@ class AsyncJobExecutor extends GenerationExecutor {
         );
       }
       // Лимит попыток исчерпан без результата.
-      await ActiveJobsStore.instance.remove(record.jobId);
+      // V7-video-lifecycle: фатальный исход (failed-статус, 404/405, 400)
+      // был бы обработан выше с удалением записи — сервер ни разу не
+      // сообщил о провале задачи. Задача, возможно, всё ещё выполняется
+      // у провайдера: запись СОХРАНЯЕМ в ActiveJobsStore, чтобы
+      // «Повторить» и restorePendingJobs продолжили опрос ТОЙ ЖЕ задачи
+      // без повторной оплаты (не теряем оплаченную задачу).
       yield GenerationFailure(
         const JobTimeout(
           details: 'Задача не завершилась за отведённое время.',
@@ -673,9 +729,12 @@ class AsyncJobExecutor extends GenerationExecutor {
         await _logPollError(attempt, queryUrl, err);
         _addSnippet('poll $attempt (http=$code): ${_excerpt(err)}');
       }
-      if (code == 401 || code == 403 || code == 402 || code == 429) {
+      if (code == 401 || code == 403 || code == 402 || code == 400) {
         // Единая типизированная функция: расхождения 403/402 между
         // исполнителями устранены (R6, п.8).
+        // V7-video-lifecycle: 400 при опросе статуса уже созданной задачи —
+        // фатальный исход (некорректный запрос повторными опросами не
+        // исправить), а не бесконечный indeterminate-прогресс до таймаута.
         return _PollResult(
           fatal: GenErrorMapper.fromStatusCode(code, resp.body),
         );
@@ -686,6 +745,14 @@ class AsyncJobExecutor extends GenerationExecutor {
       }
       if (code >= 200 && code < 300) {
         return _parsePollBody(resp.body, createdAt, attempt);
+      }
+      if (code == 429 || code == 408 || code >= 500) {
+        // V7-video-lifecycle: 429/408/5xx при опросе УЖЕ созданной задачи —
+        // транзиентный сбой ОПРОСА, а не фатальный исход: задача оплачена
+        // и жива у провайдера. Раньше 429 фатально убивал оплаченную
+        // задачу (удаление из ActiveJobsStore), а 408/5xx попадали в
+        // ветку indeterminate-прогресса вместо транзиентного повтора.
+        throw PollTransientFailure('HTTP $code: ${_details(rawPollBody)}');
       }
       // F1-seedance-restore: сервер не сообщил процент — прогресс
       // неопределённый, а не выдуманное число.

@@ -101,6 +101,11 @@ class GenerationService {
     if (_customExecutor != null) return;
     final jobs = await ActiveJobsStore.instance.loadAll();
     for (final record in jobs) {
+      // V7-video-lifecycle: задача, УЖЕ опрашиваемая в текущем процессе
+      // (поллер запущен этим же запуском приложения), не возобновляется
+      // вторым исполнителем — иначе при возврате приложения из фона на
+      // один jobId работали бы два параллельных поллера.
+      if (AsyncJobExecutor.isJobActive(record.jobId)) continue;
       final executor = AsyncJobExecutor();
       try {
         await for (final ev in executor.resume(record)) {

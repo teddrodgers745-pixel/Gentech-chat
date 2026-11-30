@@ -100,6 +100,16 @@
 // наступает примерно через 84 с на фазу (12 повторов, паузы
 // 2/4/6/8·9 с), фаз две (сдача + повтор по сохранённому jobId) —
 // ожидание поднято с 90 до 200 с, таймаут теста с 2 до 6 минут.
+//
+// V7-video-lifecycle: жизненный цикл видео-задачи. Новые проверки:
+// V7-T-NO-DOUBLE-POLLER (restorePendingJobs не запускает второй
+// параллельный поллер для задачи, которая уже опрашивается в текущем
+// процессе — AsyncJobExecutor.isJobActive) и V7-T-429-KEEPS-JOB
+// (429/503 при опросе УЖЕ созданной задачи — транзиентные сбои
+// опроса: запись НЕ удаляется из ActiveJobsStore, задача завершается
+// GenCompleted; раньше 429 давал фатальный RateLimited и удаление
+// оплаченной задачи, а 400 — фатальный исход, 408/5xx — бесконечный
+// indeterminate-прогресс до JobTimeout).
 
 import 'dart:async';
 import 'dart:convert';
@@ -110,6 +120,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:gentech_chat/core/generation/active_jobs_store.dart';
+import 'package:gentech_chat/core/generation/async_job_executor.dart';
 import 'package:gentech_chat/core/generation/generation_event.dart';
 import 'package:gentech_chat/core/generation/generation_request.dart';
 import 'package:gentech_chat/core/generation/generation_service.dart';
@@ -738,5 +749,192 @@ void main() {
         _RealHttpOverrides(),
       );
     },
+  );
+
+  test(
+    'V7-T-NO-DOUBLE-POLLER: restorePendingJobs не запускает второй '
+    'параллельный поллер для задачи, которая уже опрашивается',
+    () async {
+      // Задача «уже активно опрашивается в текущем процессе»: запись в
+      // ActiveJobsStore + живой исполнитель, давший первый прогресс
+      // (AsyncJobExecutor зарегистрирован в статической карте _active).
+      final record = AsyncJobRecord(
+        jobId: 'job-active-1',
+        // Сознательно недоступный адрес: для этой проверки результат
+        // опроса не важен — важен сам факт регистрации активного
+        // исполнителя (isJobActive), который происходит ДО сетевого
+        // обмена (resume ставит себя в _active до первого poll).
+        baseUrl: 'http://127.0.0.1:1',
+        apiKey: 'fixture-key',
+        model: 'polza-test/seedance-480p',
+        prompt: 'тестовое видео',
+      );
+      await ActiveJobsStore.instance.save(record);
+
+      final service = GenerationService();
+      final firstProgress = Completer<void>();
+      final sub = service
+          .resumeJob(
+            'job-active-1',
+            baseUrl: record.baseUrl,
+            apiKey: record.apiKey,
+            model: record.model,
+            prompt: record.prompt,
+          )
+          .listen((_) {
+            if (!firstProgress.isCompleted) firstProgress.complete();
+          });
+      await firstProgress.future.timeout(const Duration(seconds: 10));
+
+      // Задача активно опрашивается в текущем процессе.
+      expect(AsyncJobExecutor.isJobActive('job-active-1'), isTrue);
+
+      // Возврат приложения из фона (AppLifecycleState.resumed):
+      // восстановление НЕ должно создать второй параллельный поллер для
+      // той же задачи — стрим восстановления завершается без событий.
+      final restored = <GenerationEvent>[];
+      await for (final ev in service.restorePendingJobs()) {
+        restored.add(ev);
+      }
+      expect(
+        restored,
+        isEmpty,
+        reason: 'для уже активной задачи второй поллер не запускается',
+      );
+      // Первый (живой) поллер продолжает работу.
+      expect(AsyncJobExecutor.isJobActive('job-active-1'), isTrue);
+
+      await sub.cancel();
+    },
+  );
+
+  test(
+    'V7-T-429-KEEPS-JOB: 429/503 при опросе живой задачи — транзиентные '
+    'сбои: запись НЕ удаляется, задача завершается GenCompleted',
+    () async {
+      await HttpOverrides.runWithHttpOverrides<Future<void>>(
+        () async {
+          final server =
+              await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+          final base = 'http://127.0.0.1:${server.port}';
+          var pollGets = 0;
+          var served429 = false;
+          var served503 = false;
+          var recordAliveAt429 = false;
+          var recordAliveAt503 = false;
+
+          server.listen((request) async {
+            final path = request.uri.path;
+            if (request.method == 'POST') {
+              // Создание задачи: одна оплаченная задача.
+              await utf8.decoder.bind(request).join();
+              request.response.write(
+                jsonEncode(<String, dynamic>{
+                  'id': 'job-429',
+                  'status': 'queued',
+                }),
+              );
+              await request.response.close();
+              return;
+            }
+            if (path == '/media/job-429') {
+              pollGets++;
+              if (!served429) {
+                // Первый ответ опроса: 429 Too Many Requests.
+                served429 = true;
+                recordAliveAt429 = (await ActiveJobsStore.instance.loadAll())
+                    .any((j) => j.jobId == 'job-429');
+                request.response.statusCode = 429;
+                await request.response.close();
+                return;
+              }
+              if (!served503) {
+                // Второй ответ: 503 (5xx — тоже транзиентный).
+                served503 = true;
+                recordAliveAt503 = (await ActiveJobsStore.instance.loadAll())
+                    .any((j) => j.jobId == 'job-429');
+                request.response.statusCode = 503;
+                await request.response.close();
+                return;
+              }
+              // Третий запрос: задача готова.
+              request.response.write(
+                jsonEncode(<String, dynamic>{
+                  'status': 'completed',
+                  'data': <String, dynamic>{
+                    'url': '$base/video.mp4',
+                  },
+                }),
+              );
+              await request.response.close();
+              return;
+            }
+            if (path == '/video.mp4') {
+              request.response.headers.contentType = ContentType.binary;
+              request.response.add(List<int>.filled(64, 7));
+              await request.response.close();
+              return;
+            }
+            request.response.statusCode = 404;
+            await request.response.close();
+          });
+
+          try {
+            final events = <GenerationEvent>[];
+            final service = GenerationService();
+            await for (final ev in service.generate(GenerationRequest(
+              baseUrl: base,
+              apiKey: 'fixture-key',
+              model: 'polza-test/seedance-480p',
+              messages: <Map<String, dynamic>>[
+                <String, dynamic>{'role': 'user', 'content': 'тестовое видео'},
+              ],
+              stream: false,
+              parameters: const <String, dynamic>{},
+              routeHint: ModelTypes.video,
+            ))) {
+              events.add(ev);
+            }
+
+            // Оба транзиентных ответа (429, 503) действительно были.
+            expect(served429, isTrue);
+            expect(served503, isTrue);
+            // Дискриминатор старого бага: в момент 429/503 запись задачи
+            // ещё жива в ActiveJobsStore (раньше 429 трактовался как
+            // фатальный код — оплаченная задача удалялась).
+            expect(
+              recordAliveAt429,
+              isTrue,
+              reason: 'запись задачи не должна удаляться на 429',
+            );
+            expect(
+              recordAliveAt503,
+              isTrue,
+              reason: 'запись задачи не должна удаляться на 503',
+            );
+            // 429/503 не превратились в карточку ошибки: опрос пережил
+            // оба сбоя и дошёл до завершения задачи.
+            final failures = events.whereType<GenerationFailure>().toList();
+            expect(
+              failures,
+              isEmpty,
+              reason: '429/503 при опросе живой задачи — транзиентные сбои, '
+                  'а не фатальный исход',
+            );
+            final completed = events.whereType<GenCompleted>().toList();
+            expect(completed, isNotEmpty);
+            expect(completed.first.jobId, 'job-429');
+            // Опрос сделал минимум три запроса: 429, 503, completed.
+            expect(pollGets, greaterThanOrEqualTo(3));
+          } finally {
+            await server.close(force: true);
+          }
+        },
+        _RealHttpOverrides(),
+      );
+    },
+    // Создание + два транзиентных повтора (паузы 2 и 4 с) + скачивание
+    // видео: запас на CI-машину.
+    timeout: const Timeout(Duration(minutes: 2)),
   );
 }
