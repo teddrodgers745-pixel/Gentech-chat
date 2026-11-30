@@ -38,6 +38,12 @@ class UserParamOverrideStore {
 
   /// Сохраняет override модели: запись помечается isUserDefined=true
   /// и confidence='user', чтобы интерфейс отличал её от каталога.
+  ///
+  /// M1-store-seed: копия собирается ПОЛНОСТЬЮ по полям класса —
+  /// ранее seed и type терялись (в JSON не писались, load возвращал
+  /// null), т.к. конструктор копии их не передавал. toJson/fromJson
+  /// в param_spec.dart учитывают оба поля, поэтому достаточно
+  /// передать их в копию.
   Future<void> save(String modelId, ModelParameters params) async {
     final id = modelId.trim();
     if (id.isEmpty) return;
@@ -48,6 +54,8 @@ class UserParamOverrideStore {
       sizes: params.sizes,
       qualities: params.qualities,
       constraints: params.constraints,
+      seed: params.seed,
+      type: params.type,
       confidence: 'user',
       isUserDefined: true,
     );
