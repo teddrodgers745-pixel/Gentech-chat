@@ -1,14 +1,34 @@
-(полное содержимое присланного файла test/f1_retry_resume_test.dart без изменений, плюс:)
-1) в блоке импортов после строки
-  import 'package:gentech_chat/core/models/gen_error.dart';
-добавлены:
-  import 'package:gentech_chat/app_state.dart';
-  import 'package:gentech_chat/core/models/message_part.dart';
-  import 'package:gentech_chat/models.dart';
-  import 'package:gentech_chat/models/chat_message.dart';
-  import 'package:gentech_chat/screens/chat_screen.dart';
-2) в конце файла (после теста V7-T-429-KEEPS-JOB) добавлены два теста:
+// Живые тесты восстановления и возобновления асинхронных видео-задач:
+// F1-retry-resume / F1-seedance-restore / V7-2-video-lifecycle.
+//
+// V7-2-video-lifecycle-chat-heal1: восстановлен заголовок файла,
+// повреждённый в коммите 6af314c — в начало файла попал мета-текст
+// (описание правки на русском языке вместо Dart-кода), что давало
+// illegal_character / expected_executable / directive_after_declaration
+// на строках 1-14 и каскад ошибок по всему файлу (все 174 проблемы
+// анализатора были только в этом файле, lib не пострадал). Заголовок
+// собран заново: импорты, реальный HTTP-override и main(); добавленные
+// в V7-2 живые тесты сохранены дословно.
 
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:gentech_chat/app_state.dart';
+import 'package:gentech_chat/core/generation/active_jobs_store.dart';
+import 'package:gentech_chat/core/generation/generation_service.dart';
+import 'package:gentech_chat/core/generation/model_type_override_store.dart';
+import 'package:gentech_chat/core/models/message_part.dart';
+import 'package:gentech_chat/models.dart';
+import 'package:gentech_chat/models/chat_message.dart';
+import 'package:gentech_chat/screens/chat_screen.dart';
+
+/// Реальный HTTP внутри flutter_test: пустой override сохраняет
+/// стандартное поведение HttpClient — тесты общаются с локальным
+/// HttpServer на 127.0.0.1, минуя любые глобальные подмены.
+class _RealHttpOverrides extends HttpOverrides {}
+
+void main() {
   test(
     'V7-T-RESUME-AUTO: возврат из фона возобновляет живую задачу — '
     'карточка ошибки status_unknown автоматически сменяется на видео',
@@ -229,3 +249,4 @@
       );
     },
   );
+}
