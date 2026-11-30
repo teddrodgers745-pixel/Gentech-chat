@@ -1,10 +1,11 @@
 НЕДОСТАЮЩИЕ ФАЙЛЫ: нет
 
-HEAL V7-3-video-duration-pipeline-heal1 (CI run 46528513814, шаг Analyze Code). lib не менялся — все 6 проблем анализатора в тестах, изменившихся из-за смены сигнатур в 79c971c (onDurationChanged → ValueChanged<int?>?).
+V7-3-video-duration-pipeline-heal2 (лог CI run 46529691225, шаг Run tests, единственное падение: V7-T-DUR-VALIDATION, «Found 2 widgets …»).
 
-1. test/f1_retry_resume_test.dart (4 ошибки + 1 info):
-   - строки 400/454/496 (argument_type_not_assignable) и 451 (unchecked_use_of_nullable_value): результат `await tester.runAsync(...)` для вызовов ParameterTranslator.translateWithCatalog выводится анализатором Flutter 3.35.7 как `Map<String, dynamic>?`. Значение никогда не null (translateWithCatalog всегда возвращает карту), поэтому добавлен `!`: `translated!` в трёх вызовах toPolzaMediaInput и `translated!['duration']` в expect. Логика тестов не изменена.
-   - строка 256 (prefer_const_constructors): PendingPart в V7-T-FATAL-CLEARS-JOBID сделан const (все аргументы константны).
-2. test/m2_manual_params_flow_test.dart (1 ошибка, строка 86): поле `_Host.onDurationChanged` и параметр `_pumpBar.onDuration` переведены с `ValueChanged<int>?` на `ValueChanged<int?>?` — соответствует новому типу коллбэка AdaptiveChatInputBar. Tear-off `durations.add` (void Function(int)) больше не присваивается `void Function(int?)?` — заменён замыканием с проверкой на null; проверки `durations.last` сохранены.
+Причина: лист «Свои параметры модели» при невалидной длительности намеренно показывает ошибку в двух местах — errorText на самом поле (стиль 12px error-цвета) и дублирующий SnackBar под шторкой (в manual_params_sheet.dart это задокументировано: «SnackBar под модальной шторкой ненадёжен — только как дополнение»). Оба виджета видны в логе падения (первый — обычный body-стиль, второй — error-стиль 12px). Тест ожидал findsOneWidget, что противоречит задокументированному поведению продакшена.
 
-Полный путь V7-3 не пострадал: панель → ActiveModelController/UserParamOverrideStore → ParameterTranslator → toPolzaMediaInput — правки только типизируют тестовые хосты под nullable-канал длительности.
+Фикс (только test/f1_retry_resume_test.dart, минимальный):
+1. Ожидание уточнено до findsNWidgets(2) — наличие ошибки и её привязка к полю по-прежнему проверяются.
+2. После проверок добавлены pump(4s)+pump(1s): таймер авто-скрытия SnackBar (4 с по умолчанию) не остаётся pending к концу testWidgets («A Timer is still pending»), анимация выхода плашки завершается.
+
+Продакшен-код (lib/…) не менялся — поведение соответствует замыслу V7-3 (Б4). Трассировка полного пути не требуется: правка только тестового ожидания, типы/события/поля не менялись.

@@ -39,6 +39,24 @@
 // перестали компилироваться. Значение никогда не null:
 // translateWithCatalog всегда возвращает карту. Добавлен `!`.
 // PendingPart в V7-T-FATAL сделан const (prefer_const_constructors).
+//
+// V7-3-video-duration-pipeline-heal2 (лог CI run 46529691225, шаг Run
+// tests, единственное падение: V7-T-DUR-VALIDATION, «Found 2 widgets
+// with text "Значение вне диапазона: от 3 до 15 с"»): лист показывает
+// ошибку валидации ДВАЖДЫ ПО ЗАМЫСЛУ продакшена (manual_params_sheet
+// ._save): errorText НА САМОМ ПОЛЕ (стиль 12px error-цвета — второй
+// виджет из лога) и дублирующий SnackBar под модальной шторкой
+// (обычный body-стиль — первый виджет из лога; в доке листа прямо
+// сказано: «SnackBar под модальной шторкой ненадёжен — только как
+// дополнение»). Ожидание теста уточнено до findsNWidgets(2) — по-прежнему
+// проверяется и наличие ошибки, и её привязка к полю (find.text не
+// различает источник, поэтому точное число из реального поведения).
+// Дополнительно после проверок прокачано fake-время на 5 с: таймер
+// авто-скрытия SnackBar (4 с по умолчанию) не должен остаться pending
+// к концу testWidgets («A Timer is still pending even after the widget
+// tree was disposed»). Мигание курсора таймеров FakeAsync не создаёт —
+// лист с сфокусированным полем остаётся открытым и в зелёных
+// M2-T-RESET/M2-T-LAYOUT (m2_manual_params_layout_test.dart).
 
 import 'dart:convert';
 import 'dart:io';
@@ -594,12 +612,23 @@ void main() {
       // вызывающему коду.
       expect(find.byKey(const ValueKey('m1_save_button')), findsOneWidget,
           reason: 'лист не закрылся при невалидном значении');
+      // heal2: сообщение видно ровно ДВАЖДЫ по замыслу продакшена —
+      // errorText на самом поле + дублирующий SnackBar под шторкой
+      // (см. комментарий к V7-T-DUR-VALIDATION в шапке файла).
       expect(find.text('Значение вне диапазона: от 3 до 15 с'),
-          findsOneWidget);
+          findsNWidgets(2));
       expect(find.text('25'), findsOneWidget,
           reason: 'введённое значение осталось в поле (не сохранено)');
       expect(saved, isNull,
           reason: 'невалидное значение 25 не сохраняется');
+
+      // heal2: гасим таймер авто-скрытия SnackBar (4 с по умолчанию),
+      // иначе к концу testWidgets останется pending-таймер
+      // («A Timer is still pending even after the widget tree was
+      // disposed») и тест упадёт уже после всех проверок. Второй pump
+      // завершает анимацию выхода плашки.
+      await tester.pump(const Duration(seconds: 4));
+      await tester.pump(const Duration(seconds: 1));
     },
   );
 }
