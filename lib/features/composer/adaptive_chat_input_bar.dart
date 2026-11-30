@@ -264,6 +264,17 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
     return widget.capabilities.params?.resolutions ?? const <String>[];
   }
 
+  /// Качества генерации модели ('standard', 'hd' ...); пустой список —
+  /// чипсы качества не показываются. Override пользователя приоритетен.
+  /// (M2-heal1: метод восстановлен — он используется чипсами панели в
+  /// [_syncDefaultParams] и [_buildMediaComposer]; `_sheetQualities`
+  /// отвечает только за списки листа параметров.)
+  List<String> _availableQualities() {
+    final ov = _override?.qualities;
+    if (ov != null && ov.isNotEmpty) return ov;
+    return widget.capabilities.params?.qualities ?? const <String>[];
+  }
+
   /// КАТАЛОГОВЫЕ списки для листа «Свои параметры модели» (M2-flow):
   /// не урезаются до сохранённого override — в листе всегда видны все
   /// чипсы каталога; пользовательские значения добавляются в конец

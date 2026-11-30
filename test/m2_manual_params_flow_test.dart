@@ -21,6 +21,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../lib/core/generation/active_model_controller.dart';
+import '../lib/core/generation/model_type_override_store.dart' show ModelTypes;
 import '../lib/core/generation/parameter_translator.dart';
 import '../lib/core/generation/user_param_override_store.dart';
 import '../lib/core/models/active_model_capabilities.dart';
@@ -130,7 +131,7 @@ Future<void> _saveSheet(WidgetTester tester) async {
 
 void main() {
   setUp(() async {
-    SharedPreferences.setMockInitialValues(<String, dynamic>{});
+    SharedPreferences.setMockInitialValues(<String, Object>{});
     // Чистим статику выбранных медиа-параметров между тестами.
     ActiveModelController.updateSelectedMediaParams(clearNulls: true);
   });
