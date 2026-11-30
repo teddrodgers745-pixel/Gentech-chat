@@ -27,12 +27,13 @@ import '../../../theme.dart';
 /// (из каталога через caps/params): непустой список включает чипсы под
 /// соответствующим полем — тап подставляет значение в поле, повторный
 /// тап по единственному выбранному чипсу возвращает полный список
-/// каталога (M2). У длительностей чипсы строятся только из дискретных
-/// значений каталога; если у модели диапазон (min-max), чипсов нет —
-/// вместо них подсказка «от min до max с» ([durationRange]). Пустой
-/// список каталога для поля — чипсов нет, только поле ввода с честным
-/// helperText «Нет в каталоге модели — свободный ввод». Итог
-/// сохраняется вызывающим кодом в UserParamOverrideStore как раньше.
+/// каталога (M2). У длительностей чипсы строятся из дискретных значений
+/// каталога; если у модели только диапазон (min-max) — чипсы-ЯРЛЫКИ
+/// min / дефолт / max (M2-flow), а подсказка «от min до max с»
+/// ([durationRange]) сохраняется. Пустой список каталога для поля —
+/// чипсов нет, только поле ввода с честным helperText «Нет в каталоге
+/// модели — свободный ввод». Итог сохраняется вызывающим кодом в
+/// UserParamOverrideStore как раньше.
 Future<ModelParameters?> showManualParamsSheet(
   BuildContext context, {
   ModelParameters? initial,
@@ -117,9 +118,10 @@ class _ManualParamsSheetState extends State<_ManualParamsSheet> {
   late final List<String> _chipSizes;
   late final List<String> _chipQualities;
 
-  /// Диапазон длительностей каталога (min..max). Чипсов для диапазона
-  /// не даёт — вместо них подсказка «от min до max с» (значения не
-  /// выдумываются — каталог источник правды).
+  /// Диапазон длительностей каталога (min..max). M2-flow: чипсы для
+  /// диапазона — ярлыки min/дефолт/max (их передаёт вызывающий код в
+  /// allowedDurations); подсказка «от min до max с» сохраняется —
+  /// значения внутри диапазона не выдумываются.
   DurationRange? _durationRange;
 
   /// Трим, дубликаты и пустые значения из списка caps убираются.
@@ -471,10 +473,16 @@ class _ManualParamsSheetState extends State<_ManualParamsSheet> {
 
   /// M2: сброс всех полей к значениям каталога ([catalogDefaults]),
   /// а когда каталог не передан — к изначальному предзаполнению
-  /// ([initial]). Поля с чипсами восстанавливаются из списков
-  /// каталога (_chip*), остальные — из исходного ModelParameters
-  /// (длительности-диапазон — как 'min-max'). Seed очищается,
-  /// ошибка валидации снимается.
+  /// ([initial]).
+  ///
+  /// M2-flow: для поля ДЛИТЕЛЬНОСТЕЙ значение берётся ИЗ ИСТОЧНИКА
+  /// ([_durationsText] от source), а не из чипсов: чипсы диапазона —
+  /// ярлыки min/дефолт/max, и запись их в поле превратила бы диапазон
+  /// '3-15' в дискретный список (потеря min/max-семантики и
+  /// duration_default). Для дискретных списков [_durationsText] даёт
+  /// ту же строку, что и чипсы, — поведение не меняется. Поля с
+  /// чипсами восстанавливаются из списков каталога (_chip*), Seed
+  /// очищается, ошибка валидации снимается.
   void _resetToCatalog() {
     final source = widget.catalogDefaults ?? widget.initial;
     if (source == null) return;
@@ -482,9 +490,7 @@ class _ManualParamsSheetState extends State<_ManualParamsSheet> {
       _ratios.text = _chipRatios.isNotEmpty
           ? _chipRatios.join(', ')
           : source.aspectRatios.join(', ');
-      _durations.text = _chipDurations.isNotEmpty
-          ? _chipDurations.join(', ')
-          : _durationsText(source);
+      _durations.text = _durationsText(source);
       _resolutions.text = _chipResolutions.isNotEmpty
           ? _chipResolutions.join(', ')
           : source.resolutions.join(', ');

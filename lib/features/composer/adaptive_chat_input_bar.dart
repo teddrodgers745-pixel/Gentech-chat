@@ -35,6 +35,19 @@ import 'modes/image_gen_mode.dart';
 /// параметрами каталога (когда сохранённого override нет), показывает
 /// чипсы по каждому полю и поле Seed; выбранный seed уходит в
 /// [ActiveModelController] и через [onSeedChanged] в ChatScreen.
+///
+/// M2-flow-catalog-chips-and-seed-restore:
+///  - чипсы ЛИСТА — всегда КАТАЛОГОВЫЕ списки (не урезанные до
+///    сохранённого override); пользовательские значения добавляются
+///    в конец без дублей;
+///  - для диапазона длительностей без discrete чипсы — ЯРЛЫКИ
+///    min / defaultValue / max каталога (никакого разворачивания
+///    диапазона с выдуманным шагом); дефолт — defaultValue каталога;
+///  - сохранение листа не сбрасывает выбранный чипс молча: значение
+///    меняется только когда его нет в новом списке;
+///  - если результат совпал с каталогом, а override был сохранён —
+///    override УДАЛЯЕТСЯ из UserParamOverrideStore (панель возвращается
+///    к каталогу), seed сбрасывается.
 class AdaptiveChatInputBar extends StatefulWidget {
   final ModelConfig config;
   final ActiveModelCapabilities capabilities;
@@ -165,56 +178,84 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
     return <String>[for (final r in ImageGenMode.aspectRatios) r.id];
   }
 
-  /// Длительности для чипсов панели: только значения, перечисленные
-  /// каталогом (`duration.values`), либо заданные пользователем.
-  /// Диапазон min..max значениями не считается: у Seedance в каталоге
-  /// Polza есть лишь границы 4..15 и default 15, поэтому выдуманных
-  /// чипсов (5 с, 8 с и т.п.) быть не должно — дефолт берётся из каталога
-  /// через [ActiveModelController].
+  /// Длительности для чипсов панели (M2-flow): дискретный список
+  /// каталога/override как есть; диапазон min..max БЕЗ discrete —
+  /// только ЯРЛЫКИ {min, defaultValue, max} по возрастанию без дублей
+  /// (значения внутри диапазона не выдумываются — каталог источник
+  /// правды). Примеры: Omni 3..15 default 5 -> [3, 5, 15];
+  /// Seedance 4..15 default 15 -> [4, 15]. Дискретный override
+  /// пользователя (например [8]) даёт ровно чипс 8с.
   List<int> _availableDurations() {
     final ov = _override?.durations;
-    if (ov != null && !ov.isEmpty) return _durationList(ov);
+    if (ov != null && !ov.isEmpty) return _durationShortcutList(ov);
     final d = widget.capabilities.params?.durations;
     if (d == null || d.isEmpty) return const <int>[];
-    final disc = d.discrete;
-    if (disc == null || disc.isEmpty) return const <int>[];
-    return List<int>.of(disc);
+    return _durationShortcutList(d);
   }
 
-  /// Длительности из диапазона/списка: дискретный список либо шаг 5 с
-  /// внутри min..max (не более 10 вариантов), иначе [5, 10].
-  static List<int> _durationList(DurationRange d) {
+  /// Чипсы длительности из диапазона/списка: дискретный список как есть,
+  /// диапазон без discrete — множество {min, defaultValue, max}
+  /// (defaultValue может отсутствовать — не попадает в список),
+  /// по возрастанию, без дублей. Разворачивание диапазона с шагом
+  /// удалено (M2-flow) — выдуманных значений быть не должно.
+  static List<int> _durationShortcutList(DurationRange d) {
     final disc = d.discrete;
     if (disc != null && disc.isNotEmpty) return List<int>.of(disc);
-    final min = d.min;
-    final max = d.max;
-    if (min != null && max != null && max >= min) {
-      final list = <int>[];
-      for (int v = min; v <= max && list.length < 10; v += 5) {
-        list.add(v);
-      }
-      if (list.isNotEmpty) return list;
+    final seen = <int>{};
+    final out = <int>[];
+    void add(int? v) {
+      if (v != null && v > 0 && seen.add(v)) out.add(v);
     }
-    final only = min ?? max;
-    if (only != null) return <int>[only];
-    return const <int>[5, 10];
+
+    add(d.min);
+    add(d.defaultValue);
+    add(d.max);
+    out.sort();
+    return out;
   }
 
-  /// M1: дискретные длительности ДЛЯ ЛИСТА параметров — только то, что
-  /// перечислил каталог/override. Диапазон min..max НЕ разворачивается в
-  /// выдуманные значения (в отличие от чипсов панели): у листа вместо
-  /// чипсов появится подсказка «от min до max с» ([_durationRangeForSheet]).
+  /// Дефолт длительности из каталога: defaultValue, затем первый
+  /// дискретный элемент, затем min/max — как в
+  /// [ActiveModelController] (duration_default важнее первого чипса).
+  int? _catalogDefaultDuration() {
+    final d = _override?.durations ?? widget.capabilities.params?.durations;
+    if (d == null || d.isEmpty) return null;
+    final dv = d.defaultValue;
+    if (dv != null) return dv;
+    final disc = d.discrete;
+    if (disc != null && disc.isNotEmpty) return disc.first;
+    return d.min ?? d.max;
+  }
+
+  /// Длительности ДЛЯ ЛИСТА параметров (M2-flow): тот же список
+  /// ярлыков, что и на панели, — дискретный список каталога как есть,
+  /// для диапазона — ярлыки {min, defaultValue, max}, объединённые с
+  /// пользовательскими значениями без дублей. Подсказка «от min до
+  /// max с» сохраняется ([_durationRangeForSheet]).
   List<int> _discreteDurationsForSheet() {
-    final d = _override?.durations ?? widget.capabilities.params?.durations;
-    final disc = d?.discrete;
-    if (disc == null || disc.isEmpty) return const <int>[];
-    return List<int>.of(disc);
+    final catalogD = widget.capabilities.params?.durations;
+    final user = _override?.durations;
+    final seen = <int>{};
+    final out = <int>[];
+    void add(DurationRange? d) {
+      if (d == null || d.isEmpty) return;
+      for (final v in _durationShortcutList(d)) {
+        if (v > 0 && seen.add(v)) out.add(v);
+      }
+    }
+
+    add(catalogD);
+    add(user);
+    return out;
   }
 
-  /// M1: диапазон длительностей для подсказки листа «от min до max с».
+  /// Диапазон длительностей для подсказки листа «от min до max с»
+  /// (M2-flow: каталог приоритетен — helper всегда описывает каталог).
   DurationRange? _durationRangeForSheet() {
-    final d = _override?.durations ?? widget.capabilities.params?.durations;
-    return (d != null && !d.isEmpty) ? d : null;
+    final d = widget.capabilities.params?.durations;
+    if (d != null && !d.isEmpty) return d;
+    final ov = _override?.durations;
+    return (ov != null && !ov.isEmpty) ? ov : null;
   }
 
   List<String> _availableResolutions() {
@@ -223,21 +264,60 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
     return widget.capabilities.params?.resolutions ?? const <String>[];
   }
 
-  /// Размеры холста (M1: чипсы в листе параметров). Override пользователя
-  /// приоритетен; пустой список — чипсов нет.
-  List<String> _availableSizes() {
-    final ov = _override?.sizes;
-    if (ov != null && ov.isNotEmpty) return ov;
-    return widget.capabilities.params?.sizes ?? const <String>[];
+  /// КАТАЛОГОВЫЕ списки для листа «Свои параметры модели» (M2-flow):
+  /// не урезаются до сохранённого override — в листе всегда видны все
+  /// чипсы каталога; пользовательские значения добавляются в конец
+  /// (без дублей), чтобы их можно было выбрать повторно.
+
+  /// Каталог + фоллбэки панели (без override).
+  List<String> _catalogAspectRatios() {
+    final fromCaps =
+        widget.capabilities.params?.aspectRatios ?? const <String>[];
+    if (fromCaps.isNotEmpty) return fromCaps;
+    final cfg = widget.config;
+    if (cfg is ImageGenModelConfig && cfg.availableAspectRatios.isNotEmpty) {
+      return cfg.availableAspectRatios;
+    }
+    if (_isVideoMode) {
+      return const <String>['16:9', '9:16', '1:1'];
+    }
+    return <String>[for (final r in ImageGenMode.aspectRatios) r.id];
   }
 
-  /// Качества генерации модели ('standard', 'hd' ...); пустой список —
-  /// чипсы качества не показываются. Override пользователя приоритетен.
-  List<String> _availableQualities() {
-    final ov = _override?.qualities;
-    if (ov != null && ov.isNotEmpty) return ov;
-    return widget.capabilities.params?.qualities ?? const <String>[];
+  static List<String> _mergeUniqueStr(
+    List<String> catalog,
+    List<String> user,
+  ) {
+    final out = <String>[
+      for (final v in catalog)
+        if (v.trim().isNotEmpty) v.trim(),
+    ];
+    for (final v in user) {
+      final t = v.trim();
+      if (t.isNotEmpty && !out.contains(t)) out.add(t);
+    }
+    return out;
   }
+
+  List<String> _sheetAspectRatios() => _mergeUniqueStr(
+        _catalogAspectRatios(),
+        _override?.aspectRatios ?? const <String>[],
+      );
+
+  List<String> _sheetResolutions() => _mergeUniqueStr(
+        widget.capabilities.params?.resolutions ?? const <String>[],
+        _override?.resolutions ?? const <String>[],
+      );
+
+  List<String> _sheetSizes() => _mergeUniqueStr(
+        widget.capabilities.params?.sizes ?? const <String>[],
+        _override?.sizes ?? const <String>[],
+      );
+
+  List<String> _sheetQualities() => _mergeUniqueStr(
+        widget.capabilities.params?.qualities ?? const <String>[],
+        _override?.qualities ?? const <String>[],
+      );
 
   /// [forceReset] — жёсткий сброс на дефолты новой модели (при смене
   /// модели): все выбранные значения (ratio, duration, resolution,
@@ -259,12 +339,13 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
     if (durations.isNotEmpty) {
       if (_selectedDuration == null ||
           !durations.contains(_selectedDuration)) {
-        _selectedDuration = durations.first;
+        // M2-flow: дефолт — defaultValue каталога (duration_default),
+        // а не первый чипс списка (у Omni это 5 при ярлыках 3/5/15).
+        _selectedDuration = _catalogDefaultDuration() ?? durations.first;
       }
     } else {
-      // Каталог не перечислил значения (только диапазон min..max):
-      // сохраняем дефолт из каталога (например, 15 с у Seedance),
-      // а не стираем выбор и не подставляем первый элемент списка.
+      // Каталог не сообщил длительности вовсе: сохраняем дефолт,
+      // разрешённый контроллером активной модели.
       _selectedDuration = ActiveModelController.selectedDuration;
     }
 
@@ -391,6 +472,14 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
   /// чипсов» (Seed) и предзаполнением из каталога, когда сохранённого
   /// override нет (M1-prefill). Результат сохраняется как override
   /// пользователя (UserParamOverrideStore).
+  ///
+  /// M2-flow: чипсы листа — КАТАЛОГОВЫЕ списки (не урезанные до
+  /// override); в шторку передаётся catalogDefaults (чистый каталог)
+  /// для кнопки «Сбросить к значениям каталога». Если результат
+  /// совпал с каталогом, а override был сохранён — override удаляется
+  /// из хранилища и панель возвращается к каталогу. Выбранные чипсы
+  /// панели не сбрасываются молча: значение меняется на .first только
+  /// когда его нет в сохранённом списке.
   Future<void> _openManualParamsDialog() async {
     final normId = widget.capabilities.normalizedId;
     if (normId.isEmpty) return;
@@ -400,19 +489,34 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
       // M1-prefill: без сохранённого override поля предзаполняются
       // значениями каталога этой модели.
       initial: _override ?? catalogParams,
-      allowedAspectRatios: _availableAspectRatios(),
+      // M2-flow: чистые параметры каталога для сброса к каталогу.
+      catalogDefaults: catalogParams,
+      allowedAspectRatios: _sheetAspectRatios(),
       allowedDurations: _discreteDurationsForSheet(),
       durationRange: _durationRangeForSheet(),
-      allowedResolutions: _availableResolutions(),
-      allowedSizes: _availableSizes(),
-      allowedQualities: _availableQualities(),
+      allowedResolutions: _sheetResolutions(),
+      allowedSizes: _sheetSizes(),
+      allowedQualities: _sheetQualities(),
     );
     if (res == null || !res.hasAny) return;
-    if (_override == null &&
-        catalogParams != null &&
-        _sameMediaParams(res, catalogParams)) {
-      // Значения совпали с каталогом (включая отсутствие seed): override
-      // не создаётся — чипсы панели уже показывают значения каталога.
+    if (catalogParams != null && _sameMediaParams(res, catalogParams)) {
+      // Значения совпали с каталогом: override не нужен. Если он был
+      // сохранён ранее — удаляем его из хранилища (иначе панель
+      // навсегда осталась бы на старом наборе значений) и возвращаем
+      // панель к каталогу (включая сброс seed).
+      if (_override != null) {
+        await userParamOverrideStore.clear(normId);
+        if (!mounted) return;
+        setState(() {
+          _override = null;
+          ActiveModelController.updateSelectedMediaParams(
+            seed: null,
+            clearNulls: true,
+          );
+          _syncDefaultParams();
+        });
+        widget.onSeedChanged?.call(null);
+      }
       return;
     }
     if (_isVideoMode) {
@@ -424,23 +528,35 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
     if (!mounted) return;
     setState(() {
       _override = res;
+      // M2-flow: выбранное значение не сбрасывается молча — остаётся,
+      // пока входит в сохранённый список; на .first (для длительностей —
+      // на дефолт каталога) меняем только когда выбора нет либо он
+      // исчез из нового списка.
       if (res.aspectRatios.isNotEmpty) {
-        _selectedRatio = res.aspectRatios.first;
+        if (!res.aspectRatios.contains(_selectedRatio)) {
+          _selectedRatio = res.aspectRatios.first;
+        }
         widget.onAspectRatioChanged?.call(_selectedRatio);
       }
       final durs = _availableDurations();
       if (durs.isNotEmpty) {
-        _selectedDuration = durs.first;
+        if (_selectedDuration == null || !durs.contains(_selectedDuration)) {
+          _selectedDuration = _catalogDefaultDuration() ?? durs.first;
+        }
         widget.onDurationChanged?.call(_selectedDuration!);
       }
-      final resList = _availableResolutions();
-      if (resList.isNotEmpty) {
-        _selectedResolution = resList.first;
+      if (res.resolutions.isNotEmpty) {
+        if (_selectedResolution == null ||
+            !res.resolutions.contains(_selectedResolution)) {
+          _selectedResolution = res.resolutions.first;
+        }
         widget.onResolutionChanged?.call(_selectedResolution!);
       }
-      final qList = _availableQualities();
-      if (qList.isNotEmpty) {
-        _selectedQuality = qList.first;
+      if (res.qualities.isNotEmpty) {
+        if (_selectedQuality == null ||
+            !res.qualities.contains(_selectedQuality)) {
+          _selectedQuality = res.qualities.first;
+        }
         widget.onQualityChanged?.call(_selectedQuality!);
       }
       ActiveModelController.updateSelectedMediaParams(

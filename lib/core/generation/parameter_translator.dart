@@ -232,8 +232,9 @@ abstract final class ParameterTranslator {
   /// Поля, которых нет в схеме модели ([spec]), не отправляются.
   /// Значения, которых нет в списке допустимых, заменяются на дефолт
   /// (первый элемент каталога) — не первое попавшееся значение контроллера.
-  /// Seed (если задан пользователем) проходит как есть: он не входит в
-  /// списки допустимых значений, а проверяется только на целое >= 0.
+  /// Seed: приоритет — пользователь ([UniversalParams.seed]), фоллбэк —
+  /// [ModelParameters.seed] из merged-спецификации (M2-flow); null —
+  /// ключ 'seed' не создаётся, дефолт не выдумывается.
   static Map<String, dynamic> toImageBody(
     UniversalParams p,
     ModelParameters spec,
@@ -269,10 +270,13 @@ abstract final class ParameterTranslator {
     }
 
     _addQuality(out, p, spec);
-    // M1-manual-params-seed: seed уходит в тело запроса только когда
-    // пользователь его задал; дефолт не выдумывается.
-    if (p.seed != null) {
-      out[ParamKeys.seed] = p.seed!;
+    // M2-flow-catalog-chips-and-seed-restore: seed пользователя имеет
+    // приоритет; если пользователь не задал — берём seed из
+    // merged-спецификации (spec.seed, слитый _mergeFieldLevel из
+    // UserParamOverrideStore). Оба null — ключ не создаётся.
+    final seedChoice = p.seed ?? spec.seed;
+    if (seedChoice != null) {
+      out[ParamKeys.seed] = seedChoice;
     }
     return out;
   }
@@ -282,7 +286,8 @@ abstract final class ParameterTranslator {
   ///
   /// Поля, которых нет в схеме модели, не отправляются; duration берётся
   /// из `defaultValue` каталога (у Seedance это 15), а не из первого
-  /// элемента списка. Seed (если задан пользователем) проходит как есть.
+  /// элемента списка. Seed: приоритет — пользователь ([UniversalParams.seed]),
+  /// фоллбэк — [ModelParameters.seed] из merged-спецификации (M2-flow).
   static Map<String, dynamic> toVideoBody(
     UniversalParams p,
     ModelParameters spec,
@@ -329,10 +334,13 @@ abstract final class ParameterTranslator {
     }
 
     _addQuality(out, p, spec);
-    // M1-manual-params-seed: seed уходит в тело запроса только когда
-    // пользователь его задал; дефолт не выдумывается.
-    if (p.seed != null) {
-      out[ParamKeys.seed] = p.seed!;
+    // M2-flow-catalog-chips-and-seed-restore: seed пользователя имеет
+    // приоритет; если пользователь не задал — берём seed из
+    // merged-спецификации (spec.seed, слитый _mergeFieldLevel из
+    // UserParamOverrideStore). Оба null — ключ не создаётся.
+    final seedChoice = p.seed ?? spec.seed;
+    if (seedChoice != null) {
+      out[ParamKeys.seed] = seedChoice;
     }
     return out;
   }

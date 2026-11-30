@@ -52,10 +52,14 @@ import 'user_param_override_store.dart';
 /// капсула «Мышление» остаётся видимой как DISABLED. Никаких базовых
 /// наборов ['off', 'low', 'medium', 'high'] больше не существует.
 ///
-/// M1-manual-params-seed: seed — параметр, задаваемый ТОЛЬКО
-/// пользователем (лист «Свои параметры модели»); хранится как статика
-/// [selectedSeed] по образцу остальных выбранных медиа-параметров и
-/// сбрасывается при смене модели / переходе на текстовую модель.
+/// M1-manual-params-seed: seed — параметр, задаваемый пользователем
+/// (лист «Свои параметры модели»); хранится как статика [selectedSeed]
+/// по образцу остальных выбранных медиа-параметров.
+/// M2-flow-catalog-chips-and-seed-restore: при разрешении модели
+/// выбранный seed СИНХРОНИЗИРУЕТСЯ из merged-параметров (params.seed —
+/// туда его слил [_mergeFieldLevel] из UserParamOverrideStore):
+/// сохранённый override с seed переживает смену модели и перезапуск
+/// приложения, а не затирается молча.
 class ActiveModelController extends ChangeNotifier {
   /// [SearchCapabilityResolver] пробрасывается снаружи (main.dart /
   /// место создания контроллера); по умолчанию — статический резолвер.
@@ -1065,10 +1069,18 @@ class ActiveModelController extends ChangeNotifier {
         _selectedQuality = null;
       }
 
-      // M1-manual-params-seed: seed задаёт только пользователь
-      // (лист «Свои параметры модели»); при смене модели выбор
-      // сбрасывается вместе с остальными медиа-параметрами.
-      if (modelChanged) _selectedSeed = null;
+      // M2-flow-catalog-chips-and-seed-restore: seed больше не теряется
+      // молча. При смене модели выбранный seed синхронизируется из
+      // merged-параметров (params.seed — туда его уже слил
+      // _mergeFieldLevel из UserParamOverrideStore), поэтому сохранённый
+      // override с seed переживает смену модели и перезапуск приложения.
+      // При повторном резолве той же модели пустой seed подтягивается из
+      // параметров, непустой — не затирается.
+      if (modelChanged) {
+        _selectedSeed = params?.seed;
+      } else if (_selectedSeed == null && params?.seed != null) {
+        _selectedSeed = params?.seed;
+      }
     } else {
       // Текстовая модель: медиа-параметры не применяются — сбрасываем
       // выбранные значения, чтобы они не утекли в следующий запрос.
