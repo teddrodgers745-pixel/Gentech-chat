@@ -16,6 +16,14 @@
 // Приём «нажать кнопку напрямую» (onPressed!) взят из M1-fix-tests:
 // тап по координатам в прокручиваемом модальном листе ненадёжен
 // (прокрутка/барьер/hit-testing), а логика приложения — в onPressed.
+//
+// M2-heal1 (лог упавшего шага 46494310430): M2-T-LAYOUT-ORDER падал
+// на `find.byIcon(Icons.check_rounded), findsNWidgets(2)` — finder
+// находил 3 иконки: две чипс-иконки (size 15) ПЛЮС иконка кнопки
+// «Сохранить» (Icons.check_rounded, size: 20; кнопка есть в дереве
+// независимо от прокрутки — find.byIcon не зависит от hit-testing).
+// Исправление: finder уточнён по размеру чипс-иконки (15) — ровно
+// тот виджет, который рисует подсветку чипсов.
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -85,6 +93,13 @@ TextField _fieldByLabel(WidgetTester tester, String label) {
 Finder _chip(String value) =>
     find.byWidgetPredicate((w) => w is Text && w.data == value);
 
+/// Иконка подсветки чипса: Icons.check_rounded размера 15 (в чипсах).
+/// Голый find.byIcon недостаточен: иконка кнопки «Сохранить» — тот же
+/// Icons.check_rounded, но size 20 (M2-heal1, лог 46494310430).
+Finder _chipCheckIcon() => find.byWidgetPredicate(
+      (w) => w is Icon && w.icon == Icons.check_rounded && w.size == 15,
+    );
+
 void main() {
   setUp(() {
     SharedPreferences.setMockInitialValues(<String, Object>{});
@@ -108,7 +123,9 @@ void main() {
     expect(chip169, findsOneWidget);
     // Подсветка честная по токенам: поле со списком '16:9, 9:16, auto'
     // подсвечивает оба чипса каталога (16:9 и 9:16), а не «никакой».
-    expect(find.byIcon(Icons.check_rounded), findsNWidgets(2));
+    // M2-heal1: finder уточнён до чипс-иконок (size 15) — иначе
+    // находится и иконка кнопки «Сохранить» (тот же символ, size 20).
+    expect(_chipCheckIcon(), findsNWidgets(2));
     final ratiosTop = tester.getTopLeft(find.byWidget(ratiosField)).dy;
     final chipTop = tester.getTopLeft(chip169).dy;
     final chipBottom = tester.getBottomRight(chip169).dy;
