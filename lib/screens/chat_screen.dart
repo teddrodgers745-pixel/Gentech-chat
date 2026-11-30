@@ -20,6 +20,7 @@ import '../models/model_config.dart';
 import '../models/tool.dart';
 import '../core/generation/active_jobs_store.dart';
 import '../core/generation/active_model_controller.dart';
+import '../core/generation/async_job_executor.dart';
 import '../core/generation/search_capability_resolver.dart';
 import '../core/generation/generation_event.dart';
 import '../core/models/gen_error.dart';
@@ -77,6 +78,438 @@ class _RetryConn {
   });
 }
 
+// ---------- V7-2: жизненный цикл видео-задач (чат) ----------
+
+/// Фасад генерации: видео-модели идут через него (асинхронные задачи).
+///
+/// V7-2: сервис поднят с поля состояния `_ChatScreenState` на верхний
+/// уровень библиотеки — авто-возобновление живых задач при возврате
+/// приложения из фона, восстановление после перезапуска и генерация
+/// в самом чате обязаны использовать один и тот же сервис (и один
+/// счётчик отмен), иначе подписка восстановления не видела бы задач,
+/// опрашиваемых чатом.
+final GenerationService _genService = GenerationService();
+
+/// Подписка на восстановленные/возобновлённые задачи (после
+/// перезапуска приложения либо после возврата из фона).
+StreamSubscription<GenerationEvent>? _restoreSub;
+
+/// Запускает (перезапускает) подписку на восстановление живых задач.
+/// Публичная точка входа: используется состоянием чата (холодный
+/// старт) и авто-возобновлением при возврате из фона (V7-2), а также
+/// живыми тестами V7-T-*.
+void startRestoreSubscription() {
+  _restoreSub?.cancel();
+  _restoreSub = _genService.restorePendingJobs().listen(_onRestoredEvent);
+}
+
+/// Отменяет подписку на восстановление (при закрытии экрана чата).
+void cancelRestoreSubscription() {
+  _restoreSub?.cancel();
+  _restoreSub = null;
+}
+
+void _onRestoredEvent(GenerationEvent ev) {
+  unawaited(handleRestoredJobEvent(ev));
+}
+
+/// V7-2: авто-возобновление живых видео-задач при возврате приложения
+/// на передний план. Вызывается из
+/// `_ChatScreenState.didChangeAppLifecycleState(AppLifecycleState.resumed)`
+/// и живым тестом V7-T-RESUME-AUTO.
+///
+/// Для каждой записи [ActiveJobsStore], которая сейчас НЕ опрашивается
+/// живым исполнителем ([AsyncJobExecutor.isJobActive]):
+///  - карточка ошибки `status_unknown` (JobStatusUnknown) в чате
+///    автоматически сменяется на PendingPart «Генерация видео»,
+///    errorCode/errorText очищаются и сохраняются в хранилище;
+///  - потерянная карточка ожидания (без PendingPart) восстанавливается.
+/// Затем подписка восстановления перезапускается — задача продолжает
+/// опрос БЕЗ ручного «Повторить» и БЕЗ нового POST /v1/media.
+Future<void> resumePendingVideoJobsOnForeground() async {
+  List<AsyncJobRecord> jobs;
+  try {
+    jobs = await ActiveJobsStore.instance.loadAll();
+  } catch (_) {
+    // Хранилище задач недоступно — ремонтовать нечем; перезапуск
+    // подписки всё равно безопасен.
+    startRestoreSubscription();
+    return;
+  }
+  for (final record in jobs) {
+    final id = record.jobId.trim();
+    if (id.isEmpty) continue;
+    // Задача уже опрашивается в текущем процессе — второй поллер не
+    // запускаем (V7-1: V7-T-NO-DOUBLE-POLLER).
+    if (AsyncJobExecutor.isJobActive(id)) continue;
+    await repairStalledVideoJob(id);
+  }
+  startRestoreSubscription();
+}
+
+/// Ремонтирует карточку видео-задачи [jobId] в чате: карточка ошибки
+/// `status_unknown` либо отсутствующая карточка ожидания заменяется
+/// PendingPart с jobId, код/текст ошибки очищаются, изменения
+/// сохраняются в хранилище. false — чат не изменился (задача уже
+/// завершена, фатальная ошибка либо карточка уже ожидает).
+Future<bool> repairStalledVideoJob(String jobId) async {
+  final id = jobId.trim();
+  if (id.isEmpty) return false;
+  for (final chat in store.chats) {
+    for (int i = 0; i < chat.messages.length; i++) {
+      final m = chat.messages[i];
+      if (m.role != 'user') continue;
+      final snap = m.generationSnapshot;
+      if (snap == null || snap.jobId.trim() != id) continue;
+
+      final ChatMessage? reply;
+      if (i + 1 < chat.messages.length &&
+          chat.messages[i + 1].role == 'assistant') {
+        reply = chat.messages[i + 1];
+      } else {
+        reply = null;
+      }
+      if (reply == null) {
+        // Карточки-ответа нет вовсе — восстановит её _restorePendingForJob.
+        await _restorePendingForJob(id, (_, __, ___) {});
+        return true;
+      }
+
+      final hasPending = reply.parts.any((p) => p is PendingPart);
+      if (hasPending) {
+        // Карточка уже ожидает: возможно, рядом осталась карточка ошибки.
+        if (reply.errorCode.trim().isNotEmpty) {
+          reply
+            ..errorCode = ''
+            ..errorText = '';
+          store.touch(chat);
+          await store.save();
+          return true;
+        }
+        return false;
+      }
+      // Завершённый результат не трогаем: видео/картинка/текст уже в чате.
+      final finished =
+          reply.parts.any((p) => p is VideoPart || p is ImagePart) ||
+              reply.content.trim().isNotEmpty;
+      if (finished) return false;
+      final code = reply.errorCode.trim();
+      // Фатальную карточку ошибки не затираем — она честная.
+      if (code.isNotEmpty && code != 'status_unknown') return false;
+      reply.parts.add(PendingPart(
+        name: 'Генерация видео',
+        jobId: id,
+        indeterminate: true,
+      ));
+      reply
+        ..errorCode = ''
+        ..errorText = '';
+      store.touch(chat);
+      await store.save();
+      return true;
+    }
+  }
+  return false;
+}
+
+/// События восстановленных/возобновлённых задач применяются к
+/// сообщениям чата. Публичная точка входа: её использует и подписка
+/// восстановления (startRestoreSubscription), и живые тесты V7-T-*.
+///
+/// Прогресс доставляется с indeterminate и диагностикой (R6, п.8):
+/// придуманный процент не выдаётся за процент провайдера.
+///
+/// V7-2, ключевые различия с прежней версией:
+///  - GenCompleted / GenerationFailure вызывают store.touch для
+///    затронутого чата — ListenableBuilder перестраивает чат СРАЗУ
+///    при смене PendingPart → VideoPart, а не только после закрытия
+///    потока (старый симптом «результат появляется после Настроек»);
+///  - GenerationFailure с JobStatusUnknown НЕ превращается в карточку
+///    ошибки: задача жива, PendingPart удерживается/восстанавливается,
+///    jobId сохраняется в снимке (повтор продолжит опрос той же
+///    задачи без нового списания);
+///  - фатальная ошибка (и отмена) удаляет jobId из снимка: «Повторить»
+///    создаст новую задачу, а не будет опрашивать мёртвую.
+Future<void> handleRestoredJobEvent(GenerationEvent ev) async {
+  if (ev is GenCompleted) {
+    _clearJobIdInSnapshot(ev.jobId);
+    final cost = ev.cost;
+    final touched = await _applyToJobParts(ev.jobId, (m, idx, part) {
+      final path = ev.localPath.trim();
+      // J1-media-cost: фактическая стоимость генерации сохраняется
+      // в медиа-части и показывается под видео.
+      m.parts[idx] = path.isNotEmpty
+          ? VideoPart.fromPath(path, cost: cost)
+          : VideoPart.fromUrl(ev.remoteUrl, cost: cost);
+    });
+    if (touched != null) {
+      store.touch(touched);
+      await store.save();
+    }
+  } else if (ev is GenProgress) {
+    await _applyToJobParts(ev.jobId, (m, idx, part) {
+      m.parts[idx] = PendingPart(
+        name: part.name,
+        localPath: part.localPath,
+        jobId: part.jobId,
+        progress: ev.percent,
+        indeterminate: ev.indeterminate,
+        debugSnippets: ev.debugSnippets ?? part.debugSnippets,
+        debugLogPath: ev.debugLogPath ?? part.debugLogPath,
+      );
+    });
+  } else if (ev is SourcesReceived) {
+    if (_applySourcesToLatestPending(ev.sources)) {
+      await store.save();
+    }
+  } else if (ev is GenerationFailure) {
+    if (ev.error is JobStatusUnknown) {
+      // V7-2: транзиентная сетевая ошибка ОПРОСА — задача жива у
+      // провайдера. Карточку ошибки не ставим: PendingPart
+      // удерживается/восстанавливается, jobId остаётся в снимке.
+      final touched = await _applyToJobParts(ev.jobId, (m, idx, part) {
+        m
+          ..errorCode = ''
+          ..errorText = '';
+      });
+      if (touched != null) {
+        store.touch(touched);
+        await store.save();
+      }
+    } else {
+      final cancelled = ev.error.message.contains('отменена');
+      final touched = await _applyToJobParts(ev.jobId, (m, idx, part) {
+        m.parts.removeAt(idx);
+        if (!cancelled) {
+          m
+            ..errorCode = ev.error.code
+            ..errorText = GenErrorMapper.detailsOf(ev.error);
+        }
+      });
+      // V7-2: фатальная ошибка (и отмена) — задача мертва на сервере,
+      // запись из ActiveJobsStore удалена исполнителем. jobId из
+      // снимка убираем, чтобы «Повторить» создал НОВУЮ задачу, а не
+      // опрашивал мёртвую (раньше jobId оставался навсегда).
+      _clearJobIdInSnapshot(ev.jobId);
+      if (touched != null) {
+        store.touch(touched);
+        await store.save();
+      }
+    }
+  }
+}
+
+/// Находит первое PendingPart с данным jobId во всех чатах
+/// и применяет к нему [apply]. Возвращает затронутый чат (для
+/// store.touch) либо null, если задача не найдена. Если прямого
+/// совпадения нет (карточка была сохранена с пустым jobId либо не
+/// сохранена вовсе — приложение убито до первого сохранения),
+/// карточка восстанавливается fallback-ом [_restorePendingForJob]
+/// (F1-seedance-restore): поиск по снимку запроса либо по модели
+/// и промпту записи ActiveJobsStore.
+Future<Chat?> _applyToJobParts(
+  String jobId,
+  void Function(ChatMessage m, int idx, PendingPart part) apply,
+) async {
+  final id = jobId.trim();
+  if (id.isEmpty) return null;
+  for (final chat in store.chats) {
+    for (final m in chat.messages) {
+      for (int i = 0; i < m.parts.length; i++) {
+        final part = m.parts[i];
+        if (part is PendingPart && part.jobId == id) {
+          apply(m, i, part);
+          return chat;
+        }
+      }
+    }
+  }
+  return _restorePendingForJob(id, apply);
+}
+
+/// F1-seedance-restore: восстановление потерянной карточки генерации.
+/// Прямого PendingPart с jobId нет, поэтому задача ищется по снимку
+/// пользователя (generationSnapshot.jobId == id) либо по модели и промпту
+/// живой записи [ActiveJobsStore]. В найденном ответе ассистента
+/// восстанавливается (либо создаётся) PendingPart «Генерация видео»
+/// с indeterminate, после чего выполняется [apply]
+/// (прогресс/замена/снятие). Возвращает затронутый чат либо null.
+///
+/// V7-2: восстановление снимает карточку ошибки (errorCode/errorText)
+/// и гарантирует привязку jobId в снимке — очищенные поля и привязка
+/// сохраняются в SharedPreferences через store.save().
+Future<Chat?> _restorePendingForJob(
+  String id,
+  void Function(ChatMessage m, int idx, PendingPart part) apply,
+) async {
+  String model = '';
+  String prompt = '';
+  try {
+    final jobs = await ActiveJobsStore.instance.loadAll();
+    for (final r in jobs) {
+      if (r.jobId.trim() == id) {
+        model = r.model.trim();
+        prompt = r.prompt.trim();
+        break;
+      }
+    }
+  } catch (_) {
+    // Хранилище задач недоступно — остаётся только поиск по снимку.
+  }
+
+  for (final chat in store.chats) {
+    for (int i = 0; i < chat.messages.length; i++) {
+      final m = chat.messages[i];
+      if (m.role != 'user') continue;
+      final snap = m.generationSnapshot;
+      if (snap == null) continue;
+      final snapJob = snap.jobId.trim();
+      final matchesJob = snapJob == id;
+      final matchesMeta = snapJob.isEmpty &&
+          model.isNotEmpty &&
+          snap.modelId.trim() == model &&
+          snap.prompt.trim() == prompt;
+      if (!matchesJob && !matchesMeta) continue;
+
+      // Ответ ассистента следом за запросом — карточка генерации.
+      // F1-seedance-restore-heal1: раньше здесь был цикл
+      // `for (int j = i + 1; j < chat.messages.length; j++)`, тело
+      // которого ВСЕГДА завершалось break на первой итерации —
+      // инкремент j++ был недостижим (анализатор: dead_code).
+      // Прямая проверка следующего сообщения сохраняет поведение
+      // без мёртвого кода.
+      ChatMessage? reply;
+      if (i + 1 < chat.messages.length &&
+          chat.messages[i + 1].role == 'assistant') {
+        reply = chat.messages[i + 1];
+      }
+      final pending = PendingPart(
+        name: 'Генерация видео',
+        jobId: id,
+        indeterminate: true,
+      );
+      int partIdx;
+      if (reply == null) {
+        // Карточки нет вовсе: создаём сообщение-ответ с карточкой.
+        reply = ChatMessage(id: newId(), role: 'assistant');
+        reply.parts.add(pending);
+        chat.messages.insert(i + 1, reply);
+        partIdx = 0;
+      } else {
+        // Восстанавливаем существующую карточку: заменяем первую
+        // PendingPart (в том числе сохранённую с пустым jobId).
+        final existing =
+            reply.parts.indexWhere((p) => p is PendingPart);
+        if (existing >= 0) {
+          reply.parts[existing] = pending;
+          partIdx = existing;
+        } else {
+          reply.parts.add(pending);
+          partIdx = reply.parts.length - 1;
+        }
+      }
+      if (snapJob.isEmpty) snap.jobId = id;
+      // V7-2: восстановленная карточка ожидания несовместима с
+      // карточкой ошибки — снимаем её (фатальная ошибка, если она
+      // придёт следом, снова выставит код и текст).
+      reply
+        ..errorCode = ''
+        ..errorText = '';
+      store.touch(chat);
+      unawaited(store.save());
+      apply(reply, partIdx, pending);
+      return chat;
+    }
+  }
+  return null;
+}
+
+/// Добавляет источники в [target], отбрасывая пустые строки и дубликаты.
+void _mergeSources(List<String> target, Iterable<String> incoming) {
+  for (final raw in incoming) {
+    final url = raw.trim();
+    if (url.isEmpty) continue;
+    if (!target.contains(url)) target.add(url);
+  }
+}
+
+/// Прикрепляет источники к сообщению [reply] в TextPart.
+/// Существующие TextPart (например, со стоимостью) сохраняются,
+/// источники объединяются без дублей.
+void _attachSourcesToReply(
+  ChatMessage reply,
+  Iterable<String> sources,
+) {
+  final merged = <String>[];
+  for (final part in reply.parts) {
+    if (part is TextPart) _mergeSources(merged, part.sources);
+  }
+  _mergeSources(merged, sources);
+  if (merged.isEmpty) return;
+
+  for (int i = 0; i < reply.parts.length; i++) {
+    final part = reply.parts[i];
+    if (part is TextPart) {
+      reply.parts[i] = TextPart(
+        part.text,
+        cost: part.cost,
+        sources: List<String>.of(merged),
+      );
+      // Один и тот же URL не должен дублироваться в разных TextPart.
+      for (int j = 0; j < reply.parts.length; j++) {
+        if (j == i) continue;
+        final other = reply.parts[j];
+        if (other is TextPart && other.sources.isNotEmpty) {
+          reply.parts[j] = TextPart(
+            other.text,
+            cost: other.cost,
+            sources: const <String>[],
+          );
+        }
+      }
+      return;
+    }
+  }
+  reply.parts.add(TextPart('', sources: List<String>.of(merged)));
+}
+
+/// Источники восстановления не несут jobId, поэтому прикрепляем их
+/// к самому свежему сообщению с ожидающей задачей.
+bool _applySourcesToLatestPending(Iterable<String> sources) {
+  final merged = <String>[];
+  _mergeSources(merged, sources);
+  if (merged.isEmpty) return false;
+  for (final chat in store.chats) {
+    for (int i = chat.messages.length - 1; i >= 0; i--) {
+      final m = chat.messages[i];
+      if (m.role != 'assistant') continue;
+      if (m.parts.any((p) => p is PendingPart)) {
+        _attachSourcesToReply(m, merged);
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/// Сбрасывает jobId в снимке запроса после успешного завершения либо
+/// фатальной ошибки: повтор завершённой/мёртвой задачи должен
+/// создавать новую, а не возобновлять старую.
+void _clearJobIdInSnapshot(String jobId) {
+  final id = jobId.trim();
+  if (id.isEmpty) return;
+  for (final chat in store.chats) {
+    for (final m in chat.messages) {
+      final snap = m.generationSnapshot;
+      if (snap != null && snap.jobId == id) {
+        snap.jobId = '';
+      }
+    }
+  }
+}
+
+// ---------- экран чата ----------
+
 class ChatScreen extends StatefulWidget {
   const ChatScreen({super.key});
 
@@ -84,7 +517,7 @@ class ChatScreen extends StatefulWidget {
   State<ChatScreen> createState() => _ChatScreenState();
 }
 
-class _ChatScreenState extends State<ChatScreen> {
+class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   final TextEditingController _input = TextEditingController();
   final ScrollController _scroll = ScrollController();
   final ChatService _chatService = ChatService();
@@ -128,11 +561,10 @@ class _ChatScreenState extends State<ChatScreen> {
   /// Активный исполнитель генерации изображений (для кнопки «стоп»).
   ImagesApiExecutor? _imageExecutor;
 
-  /// Фасад генерации: видео-модели идут через него (асинхронные задачи).
-  final GenerationService _genService = GenerationService();
-
-  /// Подписка на восстановленные задачи (после перезапуска приложения).
-  StreamSubscription<GenerationEvent>? _restoreSub;
+  /// V7-2: фасад генерации (`_genService`) и подписка восстановления
+  /// (`_restoreSub`) подняты на верхний уровень библиотеки (см. начало
+  /// файла) — авто-возобновление при возврате из фона и живые тесты
+  /// V7-T-* используют те же объекты, что и сам чат.
 
   /// Вложения, ожидающие отправки (файлы и картинки) со статусами
   /// обработки: сжатие изображений выполняется в изоляте.
@@ -221,6 +653,10 @@ class _ChatScreenState extends State<ChatScreen> {
   @override
   void initState() {
     super.initState();
+    // V7-2: наблюдаем жизненный цикл приложения — при возврате из фона
+    // живые видео-задачи возобновляются автоматически (без карточки
+    // ошибки и без ручного «Повторить»).
+    WidgetsBinding.instance.addObserver(this);
     // Умный автоскролл: следим, находится ли пользователь у нижнего края.
     _scroll.addListener(_onScroll);
     // F1-seedance-restore: восстановление незавершённых видео-задач
@@ -232,8 +668,7 @@ class _ChatScreenState extends State<ChatScreen> {
     // из ActiveJobsStore.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || _restoreSub != null) return;
-      _restoreSub =
-          _genService.restorePendingJobs().listen(_onRestoredEvent);
+      startRestoreSubscription();
     });
     // Контроллер возможностей активной модели: параметры, vision, reasoning.
     _overrideStore = UserParamOverrideStore();
@@ -301,10 +736,11 @@ class _ChatScreenState extends State<ChatScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     settings.removeListener(_onConfigChanged);
     presets.removeListener(_onConfigChanged);
     _activeModel.dispose();
-    _restoreSub?.cancel();
+    cancelRestoreSubscription();
     _uiTimer?.cancel();
     _imageExecutor?.cancel();
     _chatService.cancel();
@@ -316,259 +752,20 @@ class _ChatScreenState extends State<ChatScreen> {
     super.dispose();
   }
 
-  // ---------- восстановление видео-задач ----------
-
-  /// События восстановленных задач: обновление прогресса в карточке
-  /// PendingPart, замена её на VideoPart при успехе, снятие при ошибке.
-  /// Прогресс доставляется с indeterminate и диагностикой (R6, п.8):
-  /// придуманный процент не выдаётся за процент провайдера.
-  void _onRestoredEvent(GenerationEvent ev) {
-    unawaited(_handleRestoredEvent(ev));
+  /// V7-2: возврат приложения на передний план возобновляет живые
+  /// видео-задачи без ручного «Повторить»: ремонт карточек ошибок
+  /// status_unknown, восстановление PendingPart и перезапуск опроса
+  /// через restorePendingJobs (V7-T-RESUME-AUTO).
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(_resumePendingVideoJobsOnForeground());
+    }
   }
 
-  Future<void> _handleRestoredEvent(GenerationEvent ev) async {
-    if (ev is GenCompleted) {
-      _clearJobIdInSnapshot(ev.jobId);
-      final cost = ev.cost;
-      await _applyToJobParts(ev.jobId, (m, idx, part) {
-        final path = ev.localPath.trim();
-        // J1-media-cost: фактическая стоимость генерации сохраняется
-        // в медиа-части и показывается под видео.
-        m.parts[idx] = path.isNotEmpty
-            ? VideoPart.fromPath(path, cost: cost)
-            : VideoPart.fromUrl(ev.remoteUrl, cost: cost);
-      });
-      store.save();
-    } else if (ev is GenProgress) {
-      await _applyToJobParts(ev.jobId, (m, idx, part) {
-        m.parts[idx] = PendingPart(
-          name: part.name,
-          localPath: part.localPath,
-          jobId: part.jobId,
-          progress: ev.percent,
-          indeterminate: ev.indeterminate,
-          debugSnippets: ev.debugSnippets ?? part.debugSnippets,
-          debugLogPath: ev.debugLogPath ?? part.debugLogPath,
-        );
-      });
-    } else if (ev is SourcesReceived) {
-      if (_applySourcesToLatestPending(ev.sources)) {
-        store.save();
-      }
-    } else if (ev is GenerationFailure) {
-      if (ev.error.message.contains('отменена')) {
-        await _applyToJobParts(
-          ev.jobId,
-          (m, idx, part) => m.parts.removeAt(idx),
-        );
-      } else {
-        await _applyToJobParts(ev.jobId, (m, idx, part) {
-          m.parts.removeAt(idx);
-          m
-            ..errorCode = ev.error.code
-            ..errorText = GenErrorMapper.detailsOf(ev.error);
-        });
-      }
-      store.save();
-    }
+  Future<void> _resumePendingVideoJobsOnForeground() async {
+    await resumePendingVideoJobsOnForeground();
     if (mounted) setState(() {});
-  }
-
-  /// Находит первое PendingPart с данным jobId во всех чатах
-  /// и применяет к нему [apply]. Если прямого совпадения нет (карточка
-  /// была сохранена с пустым jobId либо не сохранена вовсе — приложение
-  /// убито до первого сохранения), карточка восстанавливается
-  /// fallback-ом [_restorePendingForJob] (F1-seedance-restore): поиск
-  /// по снимку запроса либо по модели и промпту записи ActiveJobsStore.
-  Future<void> _applyToJobParts(
-    String jobId,
-    void Function(ChatMessage m, int idx, PendingPart part) apply,
-  ) async {
-    final id = jobId.trim();
-    if (id.isEmpty) return;
-    for (final chat in store.chats) {
-      for (final m in chat.messages) {
-        for (int i = 0; i < m.parts.length; i++) {
-          final part = m.parts[i];
-          if (part is PendingPart && part.jobId == id) {
-            apply(m, i, part);
-            return;
-          }
-        }
-      }
-    }
-    await _restorePendingForJob(id, apply);
-  }
-
-  /// F1-seedance-restore: восстановление потерянной карточки генерации.
-  /// Прямого PendingPart с jobId нет, поэтому задача ищется по снимку
-  /// пользователя (generationSnapshot.jobId == id) либо по модели и промпту
-  /// живой записи [ActiveJobsStore]. В найденном ответе ассистента
-  /// восстанавливается (либо создаётся) PendingPart «Генерация видео»
-  /// с indeterminate, после чего выполняется [apply]
-  /// (прогресс/замена/снятие).
-  Future<bool> _restorePendingForJob(
-    String id,
-    void Function(ChatMessage m, int idx, PendingPart part) apply,
-  ) async {
-    String model = '';
-    String prompt = '';
-    try {
-      final jobs = await ActiveJobsStore.instance.loadAll();
-      for (final r in jobs) {
-        if (r.jobId.trim() == id) {
-          model = r.model.trim();
-          prompt = r.prompt.trim();
-          break;
-        }
-      }
-    } catch (_) {
-      // Хранилище задач недоступно — остаётся только поиск по снимку.
-    }
-
-    for (final chat in store.chats) {
-      for (int i = 0; i < chat.messages.length; i++) {
-        final m = chat.messages[i];
-        if (m.role != 'user') continue;
-        final snap = m.generationSnapshot;
-        if (snap == null) continue;
-        final snapJob = snap.jobId.trim();
-        final matchesJob = snapJob == id;
-        final matchesMeta = snapJob.isEmpty &&
-            model.isNotEmpty &&
-            snap.modelId.trim() == model &&
-            snap.prompt.trim() == prompt;
-        if (!matchesJob && !matchesMeta) continue;
-
-        // Ответ ассистента следом за запросом — карточка генерации.
-        // F1-seedance-restore-heal1: раньше здесь был цикл
-        // `for (int j = i + 1; j < chat.messages.length; j++)`, тело
-        // которого ВСЕГДА завершалось break на первой итерации —
-        // инкремент j++ был недостижим (анализатор: dead_code).
-        // Прямая проверка следующего сообщения сохраняет поведение
-        // без мёртвого кода.
-        ChatMessage? reply;
-        if (i + 1 < chat.messages.length &&
-            chat.messages[i + 1].role == 'assistant') {
-          reply = chat.messages[i + 1];
-        }
-        final pending = PendingPart(
-          name: 'Генерация видео',
-          jobId: id,
-          indeterminate: true,
-        );
-        int partIdx;
-        if (reply == null) {
-          // Карточки нет вовсе: создаём сообщение-ответ с карточкой.
-          reply = ChatMessage(id: newId(), role: 'assistant');
-          reply.parts.add(pending);
-          chat.messages.insert(i + 1, reply);
-          partIdx = 0;
-        } else {
-          // Восстанавливаем существующую карточку: заменяем первую
-          // PendingPart (в том числе сохранённую с пустым jobId).
-          final existing =
-              reply.parts.indexWhere((p) => p is PendingPart);
-          if (existing >= 0) {
-            reply.parts[existing] = pending;
-            partIdx = existing;
-          } else {
-            reply.parts.add(pending);
-            partIdx = reply.parts.length - 1;
-          }
-        }
-        if (snapJob.isEmpty) snap.jobId = id;
-        store.touch(chat);
-        unawaited(store.save());
-        apply(reply, partIdx, pending);
-        return true;
-      }
-    }
-    return false;
-  }
-
-  /// Добавляет источники в [target], отбрасывая пустые строки и дубликаты.
-  static void _mergeSources(List<String> target, Iterable<String> incoming) {
-    for (final raw in incoming) {
-      final url = raw.trim();
-      if (url.isEmpty) continue;
-      if (!target.contains(url)) target.add(url);
-    }
-  }
-
-  /// Прикрепляет источники к сообщению [reply] в TextPart.
-  /// Существующие TextPart (например, со стоимостью) сохраняются,
-  /// источники объединяются без дублей.
-  static void _attachSourcesToReply(
-    ChatMessage reply,
-    Iterable<String> sources,
-  ) {
-    final merged = <String>[];
-    for (final part in reply.parts) {
-      if (part is TextPart) _mergeSources(merged, part.sources);
-    }
-    _mergeSources(merged, sources);
-    if (merged.isEmpty) return;
-
-    for (int i = 0; i < reply.parts.length; i++) {
-      final part = reply.parts[i];
-      if (part is TextPart) {
-        reply.parts[i] = TextPart(
-          part.text,
-          cost: part.cost,
-          sources: List<String>.of(merged),
-        );
-        // Один и тот же URL не должен дублироваться в разных TextPart.
-        for (int j = 0; j < reply.parts.length; j++) {
-          if (j == i) continue;
-          final other = reply.parts[j];
-          if (other is TextPart && other.sources.isNotEmpty) {
-            reply.parts[j] = TextPart(
-              other.text,
-              cost: other.cost,
-              sources: const <String>[],
-            );
-          }
-        }
-        return;
-      }
-    }
-    reply.parts.add(TextPart('', sources: List<String>.of(merged)));
-  }
-
-  /// Источники восстановления не несут jobId, поэтому прикрепляем их
-  /// к самому свежему сообщению с ожидающей задачей.
-  bool _applySourcesToLatestPending(Iterable<String> sources) {
-    final merged = <String>[];
-    _mergeSources(merged, sources);
-    if (merged.isEmpty) return false;
-    for (final chat in store.chats) {
-      for (int i = chat.messages.length - 1; i >= 0; i--) {
-        final m = chat.messages[i];
-        if (m.role != 'assistant') continue;
-        if (m.parts.any((p) => p is PendingPart)) {
-          _attachSourcesToReply(m, merged);
-          return true;
-        }
-      }
-    }
-    return false;
-  }
-
-  /// Сбрасывает jobId в снимке запроса после успешного завершения:
-  /// повтор завершённой задачи должен создавать новую, а не
-  /// возобновлять уже готовую.
-  void _clearJobIdInSnapshot(String jobId) {
-    final id = jobId.trim();
-    if (id.isEmpty) return;
-    for (final chat in store.chats) {
-      for (final m in chat.messages) {
-        final snap = m.generationSnapshot;
-        if (snap != null && snap.jobId == id) {
-          snap.jobId = '';
-        }
-      }
-    }
   }
 
   // ---------- щипок ----------
@@ -1516,6 +1713,11 @@ class _ChatScreenState extends State<ChatScreen> {
                   ? VideoPart.fromPath(path, cost: cost)
                   : VideoPart.fromUrl(ev.remoteUrl, cost: cost),
             );
+          // V7-2: смена PendingPart → VideoPart должна мгновенно
+          // перестроить чат — store.touch уведомляет ListenableBuilder,
+          // не дожидаясь закрытия потока и финального save()
+          // (старый симптом «результат появляется только после Настроек»).
+          store.touch(chat);
         } else if (ev is GenerationFailure) {
           // F1-retry-resume: различаем две принципиально разные ошибки.
           // 1) Транзиентная сетевая ошибка ОПРОСА (JobStatusUnknown):
@@ -2630,7 +2832,7 @@ class _ChatScreenState extends State<ChatScreen> {
                     avatar: Icon(Icons.tune, size: 16, color: p.accent),
                     label: Text(
                       'Параметры',
-                      style: TextStyle(fontSize: 12, color: p.accent),
+                      style: TextStyle(fontSize: 16, color: p.accent),
                     ),
                     backgroundColor: p.surface,
                     side: BorderSide(color: p.accent.withValues(alpha: 0.4)),
