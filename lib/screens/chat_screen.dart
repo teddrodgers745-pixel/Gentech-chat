@@ -264,9 +264,9 @@ Future<void> resumePendingVideoJobsOnForeground() async {
 /// I2-image-restore-chat) в чате: карточка ошибки `status_unknown`
 /// либо отсутствующая карточка ожидания заменяется PendingPart с jobId
 /// (имя — по виду задачи: «Генерация видео» либо «Создание
-/// изображения»), код/текст ошибки очищаются, изменения сохраняются
-/// в хранилище. false — чат не изменился (задача уже завершена,
-/// фатальная ошибка либо карточка уже ожидает).
+/// изображения»), код/текст ошибки очищаются, изменения
+/// сохраняются в хранилище. false — чат не изменился (задача уже
+/// завершена, фатальная ошибка либо карточка уже ожидает).
 Future<bool> repairStalledVideoJob(String jobId) async {
   final id = jobId.trim();
   if (id.isEmpty) return false;
@@ -3168,9 +3168,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                       backgroundColor: p.accent,
                       foregroundColor: Colors.white,
                     ),
-                  );
-                },
-              ),
+                  ),
+                );
+              },
             ),
             const SizedBox(height: 20),
             Wrap(

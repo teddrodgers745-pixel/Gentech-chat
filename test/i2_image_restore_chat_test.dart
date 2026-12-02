@@ -8,8 +8,10 @@
 // API → ответ (GenCompleted kind=image) → handleRestoredJobEvent →
 // ImagePart в чате.
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -73,8 +75,6 @@ class _I2MediaServer {
   int fileGets = 0;
 
   final List<String> _paths = <String>[];
-
-  bool _completed = false;
 
   Future<HttpClientResponse> respond(String method, Uri uri) async {
     _paths.add('$method $uri');
@@ -252,7 +252,7 @@ class _I2FakeRequest implements HttpClientRequest {
   void write(Object? object) {}
 
   @override
-  void writeln(Object? object) {}
+  void writeln([Object? object]) {}
 
   @override
   void add(List<int> bytes) {}

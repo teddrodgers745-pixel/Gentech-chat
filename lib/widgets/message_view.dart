@@ -1570,7 +1570,7 @@ class _PartPending extends StatelessWidget {
                 alignment: Alignment.centerLeft,
                 child: TextButton.icon(
                   key: ValueKey('pending_resume_${part.jobId}'),
-                  onPressed: () => resumeCallback!(part.jobId),
+                  onPressed: () => resumeCallback(part.jobId),
                   icon: const Icon(Icons.refresh_rounded, size: 18),
                   label: const Text('Повторить'),
                   style: TextButton.styleFrom(
