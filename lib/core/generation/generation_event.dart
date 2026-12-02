@@ -117,10 +117,19 @@ class GenCompleted extends GenerationEvent {
   /// не подменяется нулём, интерфейс показывает «Стоимость неизвестна».
   final MessageCost? cost;
 
+  /// Вид задачи ('image' | 'video', '' — не указан).
+  ///
+  /// I1-image-job-persistence: GenCompleted от возобновлённой картинки
+  /// ОБЯЗАН донести до чата вид задачи — медиа-часть должна получить
+  /// картинку (ImagePart), а не видео. '' трактуется как видео:
+  /// все существующие потребители продолжают работать как раньше.
+  final String kind;
+
   const GenCompleted({
     required this.jobId,
     this.localPath = '',
     this.remoteUrl = '',
     this.cost,
+    this.kind = '',
   });
 }

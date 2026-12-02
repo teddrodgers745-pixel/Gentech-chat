@@ -4,12 +4,25 @@ import 'dart:convert';
 
 import 'package:shared_preferences/shared_preferences.dart';
 
-/// Запись асинхронной задачи генерации (видео), которая переживает
-/// перезапуск приложения: идентификатор задачи у провайдера, адрес
-/// и ключ провайдера, модель, промпт и текущий прогресс. Хранится
+/// Запись асинхронной задачи генерации (видео или изображения), которая
+/// переживает перезапуск приложения: идентификатор задачи у провайдера,
+/// адрес и ключ провайдера, модель, промпт и текущий прогресс. Хранится
 /// в SharedPreferences, чтобы после перезапуска опрос можно было
 /// продолжить с того же места.
 class AsyncJobRecord {
+  /// Вид задачи: генерация изображения (I1-image-job-persistence).
+  static const String kindImage = 'image';
+
+  /// Вид задачи: видео. Значение по умолчанию — записи без kind
+  /// (старый формат SharedPreferences) читаются как видео.
+  static const String kindVideo = 'video';
+
+  /// Вид задачи ('image' | 'video').
+  ///
+  /// I1-image-job-persistence: старые записи БЕЗ kind читаются как
+  /// 'video' — обратная совместимость, видео не ломается.
+  final String kind;
+
   /// Идентификатор задачи у провайдера.
   final String jobId;
 
@@ -32,6 +45,7 @@ class AsyncJobRecord {
   final DateTime createdAt;
 
   AsyncJobRecord({
+    this.kind = kindVideo,
     required this.jobId,
     required this.baseUrl,
     required this.apiKey,
@@ -42,6 +56,7 @@ class AsyncJobRecord {
   }) : createdAt = createdAt ?? DateTime.now();
 
   Map<String, dynamic> toJson() => <String, dynamic>{
+        'kind': kind,
         'jobId': jobId,
         'baseUrl': baseUrl,
         'apiKey': apiKey,
@@ -51,17 +66,23 @@ class AsyncJobRecord {
         'createdAt': createdAt.toIso8601String(),
       };
 
-  factory AsyncJobRecord.fromJson(Map<String, dynamic> j) => AsyncJobRecord(
-        jobId: (j['jobId'] as String?) ?? '',
-        baseUrl: (j['baseUrl'] as String?) ?? '',
-        apiKey: (j['apiKey'] as String?) ?? '',
-        model: (j['model'] as String?) ?? '',
-        prompt: (j['prompt'] as String?) ?? '',
-        progress: (j['progress'] as num?)?.toDouble() ?? 0,
-        createdAt:
-            DateTime.tryParse((j['createdAt'] as String?) ?? '') ??
-                DateTime.now(),
-      );
+  factory AsyncJobRecord.fromJson(Map<String, dynamic> j) {
+    final rawKind = (j['kind'] as String?)?.trim().toLowerCase();
+    return AsyncJobRecord(
+      // I1-image-job-persistence: неизвестное/отсутствующее значение kind
+      // читается как видео — старые записи остаются рабочими.
+      kind: rawKind == kindImage ? kindImage : kindVideo,
+      jobId: (j['jobId'] as String?) ?? '',
+      baseUrl: (j['baseUrl'] as String?) ?? '',
+      apiKey: (j['apiKey'] as String?) ?? '',
+      model: (j['model'] as String?) ?? '',
+      prompt: (j['prompt'] as String?) ?? '',
+      progress: (j['progress'] as num?)?.toDouble() ?? 0,
+      createdAt:
+          DateTime.tryParse((j['createdAt'] as String?) ?? '') ??
+              DateTime.now(),
+    );
+  }
 }
 
 /// Хранилище активных асинхронных задач. Все операции терпимы
@@ -153,6 +174,8 @@ class ActiveJobsStore {
       });
 
   /// Обновляет прогресс задачи (запись создаётся заново: поля final).
+  /// I1-image-job-persistence: вид задачи [AsyncJobRecord.kind]
+  /// сохраняется — раньше записи воссоздавались без него.
   Future<void> updateProgress(String jobId, double progress) =>
       _synchronized(() async {
         final jobs = await _readAll();
@@ -160,6 +183,7 @@ class ActiveJobsStore {
         if (i < 0) return;
         final old = jobs[i];
         jobs[i] = AsyncJobRecord(
+          kind: old.kind,
           jobId: old.jobId,
           baseUrl: old.baseUrl,
           apiKey: old.apiKey,

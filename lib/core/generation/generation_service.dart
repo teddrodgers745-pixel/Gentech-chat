@@ -96,7 +96,14 @@ class GenerationService {
     }
   }
 
-  /// Продолжает опрос сохранённых видео-задач без повторного создания.
+  /// Продолжает опрос сохранённых асинхронных задач (видео и картинки)
+  /// без повторного создания.
+  ///
+  /// I1-image-job-persistence: записи kind == 'image' возобновляются
+  /// через [ImagesApiExecutor] с resumeJobId — БЕЗ нового POST /v1/media
+  /// (как F1-retry-resume); записи kind == 'video' — как раньше через
+  /// [AsyncJobExecutor.resume]. Уже опрашиваемые задачи (поллер жив
+  /// в текущем процессе) вторым исполнителем не запускаются.
   Stream<GenerationEvent> restorePendingJobs() async* {
     if (_customExecutor != null) return;
     final jobs = await ActiveJobsStore.instance.loadAll();
@@ -104,8 +111,36 @@ class GenerationService {
       // V7-video-lifecycle: задача, УЖЕ опрашиваемая в текущем процессе
       // (поллер запущен этим же запуском приложения), не возобновляется
       // вторым исполнителем — иначе при возврате приложения из фона на
-      // один jobId работали бы два параллельных поллера.
-      if (AsyncJobExecutor.isJobActive(record.jobId)) continue;
+      // один jobId работали бы два параллельных поллера. Для картинок —
+      // собственный реестр ImagesApiExecutor.isJobActive.
+      if (AsyncJobExecutor.isJobActive(record.jobId) ||
+          ImagesApiExecutor.isJobActive(record.jobId)) {
+        continue;
+      }
+      if (record.kind == AsyncJobRecord.kindImage) {
+        // I1-image-job-persistence: картинка возобновляется опросом той
+        // же задачи — POST /v1/media не выполняется.
+        final executor = ImagesApiExecutor(resumeJobId: record.jobId);
+        try {
+          await for (final ev in executor.run(GenerationRequest(
+            baseUrl: record.baseUrl,
+            apiKey: record.apiKey,
+            model: record.model,
+            messages: <Map<String, dynamic>>[
+              <String, dynamic>{'role': 'user', 'content': record.prompt},
+            ],
+          ))) {
+            if (ev is GenerationFailure && ev.jobId.isEmpty) {
+              yield GenerationFailure(ev.error, jobId: record.jobId);
+            } else {
+              yield ev;
+            }
+          }
+        } catch (_) {
+          // Запись остаётся в хранилище для следующего восстановления.
+        }
+        continue;
+      }
       final executor = AsyncJobExecutor();
       try {
         await for (final ev in executor.resume(record)) {
@@ -121,14 +156,15 @@ class GenerationService {
     }
   }
 
-  /// Ищет живую (сохранённую в [ActiveJobsStore]) видео-задачу по модели
-  /// и промпту — F1-retry-resume. Повтор после сетевой ошибки ОПРОСА
-  /// должен возобновить опрос той же задачи, а не создавать новую с
-  /// новой резервацией; если jobId по какой-то причине не попал в снимок
-  /// (приложение завершено до первого события прогресса), живая задача
-  /// находится здесь. Проваленные на сервере задачи из хранилища
-  /// удаляются при фатальной ошибке — живой записи не остается, и
-  /// повтор честно создаёт новую задачу. null — задачи не найдено.
+  /// Ищет живую (сохранённую в [ActiveJobsStore]) асинхронную задачу
+  /// (видео или картинку) по модели и промпту — F1-retry-resume.
+  /// Повтор после сетевой ошибки ОПРОСА должен возобновить опрос той же
+  /// задачи, а не создавать новую с новой резервацией; если jobId по
+  /// какой-то причине не попал в снимок (приложение завершено до первого
+  /// события прогресса), живая задача находится здесь. Проваленные на
+  /// сервере задачи из хранилища удаляются при фатальной ошибке — живой
+  /// записи не остается, и повтор честно создаёт новую задачу.
+  /// null — задачи не найдено.
   Future<String?> findLiveJobId({
     required String model,
     required String prompt,
@@ -150,6 +186,10 @@ class GenerationService {
 
   /// Возобновляет ранее созданную задачу по её jobId. Если запись
   /// отсутствует в ActiveJobsStore, используется переданный fallback.
+  ///
+  /// I1-image-job-persistence: вид задачи берётся из записи — картинки
+  /// возобновляются через [ImagesApiExecutor] (опрос той же задачи,
+  /// без нового POST), видео — через [AsyncJobExecutor.resume].
   Stream<GenerationEvent> resumeJob(
     String jobId, {
     String baseUrl = '',
@@ -191,6 +231,33 @@ class GenerationService {
         ),
         jobId: id,
       );
+      return;
+    }
+    if (rec.kind == AsyncJobRecord.kindImage) {
+      // I1-image-job-persistence: картинка возобновляется опросом той
+      // же задачи — POST /v1/media не выполняется.
+      final executor = ImagesApiExecutor(resumeJobId: id);
+      _running.add(executor);
+      try {
+        await for (final ev in executor.run(GenerationRequest(
+          baseUrl: rec.baseUrl,
+          apiKey: rec.apiKey,
+          model: rec.model,
+          messages: <Map<String, dynamic>>[
+            <String, dynamic>{'role': 'user', 'content': rec.prompt},
+          ],
+        ))) {
+          if (ev is GenerationFailure && ev.jobId.isEmpty) {
+            yield GenerationFailure(ev.error, jobId: rec.jobId);
+          } else {
+            yield ev;
+          }
+        }
+      } catch (_) {
+        // Запись остаётся в хранилище для следующего восстановления.
+      } finally {
+        _running.remove(executor);
+      }
       return;
     }
     final executor = AsyncJobExecutor();

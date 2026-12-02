@@ -15,6 +15,7 @@ import '../providers/model_catalog_adapter.dart';
 import '../providers/model_info_resolver.dart';
 // ignore: unused_import
 import '../settings/provider_sort_ext.dart';
+import 'active_jobs_store.dart';
 import 'artifact_materializer.dart';
 import 'generation_event.dart';
 import 'generation_executor.dart';
@@ -75,6 +76,13 @@ class _ImagePollState {
 ///  * `warnings` (MediaStatusPresenter.warnings) пишутся в отладочный лог;
 ///  * `content` (текстовый ответ модели) показывается в чате, когда
 ///    провайдер завершил задачу без ссылки на изображение.
+///
+/// I1-image-job-persistence: асинхронная задача картинки при создании
+/// (jobId впервые известен) сохраняется в [ActiveJobsStore] с
+/// kind == 'image' и возобновляется после перезапуска приложения БЕЗ
+/// нового POST /v1/media: прогресс пишется по ходу опроса, запись
+/// удаляется при завершении, фатальной ошибке и отмене (как у видео).
+/// POST /v1/media при этом не меняется.
 class ImagesApiExecutor extends GenerationExecutor {
   /// Выбранная пропорция изображения ('1:1', '16:9', '9:16').
   final String aspectRatio;
@@ -115,9 +123,28 @@ class ImagesApiExecutor extends GenerationExecutor {
   /// бюджет без линейного взрыва пауз (J4-dns-poll).
   static const Duration _transientBackoffCap = Duration(seconds: 8);
 
+  /// Активные исполнители картинок по jobId — для отмены из интерфейса
+  /// и предотвращения двойного опроса (единый с видео паттерн
+  /// AsyncJobExecutor._active, V7-video-lifecycle).
+  static final Map<String, ImagesApiExecutor> _active =
+      <String, ImagesApiExecutor>{};
+
+  /// Текущий jobId исполнителя ('' — задача ещё не создана).
+  String _jobId = '';
+
+  bool _cancelled = false;
+  CancelToken? _cancelToken;
+
+  /// V7-video-lifecycle / I1: выполняется ли опрос задачи в текущем
+  /// процессе. [GenerationService.restorePendingJobs] обязан пропускать
+  /// задачи, чей исполнитель ещё жив (например, после возврата
+  /// приложения из фона), — иначе на один jobId работают два
+  /// параллельных поллера.
+  static bool isJobActive(String jobId) =>
+      _active.containsKey(jobId.trim());
+
   Dio? _dio;
   CancelToken? _cancelToken;
-  bool _cancelled = false;
 
   ImagesApiExecutor({this.aspectRatio = '1:1', this.resumeJobId});
 
@@ -185,7 +212,11 @@ class ImagesApiExecutor extends GenerationExecutor {
       if (resumeId.isNotEmpty) {
         // F1-retry-resume: повтор после сетевой ошибки опроса НЕ создаёт
         // новую задачу — POST пропускается, идём сразу к опросу той же.
+        // I1: запись задачи уже лежит в ActiveJobsStore — её обновляет
+        // цикл опроса ниже.
         asyncJobId = resumeId;
+        _jobId = asyncJobId;
+        _active[_jobId] = this;
         yield GenProgress(jobId: asyncJobId, percent: 10);
       } else {
         final resp = await _requestImage(
@@ -214,6 +245,23 @@ class ImagesApiExecutor extends GenerationExecutor {
         if (sources.isEmpty) {
           asyncJobId = _extractAsyncJobId(body);
           if (asyncJobId != null && asyncJobId.isNotEmpty) {
+            _jobId = asyncJobId;
+            _active[_jobId] = this;
+            // I1-image-job-persistence: задача картинки сохраняется в
+            // ActiveJobsStore сразу при создании — после перезапуска
+            // приложения опрос продолжится той же задачей без нового
+            // POST /v1/media (повторного списания).
+            await ActiveJobsStore.instance.save(
+              AsyncJobRecord(
+                kind: AsyncJobRecord.kindImage,
+                jobId: asyncJobId,
+                baseUrl: base,
+                apiKey: request.apiKey,
+                model: request.model,
+                prompt: prompt,
+                progress: 10,
+              ),
+            );
             yield GenProgress(jobId: asyncJobId, percent: 10);
           }
         }
@@ -238,6 +286,12 @@ class ImagesApiExecutor extends GenerationExecutor {
               break;
             }
             if (st.content.isNotEmpty) pollContent = st.content;
+            // I1-image-job-persistence: прогресс задачи пишется в
+            // хранилище (перезапуск приложения продолжит с него).
+            await ActiveJobsStore.instance.updateProgress(
+              asyncJobId,
+              st.percent,
+            );
             yield GenProgress(jobId: asyncJobId, percent: st.percent);
           }
         } on GenError catch (e) {
@@ -245,6 +299,11 @@ class ImagesApiExecutor extends GenerationExecutor {
           // сетевой ошибке ОПРОСА (JobStatusUnknown) — задача жива,
           // повтор продолжит её опрос. Фатальные ошибки jobId не несут:
           // проваленная на сервере задача повторяется новой.
+          // I1: при фатальной ошибке запись удаляется из хранилища
+          // (задача мертва на сервере), при JobStatusUnknown — остаётся.
+          if (!_cancelled && e is! JobStatusUnknown) {
+            await ActiveJobsStore.instance.remove(_jobId);
+          }
           yield GenerationFailure(
             e,
             jobId: e is JobStatusUnknown ? e.jobId : '',
@@ -260,6 +319,10 @@ class ImagesApiExecutor extends GenerationExecutor {
         // ошибки «Провайдер не вернул изображение.»
         final text = pollContent.trim();
         if (text.isNotEmpty) {
+          if (_jobId.isNotEmpty) {
+            // I1: задача завершена — запись больше не нужна.
+            await ActiveJobsStore.instance.remove(_jobId);
+          }
           yield GenCompleted(
             jobId: (asyncJobId ?? '').trim().isEmpty
                 ? 'direct'
@@ -267,14 +330,23 @@ class ImagesApiExecutor extends GenerationExecutor {
             localPath: '',
             remoteUrl: '',
             cost: usageCost,
+            kind: AsyncJobRecord.kindImage,
           );
           yield GenerationDelta(content: text);
           return;
         }
+        // I1: истощение опроса без результата (например, после
+        // JobStatusUnknown и повторов) — запись СОХРАНЯЕТСЯ: задача,
+        // возможно, ещё жива у провайдера и будет возобновлена
+        // «Повторить»/restorePendingJobs без новой оплаты (как у видео).
         yield const GenerationFailure(
           UnknownGenError(details: 'Провайдер не вернул изображение.'),
         );
         return;
+      }
+      if (_jobId.isNotEmpty) {
+        // I1: задача завершена с результатом — запись удаляется.
+        await ActiveJobsStore.instance.remove(_jobId);
       }
       final display = await _toDisplayUri(sources.first, request);
       if (_cancelled) return;
@@ -283,6 +355,8 @@ class ImagesApiExecutor extends GenerationExecutor {
       // событие свободно игнорируют; модели-инструменту оно даёт адрес
       // результата для ToolMedia (медиа появляется в чате, а не «текст
       // вместо картинки»).
+      // I1: kind == 'image' — событие возобновлённой картинки донесёт до
+      // чата вид задачи.
       yield GenCompleted(
         jobId: (asyncJobId ?? '').trim().isEmpty
             ? 'direct'
@@ -292,10 +366,16 @@ class ImagesApiExecutor extends GenerationExecutor {
             : '',
         remoteUrl: display.startsWith('file://') ? '' : display,
         cost: usageCost,
+        kind: AsyncJobRecord.kindImage,
       );
       yield GenerationDelta(content: '![изображение]($display)');
     } on GenError catch (g) {
       if (!_cancelled) {
+        // I1: фатальная ошибка задачи — запись удаляется; транзиентная
+        // (JobStatusUnknown) — остаётся для возобновления.
+        if (g is! JobStatusUnknown && _jobId.isNotEmpty) {
+          await ActiveJobsStore.instance.remove(_jobId);
+        }
         yield GenerationFailure(
           g,
           jobId: g is JobStatusUnknown ? g.jobId : '',
@@ -328,6 +408,13 @@ class ImagesApiExecutor extends GenerationExecutor {
     } finally {
       if (identical(_dio, dio)) _dio = null;
       if (identical(_cancelToken, token)) _cancelToken = null;
+      _active.remove(_jobId);
+      // I1: при отмене запись удаляется из хранилища (как у видео,
+      // PollCancelled). Без отмены явные удаления уже выполнены выше.
+      if (_cancelled && _jobId.isNotEmpty) {
+        await ActiveJobsStore.instance.remove(_jobId);
+      }
+      _jobId = '';
     }
   }
 
