@@ -528,6 +528,17 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   double _startSize = 17;
   bool _pinching = false;
 
+  /// U1-chat-pinch: время последнего события каждого указателя.
+  /// Защита от «призрачных» указателей: если up/cancel потерян
+  /// (долгое нажатие в SelectionArea, системный жест, сворачивание
+  /// приложения), запись из _pts старше [_stalePointerTimeout]
+  /// очищается при следующем касании/движении — один палец больше
+  /// не «доносит» щипок до мёртвой точки и не блокирует скролл.
+  final Map<int, DateTime> _ptLastSeen = {};
+
+  /// Сколько указатель считается живым без событий (up/cancel потерян).
+  static const Duration _stalePointerTimeout = Duration(milliseconds: 2500);
+
   bool _streaming = false;
 
   /// Пользователь у нижнего края списка: автоскролл при стриминге
@@ -767,10 +778,18 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   /// видео-задачи без ручного «Повторить»: ремонт карточек ошибок
   /// status_unknown, восстановление PendingPart и перезапуск опроса
   /// через restorePendingJobs (V7-T-RESUME-AUTO).
+  ///
+  /// U1-chat-pinch: при ЛЮБОМ переходе, кроме resumed (inactive/paused/
+  /// hidden), состояние щипка сбрасывается целиком — при уходе
+  /// приложения в фон Android/iOS не доставляет up/cancel по пальцам,
+  /// и «призрачные» указатели залипали бы в _pts: после возврата
+  /// скролл блокировался, а одно касание меняло шрифт.
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       unawaited(_resumePendingVideoJobsOnForeground());
+    } else {
+      _resetPinchState();
     }
   }
 
@@ -787,26 +806,85 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   }
 
   void _down(PointerDownEvent e) {
+    // Сначала чистим «призрачные» указатели: их up/cancel потерян и
+    // они могли бы «достроить» щипок из одного пальца.
+    _pruneStalePointers(DateTime.now());
     _pts[e.pointer] = e.position;
+    _ptLastSeen[e.pointer] = DateTime.now();
     if (_pts.length == 2) {
       _startDist = _dist();
       _startSize = settings.fontSizeN.value;
-      setState(() => _pinching = true);
+      // Щипок начинается только разведёнными пальцами: два касания
+      // рядом — не жест смены размера шрифта.
+      if (_startDist > 20) {
+        setState(() => _pinching = true);
+      }
+    } else if (_pts.length > 2) {
+      // Ладонь/три пальца — не щипок: масштаб не меняется, скролл
+      // разблокируется.
+      if (_pinching) setState(() => _pinching = false);
     }
   }
 
   void _move(PointerMoveEvent e) {
     if (!_pts.containsKey(e.pointer)) return;
+    _ptLastSeen[e.pointer] = DateTime.now();
     _pts[e.pointer] = e.position;
+    _pruneStalePointers(DateTime.now());
     if (_pinching && _pts.length == 2 && _startDist > 20) {
-      settings.setFontSize(_startSize * (_dist() / _startDist));
+      settings.setFontSize(
+        (_startSize * (_dist() / _startDist)).clamp(12.0, 30.0),
+      );
     }
   }
 
   void _up(PointerEvent e) {
+    // Отмена касания (системный жест, перехват долгого нажатия):
+    // состояние щипка сбрасывается ЦЕЛИКОМ — иначе «мёртвый» указатель
+    // залипает в _pts до перезапуска приложения (U1-chat-pinch).
+    if (e is PointerCancelEvent) {
+      _resetPinchState();
+      return;
+    }
     _pts.remove(e.pointer);
+    _ptLastSeen.remove(e.pointer);
     if (_pinching && _pts.length < 2) {
       setState(() => _pinching = false);
+      settings.saveNow();
+    }
+  }
+
+  /// Полный сброс состояния щипка: очищает карту указателей и метки
+  /// их активности; если щипок был активен — выключает его
+  /// (с перестроением физики списка и сохранением настроек).
+  void _resetPinchState() {
+    _pts.clear();
+    _ptLastSeen.clear();
+    if (_pinching) {
+      _pinching = false;
+      if (mounted) setState(() {});
+      settings.saveNow();
+    }
+  }
+
+  /// Удаляет указатели, по которым давно не было событий: их
+  /// up/cancel потерян («призрачные» указатели). Если после очистки
+  /// активный щипок остался меньше чем с двумя пальцами — выключается.
+  void _pruneStalePointers(DateTime now) {
+    if (_ptLastSeen.isEmpty) return;
+    final stale = <int>[];
+    _ptLastSeen.forEach((pointer, lastSeen) {
+      if (now.difference(lastSeen) > _stalePointerTimeout) {
+        stale.add(pointer);
+      }
+    });
+    for (final pointer in stale) {
+      _ptLastSeen.remove(pointer);
+      _pts.remove(pointer);
+    }
+    if (_pinching && _pts.length < 2) {
+      _pinching = false;
+      if (mounted) setState(() {});
       settings.saveNow();
     }
   }
@@ -898,6 +976,11 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   /// Шторка «Быстрый доступ»: список моделей из пресетов и общих настроек
   /// плюс секция «Тип модели» — ручной override типа активной модели.
   void _openQuickAccess() {
+    // U1-settings-guard: фокус снимается до открытия шторки — закрытие
+    // клавиатуры не конкурирует с разметкой модального слоя.
+    // U1-chat-pinch: щипок сбрасывается, жест не «переезжает» в шторку.
+    FocusManager.instance.primaryFocus?.unfocus();
+    _resetPinchState();
     showModalBottomSheet<void>(
       context: context,
       showDragHandle: true,
@@ -1987,7 +2070,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     }
 
     // Восстановление подключения из снимка: если сменилось или OAuth истёк —
-    // понятная ошибка в карточке, а не молчаливый текстовый чат.
+    // понятная ошибка в карточке, не молчаливый текстовый чат.
     final conn = _retryConnFor(snap);
     if (conn == null) {
       await _addGenErrorBubble(_retryConnectionError(snap));
@@ -2481,6 +2564,20 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         return Scaffold(
           appBar: AppBar(
             toolbarHeight: 76,
+            // U1-chat-pinch: собственная кнопка шторки — щипок сбрасывается
+            // ДО открытия HistoryDrawer, состояние жеста не переживает
+            // переходы экрана. Builder нужен, чтобы Scaffold.of(ctx)
+            // нашёл этот Scaffold.
+            leading: Builder(
+              builder: (ctx) => IconButton(
+                tooltip: 'История чатов',
+                icon: const Icon(Icons.menu),
+                onPressed: () {
+                  _resetPinchState();
+                  Scaffold.of(ctx).openDrawer();
+                },
+              ),
+            ),
             title: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -2557,6 +2654,13 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                 tooltip: 'Настройки',
                 icon: const Icon(Icons.tune_rounded),
                 onPressed: () {
+                  // U1-settings-guard: фокус клавиатуры снимается ДО
+                  // навигации — закрытие клавиатуры не конкурирует с
+                  // разметкой нижней части SettingsScreen (тяжёлый
+                  // RichMarkdown + sync каталога при открытии).
+                  // U1-chat-pinch: щипок сбрасывается перед переходом.
+                  FocusManager.instance.primaryFocus?.unfocus();
+                  _resetPinchState();
                   ttsService.stop();
                   Navigator.push(
                     context,
@@ -2626,6 +2730,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                                   })
                               : null,
                       onStartLive: () {
+                        // U1-chat-pinch: щипок сбрасывается перед
+                        // переходом на LiveScreen.
+                        _resetPinchState();
                         ttsService.stop();
                         final key = effectiveConfig().apiKey.trim();
                         Navigator.push(
@@ -2834,9 +2941,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                       backgroundColor: p.accent,
                       foregroundColor: Colors.white,
                     ),
-                  ),
-                );
-              },
+                  );
+                },
+              ),
             ),
             const SizedBox(height: 20),
             Wrap(
