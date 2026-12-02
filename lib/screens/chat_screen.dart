@@ -2941,9 +2941,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                       backgroundColor: p.accent,
                       foregroundColor: Colors.white,
                     ),
-                  );
-                },
-              ),
+                  ),
+                );
+              },
             ),
             const SizedBox(height: 20),
             Wrap(
