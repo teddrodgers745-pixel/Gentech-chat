@@ -76,6 +76,26 @@
 // комментария и не сопровождался двоеточием. Смысл комментария и код
 // не изменены.
 //
+// FIX3 / U1-fix3-scroll-check (CI run 46909501087, шаг Run tests,
+// U1-T-PINCH-CANCEL и U1-T-PINCH-LIFECYCLE — обе проверки
+// «Expected: a value greater than <0.0> / Actual: <0.0>»):
+// проверка свободного скролла после сброса щипка переведена с сырых
+// указательных событий (PointerDown/Move/Up через
+// tester.binding.handlePointerEvent) на штатный для widget-тестов
+// механизм `tester.drag`. Сырые события Listener щипка видят
+// исправно, но жестовая арена Scrollable их как drag НЕ принимает —
+// список не сдвигался и pixels оставался 0.0 независимо от продакшен-
+// кода (сама физика ClampingScrollPhysics в шагах выше подтверждена).
+// `tester.drag` использует TestGesture с корректными метками времени,
+// который арена принимает штатно. pumpAndSettle по-прежнему не
+// используется (в дереве чата постоянные анимации): после drag
+// баллистика ClampingScrollPhysics завершается явной прокачкой
+// времени. Диагностический предохранитель перед drag —
+// maxScrollExtent > 0: если список не имеет прокручиваемого
+// диапазона, ошибка падения сразу объяснима. Сами ожидания прежние:
+// pixels > before (список реально проскроллился); проверки физики и
+// шрифта выше не изменены.
+//
 // Импорты боевых файлов относительные: все файлы lib/ импортируют друг
 // друга относительными путями, поэтому относительный импорт из test/
 // сохраняет единую идентичность библиотек (один graph, одни синглтоны
@@ -143,6 +163,8 @@ Finder _messagesListView() {
 /// Отправляет сырой указательный вебинт в дерево: идентичен живому вводу
 /// для Listener (raw-события до жёстовой арены), даёт полный контроль над
 /// pointer id и timeStamp (для распознавания двойного тапа во вьюере).
+/// После FIX3 используется ТОЛЬКО для щипка и вьюера — скролл списка
+/// выполняется штатным tester.drag (см. FIX3 в шапке файла).
 void _pointer(WidgetTester tester, PointerEvent event) {
   tester.binding.handlePointerEvent(event);
 }
@@ -336,28 +358,22 @@ void main() {
     await tester.pump();
 
     // 4) ListView свободно скроллится одним пальцем (ClampingScrollPhysics).
+    //    FIX3: скролл выполняется штатным tester.drag — сырые события
+    //    жестовая арена Scrollable как drag не принимает. После drag
+    //    баллистика завершается явной прокачкой времени (pumpAndSettle
+    //    нельзя — постоянные анимации в дереве чата).
     final ScrollableState scrollable = tester.state<ScrollableState>(
       find
           .descendant(of: listFinder, matching: find.byType(Scrollable))
           .first,
     );
+    // Диагностический предохранитель: список действительно имеет
+    // прокручиваемый диапазон — иначе ошибка скролла объяснима сразу.
+    expect(scrollable.position.maxScrollExtent, greaterThan(0.0));
     final double before = scrollable.position.pixels;
-    _pointer(tester, const PointerDownEvent(
-      pointer: 21, position: Offset(200, 250),
-    ));
-    await tester.pump(const Duration(milliseconds: 16));
-    _pointer(tester, const PointerMoveEvent(
-      pointer: 21, position: Offset(200, 190),
-    ));
-    await tester.pump(const Duration(milliseconds: 16));
-    _pointer(tester, const PointerMoveEvent(
-      pointer: 21, position: Offset(200, 130),
-    ));
-    await tester.pump(const Duration(milliseconds: 16));
-    _pointer(tester, const PointerUpEvent(
-      pointer: 21, position: Offset(200, 130),
-    ));
-    await tester.pump(const Duration(milliseconds: 100));
+    await tester.drag(listFinder, const Offset(0, -120));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
     expect(scrollable.position.pixels, greaterThan(before));
   });
 
@@ -418,24 +434,22 @@ void main() {
       tester.widget<ListView>(listFinder).physics,
       isA<ClampingScrollPhysics>(),
     );
+    // FIX3: скролл после resumed — штатным tester.drag (сырые события
+    // жестовая арена Scrollable как drag не принимает). После drag
+    // баллистика завершается явной прокачкой времени (pumpAndSettle
+    // нельзя — постоянные анимации в дереве чата).
     final ScrollableState scrollable = tester.state<ScrollableState>(
       find
           .descendant(of: listFinder, matching: find.byType(Scrollable))
           .first,
     );
+    // Диагностический предохранитель: список действительно имеет
+    // прокручиваемый диапазон — иначе ошибка скролла объяснима сразу.
+    expect(scrollable.position.maxScrollExtent, greaterThan(0.0));
     final double before = scrollable.position.pixels;
-    _pointer(tester, const PointerDownEvent(
-      pointer: 61, position: Offset(200, 250),
-    ));
-    await tester.pump(const Duration(milliseconds: 16));
-    _pointer(tester, const PointerMoveEvent(
-      pointer: 61, position: Offset(200, 170),
-    ));
-    await tester.pump(const Duration(milliseconds: 16));
-    _pointer(tester, const PointerUpEvent(
-      pointer: 61, position: Offset(200, 170),
-    ));
-    await tester.pump(const Duration(milliseconds: 100));
+    await tester.drag(listFinder, const Offset(0, -120));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
     expect(scrollable.position.pixels, greaterThan(before));
   });
 }
