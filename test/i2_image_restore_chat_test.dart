@@ -7,8 +7,34 @@
 // (ImagesApiExecutor c resumeJobId, только GET /v1/media/{id}) →
 // API → ответ (GenCompleted kind=image) → handleRestoredJobEvent →
 // ImagePart в чате.
+//
+// I2-image-restore-chat-heal2 (лог CI run 46996623889, шаг Run tests:
+// единственные два падения — таймауты в ЭТОМ файле, всё остальное
+// зелёное):
+//  1) I2-T-STUCK-RETRY (UI) — TimeoutException после 10 минут:
+//     `await _settleStorage()` внутри testWidgets-тела ждёт
+//     Future.delayed, а в FakeAsync-зоне биндинга таймеры продвигаются
+//     только pump'ом — await никогда не завершался. Хранилище этому
+//     тесту не нужно (сообщение передаётся в MessageView напрямую) —
+//     await удалён.
+//  2) I2-T-STUCK-RETRY (сервер) — TimeoutException после 30 секунд:
+//     прежний фейковый HttpClient (_I2Fake*) не реализовал интерфейс
+//     HttpClient до конца, а его noSuchMethod перебрасывал исключение —
+//     реальные dio/http-клиенты падали на незаменённых членах
+//     (например, на setter'ах followRedirects/maxRedirects, которые
+//     dio выставляет каждому запросу), исполнитель уходил в
+//     транзиентные повторы опроса и не завершался до таймаута. Фейк
+//     заменён доказанным зелёным в этой же сборке паттерном i1/f1:
+//     НАСТОЯЩИЙ локальный HttpServer + HttpOverrides.runWithHttpOverrides
+//     с базовым dart:io-клиентом (_RealHttpOverrides). Сами проверки
+//     не изменились: POST /v1/media — 0 вызовов, опрос по GET
+//     /v1/media/aig_i2stuck1, после completed PendingPart заменён
+//     ImagePart, видео нет.
+//  Фейковые классы _I2FakeHeaders/_I2FakeResponse/_I2FakeRequest/
+//  _I2FakeHttpClient/_I2HttpOverrides удалены вместе с их единственным
+//  потребителем; ставший неиспользуемым импорт dart:async удалён
+//  (dart:typed_data остался — им типизирован PNG).
 
-import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -34,7 +60,9 @@ void _resetPrefs() {
 
 /// Даёт асинхронной загрузке хранилищ (ChatStore и пр.) завершиться
 /// до создания тестовых данных — иначе поздняя загрузка могла бы
-/// затереть созданные в тесте чаты.
+/// затереть созданные в тесте чатов.
+/// Только в обычных test(): в testWidgets-теле Future.delayed не
+/// продвигается без pump (heal2, пункт 1).
 Future<void> _settleStorage() async {
   await Future<void>.delayed(const Duration(milliseconds: 150));
 }
@@ -61,9 +89,15 @@ final Uint8List _pngBytes =
     base64Decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4'
         '2mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==');
 
-/// In-memory медиа-сервер Polza (Media API): считает вызовы.
-/// Схема ответов — по докам https://polza.ai/docs/api-reference/media/...
+/// Локальный медиа-сервер Polza (Media API) на НАСТОЯЩЕМ HttpServer:
+/// считает вызовы. Схема ответов — по докам
+/// https://polza.ai/docs/api-reference/media/...
+/// heal2: раньше это был фейк HttpClient — неполная реализация
+/// интерфейса роняла dio/http на noSuchMethod (см. шапку, пункт 2).
 class _I2MediaServer {
+  HttpServer? _server;
+  String baseUrl = '';
+
   /// POST /v1/media (создание новой задачи) — в тесте возобновления
   /// таких вызовов быть НЕ должно.
   int createPosts = 0;
@@ -76,230 +110,87 @@ class _I2MediaServer {
 
   final List<String> _paths = <String>[];
 
-  Future<HttpClientResponse> respond(String method, Uri uri) async {
-    _paths.add('$method $uri');
-    final path = uri.path;
-    if (method == 'POST' && path.endsWith('/v1/media')) {
+  static Future<_I2MediaServer> start() async {
+    final s = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final server = _I2MediaServer._()
+      .._server = s
+      ..baseUrl = 'http://127.0.0.1:${s.port}';
+    s.listen(server._handle, onError: (_) {});
+    return server;
+  }
+
+  _I2MediaServer._();
+
+  List<String> get paths => List<String>.unmodifiable(_paths);
+
+  Future<void> close() async {
+    await _server?.close(force: true);
+  }
+
+  Future<void> _handle(HttpRequest req) async {
+    _paths.add('${req.method} ${req.uri}');
+    final path = req.uri.path;
+    if (req.method == 'POST' && path.endsWith('/v1/media')) {
       createPosts++;
-      return _I2FakeResponse(
-        200,
-        utf8.encode(jsonEncode(<String, dynamic>{
-          'id': 'unexpected',
-          'object': 'media.generation',
-          'status': 'failed',
-          'created': 1700000000,
-          'model': 'i2-image-model',
-          'error': <String, dynamic>{
-            'code': 'BAD_REQUEST',
-            'message': 'новая задача не должна создаваться',
-          },
-        })),
-        contentType: 'application/json',
-      );
+      await req.drain<void>();
+      req.response.statusCode = 200;
+      req.response.headers.contentType = ContentType.json;
+      req.response.write(jsonEncode(<String, dynamic>{
+        'id': 'unexpected',
+        'object': 'media.generation',
+        'status': 'failed',
+        'created': 1700000000,
+        'model': 'i2-image-model',
+        'error': <String, dynamic>{
+          'code': 'BAD_REQUEST',
+          'message': 'новая задача не должна создаваться',
+        },
+      }));
+      await req.response.close();
+      return;
     }
-    if (method == 'GET' && path.contains('/v1/media/aig_i2stuck1')) {
+    if (req.method == 'GET' && path.contains('/v1/media/aig_i2stuck1')) {
       statusGets++;
       // Первый опрос — completed: исполнителю не нужно ждать опросных
       // интервалов, тест завершается быстро.
-      return _I2FakeResponse(
-        200,
-        utf8.encode(jsonEncode(<String, dynamic>{
-          'id': 'aig_i2stuck1',
-          'object': 'media.generation',
-          'status': 'completed',
-          'created': 1700000000,
-          'completed_at': 1700000100,
-          'model': 'i2-image-model',
-          'data': <String, dynamic>{
-            'url': 'https://i2media.test/files/i2-final.png',
-          },
-          'usage': <String, dynamic>{
-            'input_tokens': 10,
-            'output_tokens': 0,
-            'cost_rub': 1.5,
-            'cost': 1.5,
-          },
-        })),
-        contentType: 'application/json',
-      );
-    }
-    if (method == 'GET' && path.contains('/files/i2-final.png')) {
-      fileGets++;
-      return _I2FakeResponse(200, _pngBytes, contentType: 'image/png');
-    }
-    return _I2FakeResponse(
-      404,
-      utf8.encode(jsonEncode(<String, dynamic>{
-        'error': <String, dynamic>{
-          'code': 'NOT_FOUND',
-          'message': 'нет такого маршрута в моке',
+      req.response.statusCode = 200;
+      req.response.headers.contentType = ContentType.json;
+      req.response.write(jsonEncode(<String, dynamic>{
+        'id': 'aig_i2stuck1',
+        'object': 'media.generation',
+        'status': 'completed',
+        'created': 1700000000,
+        'completed_at': 1700000100,
+        'model': 'i2-image-model',
+        'data': <String, dynamic>{
+          'url': '$baseUrl/files/i2-final.png',
         },
-      })),
-      contentType: 'application/json',
-    );
-  }
-
-  List<String> get paths => List<String>.unmodifiable(_paths);
-}
-
-class _I2FakeHeaders implements HttpHeaders {
-  final Map<String, List<String>> _map = <String, List<String>>{};
-
-  @override
-  void add(String name, Object value, {bool preserveHeaderCase = false}) {
-    (_map[name] ??= <String>[]).add(value.toString());
-  }
-
-  @override
-  void set(String name, Object value, {bool preserveHeaderCase = false}) {
-    _map[name] = <String>[value.toString()];
-  }
-
-  @override
-  void remove(String name, Object value) {
-    _map[name]?.remove(value.toString());
-  }
-
-  @override
-  void removeAll(String name) {
-    _map.remove(name);
-  }
-
-  @override
-  void forEach(void Function(String name, List<String> values) action) {
-    _map.forEach(action);
-  }
-
-  @override
-  String? value(String name) {
-    final v = _map[name];
-    return v == null || v.isEmpty ? null : v.first;
-  }
-
-  @override
-  List<String>? operator [](String name) => _map[name];
-
-  @override
-  void noFolding(String name) {}
-
-  @override
-  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
-}
-
-class _I2FakeResponse extends Stream<List<int>> implements HttpClientResponse {
-  _I2FakeResponse(this.statusCode, this.body, {String? contentType})
-      : headers = _I2FakeHeaders() {
-    if (contentType != null) {
-      headers.set(HttpHeaders.contentTypeHeader, contentType);
+        'usage': <String, dynamic>{
+          'input_tokens': 10,
+          'output_tokens': 0,
+          'cost_rub': 1.5,
+          'cost': 1.5,
+        },
+      }));
+      await req.response.close();
+      return;
     }
+    if (req.method == 'GET' && path.contains('/files/i2-final.png')) {
+      fileGets++;
+      req.response.headers.contentType = ContentType.binary;
+      req.response.add(_pngBytes);
+      await req.response.close();
+      return;
+    }
+    req.response.statusCode = 404;
+    await req.response.close();
   }
-
-  final int statusCode;
-  final List<int> body;
-  final HttpHeaders headers;
-
-  @override
-  StreamSubscription<List<int>> listen(
-    void Function(List<int> data)? onData, {
-    Function? onError,
-    void Function()? onDone,
-    bool? cancelOnError,
-  }) =>
-      Stream<List<int>>.value(body).listen(
-            onData,
-            onError: onError,
-            onDone: onDone,
-            cancelOnError: cancelOnError,
-          );
-
-  @override
-  String get reasonPhrase => statusCode == 200 ? 'OK' : 'Error';
-
-  @override
-  bool get isRedirect => false;
-
-  @override
-  List<RedirectInfo> get redirects => const <RedirectInfo>[];
-
-  @override
-  bool get persistentConnection => false;
-
-  @override
-  int get contentLength => body.length;
-
-  @override
-  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
-class _I2FakeRequest implements HttpClientRequest {
-  _I2FakeRequest(this.method, this.uri, this.server)
-      : headers = _I2FakeHeaders();
-
-  final String method;
-  final Uri uri;
-  final _I2MediaServer server;
-  final HttpHeaders headers;
-
-  @override
-  Future<HttpClientResponse> close() => server.respond(method, uri);
-
-  @override
-  Future<HttpClientResponse> abort(
-      [Object? error, StackTrace? stackTrace]) =>
-      server.respond(method, uri);
-
-  @override
-  void write(Object? object) {}
-
-  @override
-  void writeln([Object? object]) {}
-
-  @override
-  void add(List<int> bytes) {}
-
-  @override
-  Future<void> addStream(Stream<List<int>> stream) async {
-    await stream.drain<void>();
-  }
-
-  @override
-  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
-}
-
-class _I2FakeHttpClient implements HttpClient {
-  _I2FakeHttpClient(this.server);
-
-  final _I2MediaServer server;
-
-  Future<HttpClientRequest> _open(String method, Uri url) async =>
-      _I2FakeRequest(method, url, server);
-
-  @override
-  Future<HttpClientRequest> openUrl(String method, Uri url) =>
-      _open(method, url);
-
-  @override
-  Future<HttpClientRequest> getUrl(Uri url) => _open('GET', url);
-
-  @override
-  Future<HttpClientRequest> postUrl(Uri url) => _open('POST', url);
-
-  @override
-  void close({bool force = false}) {}
-
-  @override
-  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
-}
-
-class _I2HttpOverrides extends HttpOverrides {
-  _I2HttpOverrides(this.server);
-
-  final _I2MediaServer server;
-
-  @override
-  HttpClient createHttpClient(SecurityContext? context) =>
-      _I2FakeHttpClient(server);
-}
+/// heal2: зона с НАСТОЯЩИМ dart:io-клиентом — TestWidgetsFlutterBinding
+/// подменяет HTTP-слой на 400-заглушку, runWithHttpOverrides возвращает
+/// настоящую сеть для тела в зоне (паттерн i1/f1).
+class _RealHttpOverrides extends HttpOverrides {}
 
 /// Мок path_provider: исполнитель материализует файл результата.
 class _I2FakePathProvider extends PathProviderPlatform {
@@ -513,8 +404,10 @@ void main() {
       'I2-T-STUCK-RETRY (UI): у зависшей карточки ожидания с jobId есть '
       '«Повторить»', (tester) async {
     _resetPrefs();
-    await _settleStorage();
-
+    // heal2: без await _settleStorage() — Future.delayed в FakeAsync-зоне
+    // testWidgets продвигается только pump'ом, await зависал до
+    // 10-минутного таймаута. Хранилище этому тесту не нужно: сообщение
+    // передаётся в MessageView напрямую.
     final reply = ChatMessage(id: 'i2-stuck-ui-reply', role: 'assistant');
     reply.parts.add(PendingPart(name: 'Создание изображения', jobId: 'i2-stuck-ui'));
     final resumed = <String>[];
@@ -541,43 +434,49 @@ void main() {
     PathProviderPlatform.instance = _I2FakePathProvider();
     await _settleStorage();
 
-    await ActiveJobsStore.instance.save(AsyncJobRecord(
-      kind: AsyncJobRecord.kindImage,
-      jobId: 'aig_i2stuck1',
-      baseUrl: 'https://i2media.test',
-      apiKey: 'key-i2',
-      model: 'i2-image-model',
-      prompt: 'закат',
-    ));
-    final reply = await _seedPendingChat(
-      userMessageId: 'i2-stuck-user',
-      replyMessageId: 'i2-stuck-reply',
-      pendingName: 'Создание изображения',
-      jobId: 'aig_i2stuck1',
-    ) as ChatMessage;
-
-    final server = _I2MediaServer();
-    final previousOverrides = HttpOverrides.current;
-    HttpOverrides.global = _I2HttpOverrides(server);
+    final server = await _I2MediaServer.start();
     try {
-      await resumePendingJobById('aig_i2stuck1');
+      await ActiveJobsStore.instance.save(AsyncJobRecord(
+        kind: AsyncJobRecord.kindImage,
+        jobId: 'aig_i2stuck1',
+        baseUrl: server.baseUrl,
+        apiKey: 'key-i2',
+        model: 'i2-image-model',
+        prompt: 'закат',
+      ));
+      final reply = await _seedPendingChat(
+        userMessageId: 'i2-stuck-user',
+        replyMessageId: 'i2-stuck-reply',
+        pendingName: 'Создание изображения',
+        jobId: 'aig_i2stuck1',
+      ) as ChatMessage;
+
+      // heal2: сеть — РЕАЛЬНАЯ, внутри зоны с настоящим dart:io-клиентом
+      // (TestWidgetsFlutterBinding подменяет HTTP-слой; прежний фейк
+      // HttpClient падал на noSuchMethod и не завершался).
+      await HttpOverrides.runWithHttpOverrides<Future<void>>(
+        () async {
+          await resumePendingJobById('aig_i2stuck1');
+        },
+        _RealHttpOverrides(),
+      );
+
+      expect(server.createPosts, 0,
+          reason: 'POST /v1/media не должен выполняться — задача та же');
+      expect(server.statusGets, greaterThanOrEqualTo(1));
+      expect(
+        server.paths.any((p) =>
+            p.contains('GET') && p.contains('/v1/media/aig_i2stuck1')),
+        isTrue,
+        reason: 'опрос должен идти по GET /v1/media/{id} той же задачи',
+      );
+
+      // После completed картинка появляется в чате.
+      expect(reply.parts.whereType<PendingPart>(), isEmpty);
+      expect(reply.parts.whereType<ImagePart>(), isNotEmpty);
+      expect(reply.parts.whereType<VideoPart>(), isEmpty);
     } finally {
-      HttpOverrides.global = previousOverrides;
+      await server.close();
     }
-
-    expect(server.createPosts, 0,
-        reason: 'POST /v1/media не должен выполняться — задача та же');
-    expect(server.statusGets, greaterThanOrEqualTo(1));
-    expect(
-      server.paths
-          .any((p) => p.contains('GET') && p.contains('/v1/media/aig_i2stuck1')),
-      isTrue,
-      reason: 'опрос должен идти по GET /v1/media/{id} той же задачи',
-    );
-
-    // После completed картинка появляется в чате.
-    expect(reply.parts.whereType<PendingPart>(), isEmpty);
-    expect(reply.parts.whereType<ImagePart>(), isNotEmpty);
-    expect(reply.parts.whereType<VideoPart>(), isEmpty);
   });
 }
