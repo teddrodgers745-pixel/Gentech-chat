@@ -23,15 +23,26 @@
 // переделывается — эти тесты фиксируют уже работающее поведение. Новая
 // правка — только onPointerCancel во вьюере и кламп в setFontSize.
 //
+// HEAL1 (CI run 46898225561, flutter analyze --no-fatal-infos):
+// - импорты gestures.dart и services.dart удалены — все используемые
+//   элементы (PointerDownEvent/Move/Up/Cancel и пр.) предоставляются
+//   импортом material.dart (Listener в widgets экспортирует типы
+//   PointerEvent), анализатор помечал импорты как unnecessary_import,
+//   а --no-fatal-infos роняет сборку даже на info;
+// - неиспользуемая локальная переменная center удалена (unused_local_
+//   variable): события двойного тапа идут по фиксированным координатам
+//   (400,300) мимо Finder'ов;
+// - SharedPreferences.setMockInitialValues принимает Map<String, Object>
+//   в текущей версии shared_preferences: <String, dynamic>{} заменён на
+//   <String, Object>{} (argument_type_not_assignable, 2 места).
+//
 // Импорты боевых файлов относительные: все файлы lib/ импортируют друг
 // друга относительными путями, поэтому относительный импорт из test/
 // сохраняет единую идентичность библиотек (один graph, одни синглтоны
 // settings/store).
 // ignore_for_file: avoid_relative_lib_imports
 
-import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -108,8 +119,6 @@ void main() {
     ));
     await tester.pump();
 
-    final Offset center =
-        tester.getCenter(find.byKey(const ValueKey('fullscreen_image_double_tap')));
     final Finder viewerFinder =
         find.byKey(const ValueKey('fullscreen_image_viewer'));
     double scale() => tester
@@ -227,7 +236,7 @@ void main() {
   testWidgets(
       'U1-T-PINCH-CANCEL: PointerCancelEvent сбрасывает щипок целиком, '
       'один палец не меняет шрифт и не блокирует скролл', (WidgetTester tester) async {
-    SharedPreferences.setMockInitialValues(<String, dynamic>{});
+    SharedPreferences.setMockInitialValues(<String, Object>{});
     _resetGlobals();
     _seedChatMessages(18);
     await _pumpChat(tester);
@@ -308,7 +317,7 @@ void main() {
   testWidgets(
       'U1-T-PINCH-LIFECYCLE: paused посреди щипка сбрасывает жест, '
       'после resumed скролл работает штатно', (WidgetTester tester) async {
-    SharedPreferences.setMockInitialValues(<String, dynamic>{});
+    SharedPreferences.setMockInitialValues(<String, Object>{});
     _resetGlobals();
     _seedChatMessages(12);
     await _pumpChat(tester);
