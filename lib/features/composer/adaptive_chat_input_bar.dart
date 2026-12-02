@@ -815,7 +815,22 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
       } else {
         final durs = _availableDurations();
         if (durs.isNotEmpty) {
-          if (_selectedDuration == null || !durs.contains(_selectedDuration)) {
+          // M3-heal1: одиночное override-значение — оно и есть выбранный
+          // чипс. После M3-расширения списка чипсов каталогом
+          // ([_availableDurations]) прежняя проверка
+          // `durs.contains(_selectedDuration)` оставляла дефолт каталога
+          // (например 5) выбранным, хотя сохранён override 12 внутри
+          // диапазона 3..15 — «выбранная длительность 12» терялась
+          // (упавший V7-T-DUR-NORMID). Та же логика, что в
+          // [_syncDefaultParams] для одиночного override.
+          final ovD = _override?.durations;
+          final ovSingle = (ovD != null && !ovD.isEmpty)
+              ? _durationShortcutList(ovD)
+              : const <int>[];
+          if (ovSingle.length == 1 && durs.contains(ovSingle.first)) {
+            _selectedDuration = ovSingle.first;
+          } else if (_selectedDuration == null ||
+              !durs.contains(_selectedDuration)) {
             _selectedDuration = _catalogDefaultDuration() ?? durs.first;
           }
           widget.onDurationChanged?.call(_selectedDuration);
