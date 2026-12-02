@@ -1,27 +1,36 @@
 НЕДОСТАЮЩИЕ ФАЙЛЫ: нет
 
-HEAL1 по логу CI run 46898225561 (шаг «Analyze Code», flutter analyze --no-fatal-infos).
+HEAL2 для задачи U1-fix-viewer-and-test (лог CI run 46898714780, шаг
+Run tests, попытка 2/2).
 
-Правки — ТОЛЬКО в test/u1_chat_pinch_and_viewer_cancel_test.dart, минимальные, строго по логу:
+Что падало и что исправлено — только в test/u1_chat_pinch_and_viewer_cancel_test.dart:
 
-1. info unnecessary_import (32:8, 34:8): удалены импорты
-   `package:flutter/gestures.dart` и `package:flutter/services.dart` — все
-   используемые элементы (PointerEvent, PointerDown/Move/Up/CancelEvent,
-   AppLifecycleState) предоставляются импортом material.dart. Изменений
-   кода не потребовалось: типов хватает из material.
+1) U1-T-PINCH-LIFECYCLE падал ассертом фреймворка
+   AppLifecycleListener.didChangeAppLifecycleState
+   (package:flutter/src/widgets/app_lifecycle_listener.dart:225),
+   вызванным из тестовой строки
+   `tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused)`
+   (строка :356 якорь). Причина: прямой переход жизненного цикла
+   resumed → paused запрещён — AppLifecycleListener фреймворка валидирует
+   последовательность ассертами (в тестах приложение стартует в resumed).
+   Исправление по документированному рецепту фреймворка: каноническая
+   последовательность resumed → inactive → paused и обратная
+   paused → inactive → resumed. Дополнительно, если lifecycleState в
+   тестовой среде ещё null — он явно фиксируется как resumed до
+   построения дерева (безопасно: поддерево ChatScreen ещё не привязано).
+   Проверки самого теста (сброс щипка по paused, скролл по resumed) не
+   изменены.
 
-2. warning unused_local_variable (111:18): удалена неиспользуемая
-   переменная `final Offset center = tester.getCenter(...)` в тесте
-   U1-T-VIEWER-CANCEL — события двойного тапа отправляются по
-   фиксированным координатам (400,300) через handlePointerEvent и
-   координаты Listener'а не читаются.
+2) Второе падение набора устранено предохранителем из репозитарного
+   прецедента: u1 — первый файл, накачивающий ChatScreen целиком, а
+   AppBar использует fontStyle(..., weight: FontWeight.w600) — вариант
+   шрифта, который google_fonts пытается догрузить из сети; сеть в
+   виджет-тестах заглушена binding'ом (HTTP 400), необработанное
+   исключение «Failed to load font» падает на текущий тест (точный
+   режим отказа задокументирован в test/g1_video_player_test.dart,
+   G1-heal2/G1-fix-tests). Установлен
+   GoogleFonts.config.allowRuntimeFetching = false — тот же
+   паттерн-предохранитель, что уже применён в g1/g2 тестах.
 
-3. error argument_type_not_assignable (230:44, 311:44):
-   `SharedPreferences.setMockInitialValues(<String, dynamic>{})` заменён
-   на `setMockInitialValues(<String, Object>{})` в обоих pinch-тестах —
-   в текущей версии shared_preferences параметр типизирован как
-   Map<String, Object>.
-
-Файлы lib/app_state.dart и lib/widgets/fullscreen_image_viewer.dart по
-логу ошибок анализатора чисты — не менялись (правило HEAL: минимальный
-фикс строго по логу).
+Продакшен-код (lib/) не менялся. Правило TEMP-DIAG-UNMODIFIABLE не
+затронуто (участок в async_job_executor.dart не редактировался).

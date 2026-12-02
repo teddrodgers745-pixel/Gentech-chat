@@ -36,6 +36,35 @@
 //   в текущей версии shared_preferences: <String, dynamic>{} заменён на
 //   <String, Object>{} (argument_type_not_assignable, 2 места).
 //
+// HEAL2 (CI run 46898714780, шаг Run tests, U1-T-PINCH-LIFECYCLE):
+// - жизненный цикл приложения переводится КАНОНИЧЕСКОЙ
+//   последовательностью resumed → inactive → paused (и обратно
+//   paused → inactive → resumed). Прямой переход resumed → paused
+//   запрещён фреймворком: AppLifecycleListener валидирует
+//   последовательность ассертами в didChangeAppLifecycleState
+//   (package:flutter/src/widgets/app_lifecycle_listener.dart:225 —
+//   ассерт упал в логе шага Run tests на строке вызова paused). Это
+//   документированный приём фреймворка: тестовые рецепты перевода
+//   приложения в фон всегда шлют inactive перед paused и перед
+//   возвратом в resumed. Сами проверки теста не изменены: сброс щипка
+//   по-прежнему проверяется после paused, скролл — после resumed;
+// - дополнительно: если в тестовой среде состояние жизненного цикла
+//   ещё не установлено (lifecycleState == null), явно фиксируется
+//   resumed ПЕРЕД построением дерева — вызов безопасен (на момент
+//   вызова дерево ChatScreen ещё не построено и AppLifecycleListener
+//   поддерева не привязан), а после привязки слушатель синхронизирует
+//   своё внутреннее состояние с resumed, и последующая
+//   последовательность inactive → paused валидна;
+// - GoogleFonts.config.allowRuntimeFetching = false: эти тесты — первые
+//   в наборе, которые накачивают ChatScreen целиком (AppBar использует
+//   fontStyle(..., weight: FontWeight.w600) — вариант шрифта без
+//   weight-варианта в ассетах). Сеть в виджет-тестах заглушена binding'ом
+//   (HTTP 400 на всё), попытка догрузки шрифта кидала необработанное
+//   исключение «Failed to load font ...», которое падает на текущий тест
+//   (документированный режим отказа в test/g1_video_player_test.dart,
+//   G1-heal2/G1-fix-tests). Тот же паттерн-предохранитель, что уже
+//   применяется в g1/g2 тестах; продакшен-код не меняется.
+//
 // Импорты боевых файлов относительные: все файлы lib/ импортируют друг
 // друга относительными путями, поэтому относительный импорт из test/
 // сохраняет единую идентичность библиотек (один graph, одни синглтоны
@@ -44,6 +73,7 @@
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:google_fonts/google_fonts.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../lib/app_state.dart';
@@ -107,6 +137,12 @@ void _pointer(WidgetTester tester, PointerEvent event) {
 }
 
 void main() {
+  // HEAL2: шрифты в виджет-тестах не догружаются из сети (ChatScreen
+  // накачивается целиком — AppBar с fontStyle weight-вариантом; сеть
+  // заглушена binding'ом, HTTP 400). Тот же паттерн-предохранитель, что
+  // в test/g1_video_player_test.dart и test/g2_media_references_test.dart.
+  GoogleFonts.config.allowRuntimeFetching = false;
+
   testWidgets('U1-T-VIEWER-CANCEL: cancel не залипает, двойной тап зумит 2.0x',
       (WidgetTester tester) async {
     await tester.pumpWidget(KeyedSubtree(
@@ -320,6 +356,14 @@ void main() {
     SharedPreferences.setMockInitialValues(<String, Object>{});
     _resetGlobals();
     _seedChatMessages(12);
+
+    // HEAL2: если состояние жизненного цикла в тестовой среде ещё не
+    // установлено — явно фиксируем resumed ДО построения дерева (безопасно:
+    // ChatScreen ещё не в дереве, слушатели поддерева не привязаны).
+    // В обычном прогоне тестов состояние уже resumed, и вызов пропускается.
+    if (tester.binding.lifecycleState == null) {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    }
     await _pumpChat(tester);
 
     final Finder listFinder = _messagesListView();
@@ -339,6 +383,10 @@ void main() {
 
     // Приложение уходит в фон: Android/iOS не доставляет up/cancel —
     // didChangeAppLifecycleState(paused) обязан сбросить _pts и _pinching.
+    // HEAL2: каноническая последовательность resumed → inactive → paused —
+    // прямой переход resumed → paused запрещён ассертами AppLifecycleListener
+    // (см. HEAL2 в шапке файла).
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
     await tester.pump();
     expect(
@@ -353,6 +401,8 @@ void main() {
     expect(settings.fontSizeN.value, 17);
 
     // Возврат в чат (resumed): скролл работает штатно.
+    // HEAL2: каноническая последовательность paused → inactive → resumed.
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));
