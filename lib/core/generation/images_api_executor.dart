@@ -144,7 +144,6 @@ class ImagesApiExecutor extends GenerationExecutor {
       _active.containsKey(jobId.trim());
 
   Dio? _dio;
-  CancelToken? _cancelToken;
 
   ImagesApiExecutor({this.aspectRatio = '1:1', this.resumeJobId});
 
