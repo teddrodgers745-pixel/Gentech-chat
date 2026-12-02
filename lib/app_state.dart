@@ -561,7 +561,14 @@ class AppSettings extends ChangeNotifier {
   }
 
   void setFontSize(double v) {
-    fontSizeN.value = v.clamp(11.0, 34.0).toDouble();
+    // U1-fix: кламп .clamp(12.0, 30.0) гарантируется самим сеттером, а не
+    // только в _move чата: диапазон жёстко совпадает с жестом щипка для
+    // ЛЮБОГО вызывающего. Неизменное значение не уведомляет слушателей:
+    // ValueNotifier и так молчит при равном значении — ранний выход
+    // фиксирует «без лишних перестроек» явно.
+    final double clamped = v.clamp(12.0, 30.0).toDouble();
+    if (fontSizeN.value == clamped) return;
+    fontSizeN.value = clamped;
   }
 
   void setAutoTts(bool v) {

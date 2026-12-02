@@ -30,6 +30,14 @@ import 'package:flutter/material.dart';
 ///   жестовой арене, и onDoubleTap мог не срабатывать. Слушатель сырых
 ///   событий получает down/up всегда, независимо от исхода арены —
 ///   поведение детерминировано и в тестах (fake-async), и в рантайме.
+///
+/// U1-fix-viewer: у Listener появился onPointerCancel — при отмене
+/// касания системным жестом (свайп «назад», перехват долгого нажатия,
+/// переключение приложения) сессия распознавания сбрасывается целиком.
+/// Раньше up/cancel обрабатывался не полностью: cancelled-касание не
+/// приходило как up, `_activePointers` оставался > 0, `_multiTouch`
+/// залипал в true — двойной тап не работал до закрытия экрана
+/// (U1-T-VIEWER-CANCEL).
 class FullscreenImageViewer extends StatefulWidget {
   /// Заголовок AppBar (в галерее — имя файла; в чате не задаётся).
   final String? title;
@@ -165,6 +173,21 @@ class _FullscreenImageViewerState extends State<FullscreenImageViewer>
     _lastTapTime = timeStamp;
   }
 
+  /// U1-fix-viewer: сырой pointer cancel в теле просмотра (системный
+  /// жест «назад», перехват касания долгим нажатием, уход приложения).
+  /// Отменённое касание up не приносит по определению, поэтому счётчики
+  /// сессии сбрасываются ЦЕЛИКОМ: _activePointers = 0, _multiTouch =
+  /// false, _skipNextUp = false, позиция down очищена. Без этого
+  /// «залипший» указатель делал любой последующий тап частью мёртвой
+  /// multi-touch-сессии — двойной тап переставал работать до закрытия
+  /// экрана (U1-T-VIEWER-CANCEL).
+  void _handlePointerCancel() {
+    _activePointers = 0;
+    _multiTouch = false;
+    _skipNextUp = false;
+    _activeDownPosition = null;
+  }
+
   /// Двойной тап: из исходного состояния — плавный зум к ~2x с центром
   /// в точке тапа; из увеличенного — плавный возврат к fit (масштаб 1).
   void _zoomAt(Offset position) {
@@ -212,14 +235,16 @@ class _FullscreenImageViewerState extends State<FullscreenImageViewer>
       ),
       body: Center(
         // СЫРЫЕ события вместо GestureDetector.onDoubleTap: Listener
-        // получает down/up всегда, независимо от того, кто победил в
-        // жестовой арене (пан/скейл InteractiveViewer'а) — см. класс-док.
+        // получает down/up/cancel всегда, независимо от того, кто
+        // победил в жестовой арене (пан/скейл InteractiveViewer'а) —
+        // см. класс-док.
         child: Listener(
           key: const ValueKey('fullscreen_image_double_tap'),
           onPointerDown: (event) =>
               _handlePointerDown(event.position, event.timeStamp),
           onPointerUp: (event) =>
               _handlePointerUp(event.position, event.timeStamp),
+          onPointerCancel: (_) => _handlePointerCancel(),
           child: InteractiveViewer(
             key: const ValueKey('fullscreen_image_viewer'),
             transformationController: _transform,
