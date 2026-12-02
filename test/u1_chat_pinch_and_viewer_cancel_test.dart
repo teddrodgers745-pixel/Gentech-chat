@@ -50,8 +50,8 @@
 // handleAppLifecycleStateChanged (подход HEAL2) удалён ПОЛНОСТЬЮ — он
 // хрупок структурно: в дереве чата есть AppLifecycleListener, чей
 // didChangeAppLifecycleState валидирует машину состояний ассертами,
-// зависящими от версии фреймворка (flutter 3.35, app_lifecycle_listener.
-// dart:257: «previousState == null || previousState ==
+// зависящими от версии фреймворка (flutter 3.35,
+// app_lifecycle_listener.dart, строка 257: «previousState == null ||
 // AppLifecycleState.hidden» — ЛЮБАЯ последовательность возврата, где
 // перед resumed стоит не hidden, роняет ассерт; последовательность
 // HEAL2 paused → inactive → resumed не проходит). Латать ту же строку
@@ -66,6 +66,15 @@
 // Сами проверки теста не изменились: сброс щипка после paused
 // (ClampingScrollPhysics, «призрачный» палец не меняет шрифт) и
 // штатный скролл после resumed.
+//
+// HEAL3 (CI run 46908989903, шаг Analyze Code):
+// строка комментария FIX2, начинающаяся с «dart:257:», распознаётся
+// сканером Dart как ПОПЫТКА language version override
+// (invalid_language_version_override: «The Dart language version
+// override number must begin with '@dart'»). Путь файла в комментарии
+// переформулирован так, чтобы «dart» не стоял в начале строки
+// комментария и не сопровождался двоеточием. Смысл комментария и код
+// не изменены.
 //
 // Импорты боевых файлов относительные: все файлы lib/ импортируют друг
 // друга относительными путями, поэтому относительный импорт из test/
