@@ -718,141 +718,151 @@ class PolzaAuthService extends ChangeNotifier {
   /// 2) GET https://polza.ai/api/v1/key       — лимит, расход и маска ключа;
   /// 3) GET https://polza.ai/api/auth/userinfo — id/name/email пользователя.
   /// Неудача любого эндпоинта не роняет остальные (каждый в try/catch).
+  ///
+  /// A6-oauth-live-refresh: метод ВСЕГДА идёт в сеть (никакого
+  /// TTL-кэша внутри), флаг загрузки выставляется с notifyListeners()
+  /// в начале и гарантированно снимается в finally; повторный вызов,
+  /// пока предыдущий не завершился, подавляется — ответ всё равно будет
+  /// от того же сетевого запроса.
   Future<void> refreshAccountStatus() async {
     final token = _accessToken;
     if (token == null || token.isEmpty) return;
+    if (_loadingBalance) return;
 
     _loadingBalance = true;
     notifyListeners();
 
-    final headers = <String, String>{
-      'Authorization': 'Bearer $token',
-      'Accept': 'application/json',
-    };
-
-    double? balance;
-    /// `spentAmount` из /v2/balance — фоллбэк usedCredits, если ключ не
-    /// сообщил свой расход (`usage` / `limit` + `limit_remaining`).
-    double? balanceSpent;
-    double? creditLimit;
-    double? usedCredits;
-    bool keyUsageKnown = false;
-    var email = _account?.email ?? '';
-    var label = _account?.label ?? 'Polza AI Аккаунт';
-    var userId = _account?.userId ?? '';
-
-    // --- 1) Баланс организации: GET /api/v2/balance ---
     try {
-      final res = await _dio.get<dynamic>(
-        polzaBalanceV2Endpoint,
-        options: Options(
-          headers: headers,
-          validateStatus: (s) => s != null && s < 500,
-        ),
-      );
-      if (res.statusCode == 200 && res.data is Map) {
-        final map = Map<String, dynamic>.from(res.data as Map);
-        final root = map['data'] is Map
-            ? Map<String, dynamic>.from(map['data'] as Map)
-            : map;
+      final headers = <String, String>{
+        'Authorization': 'Bearer $token',
+        'Accept': 'application/json',
+      };
 
-        // Приоритет — `available` («сколько можно потратить»), фоллбэк —
-        // полный кошелёк `amount`. Суммы приходят строками "1200.06000000".
-        balance = _extractDouble(root, const <String>['available', 'amount']);
-        balanceSpent = _extractDouble(root, const <String>['spentAmount']);
-      }
-    } catch (_) {
-      // Баланс недоступен — продолжаем с ключом и профилем.
-    }
+      double? balance;
+      // `spentAmount` из /v2/balance — фоллбэк usedCredits, если ключ не
+      // сообщил свой расход (`usage` / `limit` + `limit_remaining`).
+      double? balanceSpent;
+      double? creditLimit;
+      double? usedCredits;
+      bool keyUsageKnown = false;
+      var email = _account?.email ?? '';
+      var label = _account?.label ?? 'Polza AI Аккаунт';
+      var userId = _account?.userId ?? '';
 
-    // --- 2) Лимит и расход ключа: GET /api/v1/key (без обёртки data) ---
-    try {
-      final res = await _dio.get<dynamic>(
-        polzaKeyEndpoint,
-        options: Options(
-          headers: headers,
-          validateStatus: (s) => s != null && s < 500,
-        ),
-      );
-      if (res.statusCode == 200 && res.data is Map) {
-        final map = Map<String, dynamic>.from(res.data as Map);
-        final root = map['data'] is Map
-            ? Map<String, dynamic>.from(map['data'] as Map)
-            : map;
+      // --- 1) Баланс организации: GET /api/v2/balance ---
+      try {
+        final res = await _dio.get<dynamic>(
+          polzaBalanceV2Endpoint,
+          options: Options(
+            headers: headers,
+            validateStatus: (s) => s != null && s < 500,
+          ),
+        );
+        if (res.statusCode == 200 && res.data is Map) {
+          final map = Map<String, dynamic>.from(res.data as Map);
+          final root = map['data'] is Map
+              ? Map<String, dynamic>.from(map['data'] as Map)
+              : map;
 
-        final limit = _extractDouble(root, const <String>['limit']);
-        final limitRemaining =
-            _extractDouble(root, const <String>['limit_remaining']);
-        final usage = _extractDouble(root, const <String>['usage']);
-
-        if (limit != null) creditLimit = limit;
-        if (limit != null && limitRemaining != null) {
-          // usedCredits = limit - limit_remaining, чтобы
-          // PolzaAccountInfo.remainingLimit вернул точный limit_remaining.
-          usedCredits = (limit - limitRemaining).clamp(0.0, double.infinity);
-          keyUsageKnown = true;
-        } else if (usage != null) {
-          usedCredits = usage;
-          keyUsageKnown = true;
+          // Приоритет — `available` («сколько можно потратить»), фоллбэк —
+          // полный кошелёк `amount`. Суммы приходят строками "1200.06000000".
+          balance = _extractDouble(root, const <String>['available', 'amount']);
+          balanceSpent = _extractDouble(root, const <String>['spentAmount']);
         }
-
-        if (userId.isEmpty) {
-          final cuid = (root['creator_user_id'] ?? '').toString().trim();
-          if (cuid.isNotEmpty) userId = cuid;
-        }
-        final keyLabel = (root['label'] ?? '').toString().trim();
-        if (keyLabel.isNotEmpty) label = keyLabel;
+      } catch (_) {
+        // Баланс недоступен — продолжаем с ключом и профилем.
       }
-    } catch (_) {
-      // Данные ключа недоступны — продолжаем с профилем.
-    }
 
-    // --- 3) Профиль пользователя: GET /api/auth/userinfo ---
-    try {
-      final res = await _dio.get<dynamic>(
-        polzaUserinfoEndpoint,
-        options: Options(
-          headers: headers,
-          validateStatus: (s) => s != null && s < 500,
-        ),
+      // --- 2) Лимит и расход ключа: GET /api/v1/key (без обёртки data) ---
+      try {
+        final res = await _dio.get<dynamic>(
+          polzaKeyEndpoint,
+          options: Options(
+            headers: headers,
+            validateStatus: (s) => s != null && s < 500,
+          ),
+        );
+        if (res.statusCode == 200 && res.data is Map) {
+          final map = Map<String, dynamic>.from(res.data as Map);
+          final root = map['data'] is Map
+              ? Map<String, dynamic>.from(map['data'] as Map)
+              : map;
+
+          final limit = _extractDouble(root, const <String>['limit']);
+          final limitRemaining =
+              _extractDouble(root, const <String>['limit_remaining']);
+          final usage = _extractDouble(root, const <String>['usage']);
+
+          if (limit != null) creditLimit = limit;
+          if (limit != null && limitRemaining != null) {
+            // usedCredits = limit - limit_remaining, чтобы
+            // PolzaAccountInfo.remainingLimit вернул точный limit_remaining.
+            usedCredits = (limit - limitRemaining).clamp(0.0, double.infinity);
+            keyUsageKnown = true;
+          } else if (usage != null) {
+            usedCredits = usage;
+            keyUsageKnown = true;
+          }
+
+          if (userId.isEmpty) {
+            final cuid = (root['creator_user_id'] ?? '').toString().trim();
+            if (cuid.isNotEmpty) userId = cuid;
+          }
+          final keyLabel = (root['label'] ?? '').toString().trim();
+          if (keyLabel.isNotEmpty) label = keyLabel;
+        }
+      } catch (_) {
+        // Данные ключа недоступны — продолжаем с профилем.
+      }
+
+      // --- 3) Профиль пользователя: GET /api/auth/userinfo ---
+      try {
+        final res = await _dio.get<dynamic>(
+          polzaUserinfoEndpoint,
+          options: Options(
+            headers: headers,
+            validateStatus: (s) => s != null && s < 500,
+          ),
+        );
+        if (res.statusCode == 200 && res.data is Map) {
+          final map = Map<String, dynamic>.from(res.data as Map);
+          final root = map['data'] is Map
+              ? Map<String, dynamic>.from(map['data'] as Map)
+              : map;
+
+          final id = (root['id'] ?? '').toString().trim();
+          if (id.isNotEmpty) {
+            if (userId.isEmpty) userId = id;
+          }
+          final emailRaw = (root['email'] ?? '').toString().trim();
+          if (emailRaw.isNotEmpty) email = emailRaw;
+          final nameRaw = (root['name'] ?? '').toString().trim();
+          if (nameRaw.isNotEmpty) label = nameRaw;
+        }
+      } catch (_) {
+        // Профиль недоступен (scopes не выданы / сеть) — не критично.
+      }
+
+      // `spentAmount` из баланса используем только если ключ не сообщил расход.
+      if (!keyUsageKnown) usedCredits ??= balanceSpent;
+
+      final updated = PolzaAccountInfo(
+        userId: userId,
+        email: email,
+        label: label,
+        balance: balance ?? _account?.balance,
+        currency: 'RUB',
+        creditLimit: creditLimit ?? _account?.creditLimit,
+        usedCredits: usedCredits ?? _account?.usedCredits,
+        rateLimitRpm: _account?.rateLimitRpm,
+        updatedAt: DateTime.now(),
       );
-      if (res.statusCode == 200 && res.data is Map) {
-        final map = Map<String, dynamic>.from(res.data as Map);
-        final root = map['data'] is Map
-            ? Map<String, dynamic>.from(map['data'] as Map)
-            : map;
-
-        final id = (root['id'] ?? '').toString().trim();
-        if (id.isNotEmpty) {
-          if (userId.isEmpty) userId = id;
-        }
-        final emailRaw = (root['email'] ?? '').toString().trim();
-        if (emailRaw.isNotEmpty) email = emailRaw;
-        final nameRaw = (root['name'] ?? '').toString().trim();
-        if (nameRaw.isNotEmpty) label = nameRaw;
-      }
-    } catch (_) {
-      // Профиль недоступен (scopes не выданы / сеть) — не критично.
+      _account = updated;
+      await _tokenStore.saveAccount(updated);
+    } finally {
+      _loadingBalance = false;
+      notifyListeners();
     }
-
-    // `spentAmount` из баланса используем только если ключ не сообщил расход.
-    if (!keyUsageKnown) usedCredits ??= balanceSpent;
-
-    final updated = PolzaAccountInfo(
-      userId: userId,
-      email: email,
-      label: label,
-      balance: balance ?? _account?.balance,
-      currency: 'RUB',
-      creditLimit: creditLimit ?? _account?.creditLimit,
-      usedCredits: usedCredits ?? _account?.usedCredits,
-      rateLimitRpm: _account?.rateLimitRpm,
-      updatedAt: DateTime.now(),
-    );
-    _account = updated;
-    _loadingBalance = false;
-    await _tokenStore.saveAccount(updated);
-    notifyListeners();
   }
 
   static double? _extractDouble(Map<String, dynamic> map, List<String> keys) {

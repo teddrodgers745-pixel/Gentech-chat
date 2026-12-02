@@ -1,10 +1,13 @@
 // Copyright (c) 2026 Minkail. All rights reserved.
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../app_state.dart';
 import '../core/auth/polza_auth_service.dart';
+import '../core/catalog/provider_catalog_service.dart';
 import '../theme.dart';
 import 'connection_models_panel.dart';
 
@@ -27,6 +30,24 @@ class PolzaAuthSection extends StatefulWidget {
 }
 
 class _PolzaAuthSectionState extends State<PolzaAuthSection> {
+  /// A6-oauth-live-refresh: каталог моделей обновляется значком обновления
+  /// вместе с балансом/ключом — нужен локальный флаг, чтобы спиннер
+  /// показывался, пока идёт ЛЮБАЯ из двух параллельных операций.
+  bool _refreshingCatalog = false;
+
+  @override
+  void initState() {
+    super.initState();
+    // A6-oauth-live-refresh: при открытии экрана настроек карточка
+    // аутентифицированного аккаунта сразу обновляет баланс, лимиты
+    // и профиль — без ожидания ручного нажатия.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (polzaAuth.isAuthenticated && !polzaAuth.isLoadingBalance) {
+        unawaited(polzaAuth.refreshAccountStatus());
+      }
+    });
+  }
+
   Future<void> _manualCodeDialog(BuildContext context) async {
     final controller = TextEditingController();
     final submitted = await showDialog<String>(
@@ -92,6 +113,32 @@ class _PolzaAuthSectionState extends State<PolzaAuthSection> {
       ),
     );
     if (ok == true) await polzaAuth.logout();
+  }
+
+  /// A6-oauth-live-refresh: значок обновления дергает И баланс/ключ
+  /// (refreshAccountStatus: GET /v2/balance + GET /v1/key + userinfo),
+  /// И каталог моделей (providerCatalog.sync(force: true) — с фиксом
+  /// дедупликации это гарантированный сетевой запрос).
+  Future<void> _refreshAll() async {
+    if (polzaAuth.isLoadingBalance || _refreshingCatalog) return;
+    setState(() => _refreshingCatalog = true);
+    try {
+      await Future.wait<void>(<Future<void>>[
+        polzaAuth.refreshAccountStatus(),
+        providerCatalog.sync(
+          CatalogConnection(
+            id: 'polza',
+            baseUrl: PolzaAuthService.polzaBaseUrl,
+            apiKey: polzaAuth.accessToken,
+          ),
+          force: true,
+        ),
+      ]);
+    } catch (_) {
+      // Ошибки уже отражаются в карточке аккаунта и панели моделей.
+    } finally {
+      if (mounted) setState(() => _refreshingCatalog = false);
+    }
   }
 
   @override
@@ -323,6 +370,8 @@ class _PolzaAuthSectionState extends State<PolzaAuthSection> {
         settings.baseUrl.trim() == PolzaAuthService.polzaBaseUrl &&
             settings.apiKey.trim() == polzaAuth.accessToken.trim();
 
+    final busy = polzaAuth.isLoadingBalance || _refreshingCatalog;
+
     final String balanceText;
     if (balance != null) {
       final sym = switch (currency) {
@@ -390,12 +439,12 @@ class _PolzaAuthSectionState extends State<PolzaAuthSection> {
                 ],
               ),
             ),
+            // A6-oauth-live-refresh: во время запроса вместо Icons.refresh
+            // — спиннер; по нажатию обновляются баланс/ключ И каталог.
             IconButton(
-              tooltip: 'Обновить баланс и лимиты',
-              onPressed: polzaAuth.isLoadingBalance
-                  ? null
-                  : polzaAuth.refreshAccountStatus,
-              icon: polzaAuth.isLoadingBalance
+              tooltip: 'Обновить баланс, лимиты и модели',
+              onPressed: busy ? null : () => unawaited(_refreshAll()),
+              icon: busy
                   ? SizedBox(
                       width: 18,
                       height: 18,

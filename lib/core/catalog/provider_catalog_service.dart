@@ -146,6 +146,12 @@ class ProviderCatalogService extends ChangeNotifier {
       <String, Future<CatalogSyncResult>>{};
   final Map<String, _ConnectionIdentity> _syncingIdentityById =
       <String, _ConnectionIdentity>{};
+
+  /// A6-oauth-live-refresh: флаг force задачи, занимающей слот cid.
+  /// Позволяет sync(force: true), пришедшему на уже запущенный
+  /// sync(force: false), НЕ возвращать кэшированный результат старой
+  /// задачи, а выполнить собственный сетевой запрос.
+  final Map<String, bool> _syncingForceById = <String, bool>{};
   final Map<_ConnectionIdentity, Future<CatalogSyncResult>> _downloads =
       <_ConnectionIdentity, Future<CatalogSyncResult>>{};
 
@@ -155,6 +161,18 @@ class ProviderCatalogService extends ChangeNotifier {
 
   int entryCountOf(String connectionId) =>
       _cachedForId(connectionId.trim())?.length ?? 0;
+
+  /// Метка времени последнего успешного обновления каталога для
+  /// подключения (A6-oauth-live-refresh). Учитывает эквивалентные
+  /// подключения (та же пара адрес/ключ) и работает после перезапуска
+  /// приложения — данные приходят из кэша на диске.
+  DateTime? lastSyncedAt(String connectionId) {
+    final id = connectionId.trim();
+    if (id.isEmpty) return null;
+    final connection = _connectionForId(id);
+    final at = connection != null ? _latestSyncFor(connection) : null;
+    return at ?? _syncedAt[id];
+  }
 
   static String _baseOf(String raw) =>
       raw.trim().replaceAll(RegExp(r'/+$'), '');
@@ -368,6 +386,13 @@ class ProviderCatalogService extends ChangeNotifier {
   /// Параллельные запросы к одной паре адрес/ключ используют общий
   /// сетевой запрос. Если тот же id уже обновляется с другими
   /// реквизитами, новый запрос сначала ожидает предыдущий.
+  ///
+  /// A6-oauth-live-refresh: дедупликация различает force. Вызов
+  /// sync(force: true), пришедший на уже запущенный sync(force: false)
+  /// с теми же реквизитами, НЕ получает кэшированный результат старой
+  /// задачи — после её завершения запускается новый _syncOne(force:
+  /// true), который гарантированно выполняет реальный сетевой запрос
+  /// и обновляет метку времени [lastSyncedAt].
   Future<CatalogSyncResult> sync(
     CatalogConnection connection, {
     bool force = false,
@@ -387,23 +412,33 @@ class ProviderCatalogService extends ChangeNotifier {
       final running = _syncingById[cid];
       if (running == null) break;
       final runningIdentity = _syncingIdentityById[cid];
+      final runningForce = _syncingForceById[cid] ?? false;
       final result = await running;
-      if (runningIdentity == identity) return result;
+      // Задача завершилась: если слот всё ещё занят именно ею —
+      // освобождаем все три регистра дедупликации.
       if (identical(_syncingById[cid], running)) {
         _syncingById.remove(cid);
         _syncingIdentityById.remove(cid);
+        _syncingForceById.remove(cid);
       }
+      if (runningIdentity != identity) continue;
+      // force: true поверх запущенного force: false кэш НЕ возвращает —
+      // нужен собственный запрос со свежими данными.
+      if (force && !runningForce) break;
+      return result;
     }
 
     final task = _syncOne(connection, force: force);
     _syncingById[cid] = task;
     _syncingIdentityById[cid] = identity;
+    _syncingForceById[cid] = force;
     try {
       return await task;
     } finally {
       if (identical(_syncingById[cid], task)) {
         _syncingById.remove(cid);
         _syncingIdentityById.remove(cid);
+        _syncingForceById.remove(cid);
       }
     }
   }

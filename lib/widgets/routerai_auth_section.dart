@@ -1,9 +1,12 @@
 // Copyright (c) 2026 Minkail. All rights reserved.
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../app_state.dart';
 import '../core/auth/routerai_auth_service.dart';
+import '../core/catalog/provider_catalog_service.dart';
 import '../theme.dart';
 import 'connection_models_panel.dart';
 
@@ -12,7 +15,8 @@ import 'connection_models_panel.dart';
 ///
 /// До входа: кнопка «Войти через RouterAI» (системный браузер и локальный
 /// loopback-перехват редиректа), состояние ожидания и ручной ввод кода
-/// или ключа. После входа: статус, маскированный ключ (sk-...) и выход.
+/// или ключа. После входа: статус, маскированный ключ (sk-...), значок
+/// обновления сессии/каталога и выход.
 /// Панель «Загрузить модели» рендерится снаружи, сразу под карточкой.
 class RouterAiAuthSection extends StatefulWidget {
   const RouterAiAuthSection({super.key});
@@ -25,6 +29,23 @@ class RouterAiAuthSection extends StatefulWidget {
 }
 
 class _RouterAiAuthSectionState extends State<RouterAiAuthSection> {
+  /// A6-oauth-live-refresh: каталог моделей обновляется значком обновления
+  /// вместе с данными аккаунта — локальный флаг держит спиннер, пока
+  /// идёт ЛЮБАЯ из двух параллельных операций.
+  bool _refreshing = false;
+
+  @override
+  void initState() {
+    super.initState();
+    // A6-oauth-live-refresh: при открытии экрана настроек карточка
+    // аутентифицированного аккаунта сразу обновляет данные сессии.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (routerAiAuth.isAuthenticated && !routerAiAuth.isLoadingBalance) {
+        unawaited(routerAiAuth.refreshAccountStatus());
+      }
+    });
+  }
+
   Future<void> _manualCodeDialog(BuildContext context) async {
     final controller = TextEditingController();
     final submitted = await showDialog<String>(
@@ -79,6 +100,32 @@ class _RouterAiAuthSectionState extends State<RouterAiAuthSection> {
       ),
     );
     if (ok == true) await routerAiAuth.logout();
+  }
+
+  /// A6-oauth-live-refresh: значок обновления дергает И данные аккаунта
+  /// (refreshAccountStatus — реальный сетевой запрос подтверждения
+  /// сессии), И каталог моделей (providerCatalog.sync(force: true) —
+  /// с фиксом дедупликации это гарантированный сетевой запрос).
+  Future<void> _refreshAll() async {
+    if (routerAiAuth.isLoadingBalance || _refreshing) return;
+    setState(() => _refreshing = true);
+    try {
+      await Future.wait<void>(<Future<void>>[
+        routerAiAuth.refreshAccountStatus(),
+        providerCatalog.sync(
+          CatalogConnection(
+            id: 'routerai',
+            baseUrl: RouterAiAuthService.routeraiBaseUrl,
+            apiKey: routerAiAuth.accessToken,
+          ),
+          force: true,
+        ),
+      ]);
+    } catch (_) {
+      // Ошибки уже отражаются в карточке аккаунта и панели моделей.
+    } finally {
+      if (mounted) setState(() => _refreshing = false);
+    }
   }
 
   @override
@@ -304,6 +351,7 @@ class _RouterAiAuthSectionState extends State<RouterAiAuthSection> {
   Widget _buildAuthed(BuildContext context, Palette p) {
     final isActive = settings.baseUrl.trim() ==
         RouterAiAuthService.routeraiBaseUrl;
+    final busy = routerAiAuth.isLoadingBalance || _refreshing;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -349,6 +397,22 @@ class _RouterAiAuthSectionState extends State<RouterAiAuthSection> {
                   ),
                 ],
               ),
+            ),
+            // A6-oauth-live-refresh: во время запроса вместо Icons.refresh
+            // — спиннер; по нажатию обновляются сессия И каталог моделей.
+            IconButton(
+              tooltip: 'Обновить сессию и модели',
+              onPressed: busy ? null : () => unawaited(_refreshAll()),
+              icon: busy
+                  ? SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: p.accent,
+                      ),
+                    )
+                  : Icon(Icons.refresh_rounded, color: p.accent),
             ),
           ],
         ),

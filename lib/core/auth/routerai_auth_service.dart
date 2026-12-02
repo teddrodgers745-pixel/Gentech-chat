@@ -128,6 +128,7 @@ class RouterAiAuthService extends ChangeNotifier {
   String? _accessToken;
   RouterAiAccountInfo? _account;
   String? _errorMessage;
+  bool _loadingBalance = false;
 
   PkcePair? _pendingPkce;
   String? _pendingRedirectUri;
@@ -143,6 +144,11 @@ class RouterAiAuthService extends ChangeNotifier {
       _status == RouterAiAuthStatus.authenticated &&
       (_accessToken != null && _accessToken!.isNotEmpty);
   bool get isAuthenticating => _status == RouterAiAuthStatus.authenticating;
+
+  /// A6-oauth-live-refresh: флаг обновления данных аккаунта — по аналогии
+  /// с PolzaAuthService.isLoadingBalance, его читает RouterAiAuthSection
+  /// для показа спиннера вместо значка обновления.
+  bool get isLoadingBalance => _loadingBalance;
   RouterAiAccountInfo? get account => _account;
   String? get errorMessage => _errorMessage;
 
@@ -613,6 +619,51 @@ class RouterAiAuthService extends ChangeNotifier {
       key: token,
       mdl: currentModel.isEmpty ? defaultModel : currentModel,
     );
+  }
+
+  /// A6-oauth-live-refresh: обновление данных аккаунта RouterAI при
+  /// ручном нажатии и при открытии настроек. Метод ВСЕГДА идёт в сеть:
+  /// RouterAI не документирует эндпоинт баланса (аналог /v2/balance),
+  /// поэтому живость сессии подтверждается задокументированным запросом
+  /// GET /api/v1/models с текущим ключом; при успешном ответе обновляется
+  /// метка времени аккаунта. Флаг загрузки выставляется с
+  /// notifyListeners() в начале и гарантированно снимается в finally;
+  /// повторный вызов, пока предыдущий не завершился, подавляется.
+  Future<void> refreshAccountStatus() async {
+    final token = _accessToken;
+    if (token == null || token.isEmpty) return;
+    if (_loadingBalance) return;
+
+    _loadingBalance = true;
+    notifyListeners();
+
+    try {
+      final res = await _dio.get<dynamic>(
+        '$routeraiBaseUrl/models',
+        options: Options(
+          headers: <String, String>{
+            'Authorization': 'Bearer $token',
+            'Accept': 'application/json',
+          },
+          validateStatus: (s) => s != null && s < 500,
+        ),
+      );
+      final status = res.statusCode ?? 0;
+      if (status >= 200 && status < 300) {
+        final updated = RouterAiAccountInfo(
+          userId: _account?.userId ?? '',
+          label: _account?.label ?? 'RouterAI Аккаунт',
+          updatedAt: DateTime.now(),
+        );
+        _account = updated;
+        await _tokenStore.saveAccount(updated);
+      }
+    } catch (_) {
+      // Сеть недоступна — сохраняем прежний профиль, ключ не трогаем.
+    } finally {
+      _loadingBalance = false;
+      notifyListeners();
+    }
   }
 
   /// Отмена текущего ожидания авторизации.
