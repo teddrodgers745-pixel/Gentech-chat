@@ -52,12 +52,18 @@ class MessageView extends StatelessWidget {
   /// По умолчанию пусто: обычные сообщения рендерятся как раньше.
   final List<MessagePart> parts;
 
+  /// I2-image-restore-chat: возобновление зависшей асинхронной задачи
+  /// по нажатию «Повторить» на карточке ожидания (без нового POST и
+  /// без новой оплаты). null — кнопка не показывается.
+  final ValueChanged<String>? onResumePendingJob;
+
   const MessageView({
     super.key,
     required this.message,
     this.streaming = false,
     this.onRegenerate,
     this.parts = const <MessagePart>[],
+    this.onResumePendingJob,
   });
 
   @override
@@ -361,11 +367,11 @@ class MessageView extends StatelessWidget {
   }
 
   /// Части сообщения: изображение, видео (с воспроизведением),
-  /// ожидающая асинхронная задача (прогресс + отмена) и ошибка.
-  /// Текстовая часть не рендерится отдельно: текст уже входит в контент.
-  /// UnknownPart — явная ветка (отдельный лист sealed-иерархии): часть
-  /// неизвестного типа не рендерится (данные сохраняются при round-trip),
-  /// но не «пролезает» в другие ветки под видом TextPart.
+  /// ожидающая асинхронная задача (прогресс + отмена + «Повторить») и
+  /// ошибка. Текстовая часть не рендерится отдельно: текст уже входит
+  /// в контент. UnknownPart — явная ветка (отдельный лист sealed-иерархии):
+  /// часть неизвестного типа не рендерится (данные сохраняются при
+  /// round-trip), но не «пролезает» в другие ветки под видом TextPart.
   List<Widget> _partsWidgets(Palette p) {
     final list = parts.isEmpty ? message.parts : parts;
     if (list.isEmpty) return const <Widget>[];
@@ -377,7 +383,12 @@ class MessageView extends StatelessWidget {
         case VideoPart():
           out.add(_PartVideo(part: part));
         case PendingPart():
-          out.add(_PartPending(part: part, p: p));
+          out.add(_PartPending(
+            part: part,
+            p: p,
+            onResume: onResumePendingJob,
+            streaming: streaming,
+          ));
         case ErrorPart():
           out.add(ErrorBubble(error: part.error, onRetry: onRegenerate));
         case UnknownPart():
@@ -1431,11 +1442,28 @@ class _PartVideo extends StatelessWidget {
 /// тип явно, поэтому тип различается по имени части; для части с пустым
 /// именем сохраняется прежнее поведение видео (иконка movie + подпись
 /// «Генерация видео»).
+///
+/// I2-image-restore-chat: у зависшей карточки ожидания (PendingPart
+/// с jobId, без ошибки) появляется «Повторить» — возобновление опроса
+/// ТОЙ ЖЕ задачи ([MessageView.onResumePendingJob]) без нового POST
+/// и без новой оплаты. Во время активной генерации (streaming) кнопка
+/// скрыта.
 class _PartPending extends StatelessWidget {
   final PendingPart part;
   final Palette p;
 
-  const _PartPending({required this.part, required this.p});
+  /// Возобновление задачи по jobId (см. док-комментарий класса).
+  final ValueChanged<String>? onResume;
+
+  /// true — генерация активно идёт, кнопка «Повторить» скрыта.
+  final bool streaming;
+
+  const _PartPending({
+    required this.part,
+    required this.p,
+    this.onResume,
+    this.streaming = false,
+  });
 
   /// Есть ли отладочные данные для показа.
   bool get _hasDebug =>
@@ -1464,6 +1492,10 @@ class _PartPending extends StatelessWidget {
     final p = this.p;
     final indeterminate = part.indeterminate;
     final pct = part.progress.clamp(0.0, 100.0);
+    final resumeCallback = onResume;
+    final resumeVisible = !streaming &&
+        resumeCallback != null &&
+        part.jobId.trim().isNotEmpty;
     return Container(
       width: double.infinity,
       margin: const EdgeInsets.symmetric(vertical: 8),
@@ -1531,6 +1563,25 @@ class _PartPending extends StatelessWidget {
                 ),
             ],
           ),
+          if (resumeVisible)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton.icon(
+                  key: ValueKey('pending_resume_${part.jobId}'),
+                  onPressed: () => resumeCallback!(part.jobId),
+                  icon: const Icon(Icons.refresh_rounded, size: 18),
+                  label: const Text('Повторить'),
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    textStyle: const TextStyle(fontSize: 12),
+                  ),
+                ),
+              ),
+            ),
           if (_hasDebug) _debugTile(context, p),
         ],
       ),

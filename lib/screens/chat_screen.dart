@@ -113,16 +113,129 @@ void _onRestoredEvent(GenerationEvent ev) {
   unawaited(handleRestoredJobEvent(ev));
 }
 
+// ---------- I2-image-restore-chat: вид задачи, прогресс и «Повторить» ----------
+
+/// I2-image-restore-chat: дроссель сохранения прогресса карточки
+/// ожидания для восстановленных/возобновлённых задач. Прогресс
+/// персистится не чаще раза в [_restoreProgressSaveInterval] ЛИБО при
+/// скачке на 10+ пунктов с последнего сохранения — после перезапуска
+/// карточка показывает свежий процент, а не застывший, и хранилище
+/// не забивается записью на каждый тик опроса.
+DateTime _restoreProgressSavedAt = DateTime.fromMillisecondsSinceEpoch(0);
+double _restoreProgressSavedValue = -1;
+const Duration _restoreProgressSaveInterval = Duration(seconds: 3);
+
+void _persistRestoreProgress(Chat chat, double progress) {
+  final now = DateTime.now();
+  final due =
+      now.difference(_restoreProgressSavedAt) >= _restoreProgressSaveInterval;
+  final jumped = _restoreProgressSavedValue >= 0 &&
+      progress - _restoreProgressSavedValue >= 10;
+  if (!due && !jumped) return;
+  _restoreProgressSavedAt = now;
+  _restoreProgressSavedValue = progress;
+  store.touch(chat);
+  unawaited(store.save());
+}
+
+/// Вид задачи по записи ActiveJobsStore ('image' | 'video'); ''
+/// — записи нет (завершена либо удалена) — смотрят другие источники.
+Future<String> _mediaKindFromJobsStore(String jobId) async {
+  final id = jobId.trim();
+  if (id.isEmpty) return '';
+  try {
+    final jobs = await ActiveJobsStore.instance.loadAll();
+    for (final r in jobs) {
+      if (r.jobId.trim() == id) return r.kind;
+    }
+  } catch (_) {
+    // Хранилище задач недоступно — остаётся имя карточки.
+  }
+  return '';
+}
+
+/// Вид задачи по имени карточки ожидания (существующий паттерн):
+/// «Создание изображения»/«Генерация изображения»/«картин*» — картинка,
+/// остальное — видео.
+String _mediaKindFromPendingName(String name) {
+  final n = name.trim().toLowerCase();
+  if (n.contains('изображен') ||
+      n.contains('картин') ||
+      n.contains('image')) {
+    return AsyncJobRecord.kindImage;
+  }
+  return AsyncJobRecord.kindVideo;
+}
+
+/// Вид завершённой задачи для замены карточки ожидания: из события
+/// (executor донесёт kind с I1-image-job-persistence), затем из записи
+/// ActiveJobsStore по jobId, затем по имени карточки; по умолчанию —
+/// видео (прежнее поведение).
+String _completedKindFor(
+  String eventKind,
+  String storeKind,
+  String pendingName,
+) {
+  final k = eventKind.trim().toLowerCase();
+  if (k == AsyncJobRecord.kindImage || k == AsyncJobRecord.kindVideo) return k;
+  final s = storeKind.trim().toLowerCase();
+  if (s == AsyncJobRecord.kindImage || s == AsyncJobRecord.kindVideo) return s;
+  return _mediaKindFromPendingName(pendingName);
+}
+
+/// Вид зависшей задачи для ремонта карточки: по записи ActiveJobsStore,
+/// затем по имени сохранённой PendingPart, иначе — видео
+/// (старое поведение).
+Future<String> _mediaKindForRepair(String jobId) async {
+  final fromStore =
+      (await _mediaKindFromJobsStore(jobId)).trim().toLowerCase();
+  if (fromStore == AsyncJobRecord.kindImage) return AsyncJobRecord.kindImage;
+  if (fromStore == AsyncJobRecord.kindVideo) return AsyncJobRecord.kindVideo;
+  for (final chat in store.chats) {
+    for (final m in chat.messages) {
+      for (final p in m.parts) {
+        if (p is PendingPart && p.jobId.trim() == jobId.trim()) {
+          return _mediaKindFromPendingName(p.name);
+        }
+      }
+    }
+  }
+  return AsyncJobRecord.kindVideo;
+}
+
+/// I2-image-restore-chat: возобновляет опрос зависшей задачи [jobId]
+/// (видео ИЛИ картинки) — GET /v1/media/{id} по сохранённой записи
+/// ActiveJobsStore, БЕЗ нового POST /v1/media и без новой оплаты.
+/// Используется кнопкой «Повторить» на карточке ожидания и живыми
+/// тестами I2-T-*. События применяются через handleRestoredJobEvent.
+Future<void> resumePendingJobById(String jobId) async {
+  final id = jobId.trim();
+  if (id.isEmpty) return;
+  // Задача уже опрашивается в текущем процессе — второй поллер не
+  // запускаем (тот же принцип, что и у restorePendingJobs).
+  if (AsyncJobExecutor.isJobActive(id) || ImagesApiExecutor.isJobActive(id)) {
+    return;
+  }
+  await for (final ev in _genService.resumeJob(id)) {
+    await handleRestoredJobEvent(ev);
+  }
+}
+
 /// V7-2: авто-возобновление живых видео-задач при возврате приложения
 /// на передний план. Вызывается из
 /// `_ChatScreenState.didChangeAppLifecycleState(AppLifecycleState.resumed)`
 /// и живым тестом V7-T-RESUME-AUTO.
 ///
+/// I2-image-restore-chat: итерация идёт по ВСЕМ записям [ActiveJobsStore]
+/// (видео и картинки, у картинок — собственный реестр исполнителя);
+/// ремонт карточки выполняется с учётом вида задачи.
+///
 /// Для каждой записи [ActiveJobsStore], которая сейчас НЕ опрашивается
 /// живым исполнителем ([AsyncJobExecutor.isJobActive]):
 ///  - карточка ошибки `status_unknown` (JobStatusUnknown) в чате
-///    автоматически сменяется на PendingPart «Генерация видео»,
-///    errorCode/errorText очищаются и сохраняются в хранилище;
+///    автоматически сменяется на PendingPart («Генерация видео» либо
+///    «Создание изображения»), errorCode/errorText очищаются и
+///    сохраняются в хранилище;
 ///  - потерянная карточка ожидания (без PendingPart) восстанавливается.
 /// Затем подписка восстановления перезапускается — задача продолжает
 /// опрос БЕЗ ручного «Повторить» и БЕЗ нового POST /v1/media.
@@ -147,14 +260,22 @@ Future<void> resumePendingVideoJobsOnForeground() async {
   startRestoreSubscription();
 }
 
-/// Ремонтирует карточку видео-задачи [jobId] в чате: карточка ошибки
-/// `status_unknown` либо отсутствующая карточка ожидания заменяется
-/// PendingPart с jobId, код/текст ошибки очищаются, изменения
-/// сохраняются в хранилище. false — чат не изменился (задача уже
-/// завершена, фатальная ошибка либо карточка уже ожидает).
+/// Ремонтирует карточку зависшей задачи [jobId] (видео ИЛИ картинки —
+/// I2-image-restore-chat) в чате: карточка ошибки `status_unknown`
+/// либо отсутствующая карточка ожидания заменяется PendingPart с jobId
+/// (имя — по виду задачи: «Генерация видео» либо «Создание
+/// изображения»), код/текст ошибки очищаются, изменения сохраняются
+/// в хранилище. false — чат не изменился (задача уже завершена,
+/// фатальная ошибка либо карточка уже ожидает).
 Future<bool> repairStalledVideoJob(String jobId) async {
   final id = jobId.trim();
   if (id.isEmpty) return false;
+  // I2-image-restore-chat: зависшая картинка чинится так же, как
+  // видео — имя карточки соответствует виду задачи.
+  final kind = await _mediaKindForRepair(id);
+  final pendingName = kind == AsyncJobRecord.kindImage
+      ? 'Создание изображения'
+      : 'Генерация видео';
   for (final chat in store.chats) {
     for (int i = 0; i < chat.messages.length; i++) {
       final m = chat.messages[i];
@@ -197,7 +318,7 @@ Future<bool> repairStalledVideoJob(String jobId) async {
       // Фатальную карточку ошибки не затираем — она честная.
       if (code.isNotEmpty && code != 'status_unknown') return false;
       reply.parts.add(PendingPart(
-        name: 'Генерация видео',
+        name: pendingName,
         jobId: id,
         indeterminate: true,
       ));
@@ -230,24 +351,40 @@ Future<bool> repairStalledVideoJob(String jobId) async {
 ///    задачи без нового списания);
 ///  - фатальная ошибка (и отмена) удаляет jobId из снимка: «Повторить»
 ///    создаст новую задачу, а не будет опрашивать мёртвую.
+///
+/// I2-image-restore-chat:
+///  - GenCompleted различает вид задачи: картинка становится ImagePart
+///    (рендерится изображением и попадает в галерею — как ImagePart
+///    живого пути _generateImage), видео — VideoPart как раньше.
+///    VideoPart на картинку больше не ставится никогда;
+///  - GenProgress персистит прогресс карточки с дросселем — после
+///    перезапуска карточка показывает свежий процент, а не застывший.
 Future<void> handleRestoredJobEvent(GenerationEvent ev) async {
   if (ev is GenCompleted) {
     _clearJobIdInSnapshot(ev.jobId);
     final cost = ev.cost;
+    final storeKind = await _mediaKindFromJobsStore(ev.jobId);
     final touched = await _applyToJobParts(ev.jobId, (m, idx, part) {
+      final kind = _completedKindFor(ev.kind, storeKind, part.name);
       final path = ev.localPath.trim();
       // J1-media-cost: фактическая стоимость генерации сохраняется
-      // в медиа-части и показывается под видео.
-      m.parts[idx] = path.isNotEmpty
-          ? VideoPart.fromPath(path, cost: cost)
-          : VideoPart.fromUrl(ev.remoteUrl, cost: cost);
+      // в медиа-части и показывается под изображением/видео.
+      if (kind == AsyncJobRecord.kindImage) {
+        m.parts[idx] = path.isNotEmpty
+            ? ImagePart.fromPath(path, cost: cost)
+            : ImagePart.fromUrl(ev.remoteUrl, cost: cost);
+      } else {
+        m.parts[idx] = path.isNotEmpty
+            ? VideoPart.fromPath(path, cost: cost)
+            : VideoPart.fromUrl(ev.remoteUrl, cost: cost);
+      }
     });
     if (touched != null) {
       store.touch(touched);
       await store.save();
     }
   } else if (ev is GenProgress) {
-    await _applyToJobParts(ev.jobId, (m, idx, part) {
+    final touched = await _applyToJobParts(ev.jobId, (m, idx, part) {
       m.parts[idx] = PendingPart(
         name: part.name,
         localPath: part.localPath,
@@ -258,6 +395,13 @@ Future<void> handleRestoredJobEvent(GenerationEvent ev) async {
         debugLogPath: ev.debugLogPath ?? part.debugLogPath,
       );
     });
+    if (touched != null) {
+      // Прогресс (и indeterminate, и диагностика R6, п.8) — сразу в UI.
+      store.touch(touched);
+      // I2-image-restore-chat: прогресс персистится по ходу опроса —
+      // с дросселем, чтобы не сохранять на каждый тик.
+      _persistRestoreProgress(touched, ev.percent);
+    }
   } else if (ev is SourcesReceived) {
     if (_applySourcesToLatestPending(ev.sources)) {
       await store.save();
@@ -331,8 +475,9 @@ Future<Chat?> _applyToJobParts(
 /// Прямого PendingPart с jobId нет, поэтому задача ищется по снимку
 /// пользователя (generationSnapshot.jobId == id) либо по модели и промпту
 /// живой записи [ActiveJobsStore]. В найденном ответе ассистента
-/// восстанавливается (либо создаётся) PendingPart «Генерация видео»
-/// с indeterminate, после чего выполняется [apply]
+/// восстанавливается (либо создаётся) PendingPart с indeterminate
+/// (имя — по виду задачи: «Генерация видео» либо «Создание
+/// изображения», I2-image-restore-chat), после чего выполняется [apply]
 /// (прогресс/замена/снятие). Возвращает затронутый чат либо null.
 ///
 /// V7-2: восстановление снимает карточку ошибки (errorCode/errorText)
@@ -344,12 +489,14 @@ Future<Chat?> _restorePendingForJob(
 ) async {
   String model = '';
   String prompt = '';
+  String kind = '';
   try {
     final jobs = await ActiveJobsStore.instance.loadAll();
     for (final r in jobs) {
       if (r.jobId.trim() == id) {
         model = r.model.trim();
         prompt = r.prompt.trim();
+        kind = r.kind;
         break;
       }
     }
@@ -383,8 +530,36 @@ Future<Chat?> _restorePendingForJob(
           chat.messages[i + 1].role == 'assistant') {
         reply = chat.messages[i + 1];
       }
+
+      // I2-image-restore-chat: вид задачи — по записи ActiveJobsStore,
+      // затем по снимку запроса (route), затем по имени сохранённой
+      // карточки ожидания; по умолчанию видео (старое поведение).
+      final existingIdx =
+          reply?.parts.indexWhere((p) => p is PendingPart) ?? -1;
+      var resolvedKind = kind.trim().toLowerCase();
+      if (resolvedKind != AsyncJobRecord.kindImage &&
+          resolvedKind != AsyncJobRecord.kindVideo) {
+        final route = snap.route.trim().toLowerCase();
+        if (existingIdx >= 0 && reply != null) {
+          resolvedKind =
+              _mediaKindFromPendingName((reply.parts[existingIdx]
+                      as PendingPart)
+                  .name);
+          if (resolvedKind != AsyncJobRecord.kindImage &&
+              resolvedKind != AsyncJobRecord.kindVideo &&
+              route == ModelTypes.image) {
+            resolvedKind = AsyncJobRecord.kindImage;
+          }
+        } else if (route == ModelTypes.image) {
+          resolvedKind = AsyncJobRecord.kindImage;
+        } else {
+          resolvedKind = AsyncJobRecord.kindVideo;
+        }
+      }
       final pending = PendingPart(
-        name: 'Генерация видео',
+        name: resolvedKind == AsyncJobRecord.kindImage
+            ? 'Создание изображения'
+            : 'Генерация видео',
         jobId: id,
         indeterminate: true,
       );
@@ -398,11 +573,9 @@ Future<Chat?> _restorePendingForJob(
       } else {
         // Восстанавливаем существующую карточку: заменяем первую
         // PendingPart (в том числе сохранённую с пустым jobId).
-        final existing =
-            reply.parts.indexWhere((p) => p is PendingPart);
-        if (existing >= 0) {
-          reply.parts[existing] = pending;
-          partIdx = existing;
+        if (existingIdx >= 0) {
+          reply.parts[existingIdx] = pending;
+          partIdx = existingIdx;
         } else {
           reply.parts.add(pending);
           partIdx = reply.parts.length - 1;
@@ -579,6 +752,16 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   /// (`_restoreSub`) подняты на верхний уровень библиотеки (см. начало
   /// файла) — авто-возобновление при возврате из фона и живые тесты
   /// V7-T-* используют те же объекты, что и сам чат.
+
+  /// I2-image-restore-chat: дроссель сохранения прогресса карточки
+  /// ожидания живой генерации — не чаще раза в
+  /// [_pendingProgressSaveInterval] либо при скачке прогресса на 10+
+  /// пунктов с последнего сохранения; на каждый тик опроса
+  /// сохранение не выполняется. После перезапуска карточка показывает
+  /// свежий процент, а не застывший.
+  DateTime _pendingProgressSavedAt = DateTime.fromMillisecondsSinceEpoch(0);
+  double _pendingProgressSavedValue = -1;
+  static const Duration _pendingProgressSaveInterval = Duration(seconds: 3);
 
   /// Вложения, ожидающие отправки (файлы и картинки) со статусами
   /// обработки: сжатие изображений выполняется в изоляте.
@@ -796,6 +979,20 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   Future<void> _resumePendingVideoJobsOnForeground() async {
     await resumePendingVideoJobsOnForeground();
     if (mounted) setState(() {});
+  }
+
+  /// I2-image-restore-chat: кнопка «Повторить» на зависшей карточке
+  /// ожидания. Продолжает опрос ТОЙ ЖЕ задачи через
+  /// [resumePendingJobById] — без нового POST /v1/media и без новой
+  /// оплаты. События применяются к чату так же, как при восстановлении.
+  Future<void> _resumePendingJobById(String jobId) async {
+    if (_streaming) return;
+    setState(() => _streaming = true);
+    try {
+      await resumePendingJobById(jobId);
+    } finally {
+      if (mounted) setState(() => _streaming = false);
+    }
   }
 
   // ---------- щипок ----------
@@ -1541,6 +1738,10 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
             debugSnippets: ev.debugSnippets,
             debugLogPath: ev.debugLogPath,
           );
+          // I2-image-restore-chat: прогресс персистится по ходу опроса
+          // (троттл) — перезапуск показывает свежий процент, а не
+          // застывшие 10%.
+          _persistPendingProgress(chat, ev.percent);
         } else if (ev is GenCompleted) {
           // J1-media-cost: фактическая стоимость из usage задачи.
           mediaUsageCost = ev.cost;
@@ -1790,6 +1991,10 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
             debugSnippets: ev.debugSnippets,
             debugLogPath: ev.debugLogPath,
           );
+          // I2-image-restore-chat: прогресс персистится по ходу опроса
+          // (троттл) — перезапуск показывает свежий процент, а не
+          // застывшие 10%.
+          _persistPendingProgress(chat, ev.percent);
         } else if (ev is SourcesReceived) {
           _mergeSources(sources, ev.sources);
         } else if (ev is GenCompleted) {
@@ -1896,6 +2101,24 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         return;
       }
     }
+  }
+
+  /// I2-image-restore-chat: персистит прогресс карточки ожидания по
+  /// ходу опроса — не чаще раза в [_pendingProgressSaveInterval] либо
+  /// при скачке прогресса на 10+ пунктов с последнего сохранения.
+  /// На каждый тик опроса сохранение не выполняется; после перезапуска
+  /// карточка показывает свежий процент, а не застывший.
+  void _persistPendingProgress(Chat chat, double progress) {
+    final now = DateTime.now();
+    final due = now.difference(_pendingProgressSavedAt) >=
+        _pendingProgressSaveInterval;
+    final jumped = _pendingProgressSavedValue >= 0 &&
+        progress - _pendingProgressSavedValue >= 10;
+    if (!due && !jumped) return;
+    _pendingProgressSavedAt = now;
+    _pendingProgressSavedValue = progress;
+    store.touch(chat);
+    unawaited(store.save());
   }
 
   /// Убирает карточки ожидания из сообщения [reply]: результат
@@ -2785,6 +3008,10 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                       message: m,
                       streaming: live,
                       onRegenerate: canRegen ? _regenerate : null,
+                      // I2-image-restore-chat: кнопка «Повторить» на
+                      // зависшей карточке ожидания — возобновление опроса
+                      // той же задачи без нового POST.
+                      onResumePendingJob: _resumePendingJobById,
                     );
                     if (isLast && !_streaming && m.role == 'user') {
                       return Column(
@@ -2941,9 +3168,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                       backgroundColor: p.accent,
                       foregroundColor: Colors.white,
                     ),
-                  ),
-                );
-              },
+                  );
+                },
+              ),
             ),
             const SizedBox(height: 20),
             Wrap(
