@@ -94,6 +94,20 @@ class _FakeResponse extends Stream<List<int>> implements HttpClientResponse {
   HttpClientResponseCompressionState get compressionState =>
       HttpClientResponseCompressionState.notCompressed;
 
+  // A6-fix2-runtests: package:http (IOClient.send) БЕЗУСЛОВНО читает
+  // `response.redirects`, пересчитывая итоговый URL по цепочке редиректов,
+  // и обращается к типизированным полям ответа напрямую, минуя
+  // noSuchMethod-фолбэк: null из noSuchMethod ронял разбор ответа
+  // TypeError'ом («type 'Null' is not a subtype of type
+  // 'List<RedirectInfo>'»), из-за чего КАЖДЫЙ ответ фейка ловился
+  // в ProviderCatalogService._download как «сетевая ошибка». Явно
+  // возвращаем пустые списки: редиректов и cookies у фейка нет.
+  @override
+  List<RedirectInfo> get redirects => const <RedirectInfo>[];
+
+  @override
+  List<Cookie> get cookies => const <Cookie>[];
+
   @override
   StreamSubscription<List<int>> listen(
     void Function(List<int> data)? onData, {
@@ -338,6 +352,12 @@ void main() {
       apiKey: 'sk-ttl',
     );
 
+    // A6-fix2-runtests: ответ сервера кладём ДО вызова sync. Раньше
+    // enqueue отсутствовал вовсе: запрос закрывался и вечно ждал ответа
+    // в _closedWaiting, тест подвисал до 30-секундного сервис-таймаута
+    // и падал с «Сервер не ответил за 30 секунд.» на expect(r1.error).
+    overrides.client.enqueueResponse(_modelsBody(const <String>['model-ttl']));
+
     final r1 = await svc.sync(conn, force: false);
     expect(r1.error, isNull);
     expect(overrides.client.requestCount, 1);
@@ -380,15 +400,42 @@ void main() {
     overrides.client
         .enqueueResponse(_modelsBody(const <String>['ui-model-1', 'ui-model-2']));
 
-    await tester.pumpAndSettle();
+    // A6-fix2-runtests: прокачиваем путь «запрос → ответ → разбор →
+    // setState» явным ОГРАНИЧЕННЫМ циклом вместо pumpAndSettle. Пока
+    // загрузка идёт, спиннер планирует кадры бесконечно, и «голый»
+    // pumpAndSettle упирается в собственный таймаут, а не в честный
+    // результат. Чередование runAsync (двигает реальный event loop —
+    // в нём движок доставляет ответы платформенных каналов path_provider,
+    // на которыхFakeAsync-цепочка кэша каталога может подвисать) и
+    // pump с длительностью (двигает FakeAsync: таймеры и микротаски
+    // цепочки ответа) гарантированно прокачивает и тот, и другой.
+    // 60 шагов по 100 мс — запас больше, чем нужно, но меньше
+    // 30-секундного сервис-таймаута _download.
+    var statusShown = false;
+    for (var i = 0; i < 60 && !statusShown; i++) {
+      await tester.runAsync(() =>
+          Future<void>.delayed(const Duration(milliseconds: 10)));
+      await tester.pump(const Duration(milliseconds: 100));
+      statusShown =
+          find.textContaining('Моделей: 2').evaluate().isNotEmpty;
+    }
+    expect(
+      statusShown,
+      isTrue,
+      reason:
+          'статус «Моделей: 2 · обновлено …» не появился: загрузка '
+          'не завершилась за 60 шагов прокачки',
+    );
 
     expect(find.byType(CircularProgressIndicator), findsNothing);
     expect(find.textContaining('Моделей: 2'), findsOneWidget);
     expect(find.textContaining('обновлено'), findsOneWidget);
 
     // Размонтирование панели, чтобы периодический таймер автобновления
-    // был отменён и тест не оставил pending-таймеров.
+    // был отменён и тест не оставил pending-таймеров. Прокачиваем
+    // финальный кадр обычным pump: pumpAndSettle здесь избыточен и
+    // небезопасен при остаточных анимациях.
     await tester.pumpWidget(const SizedBox.shrink());
-    await tester.pumpAndSettle();
+    await tester.pump();
   });
 }
