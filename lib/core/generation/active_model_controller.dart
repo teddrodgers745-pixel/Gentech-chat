@@ -60,6 +60,14 @@ import 'user_param_override_store.dart';
 /// туда его слил [_mergeFieldLevel] из UserParamOverrideStore):
 /// сохранённый override с seed переживает смену модели и перезапуск
 /// приложения, а не затирается молча.
+///
+/// M3-pure-catalog-reset-and-seed: рядом с merged-параметрами контроллер
+/// вычисляет и публикует ЧИСТЫЕ параметры каталога (та же
+/// [_mergeFieldLevel], но с user: null) — статический
+/// [catalogParamsFor] и поле ActiveModelCapabilities.catalogParams.
+/// Лист «Свои параметры модели» и панель строят чипсы и «Сбросить к
+/// значениям каталога» по чистому каталогу, а не по слитому набору,
+/// урезанному до сохранённого override.
 class ActiveModelController extends ChangeNotifier {
   /// [SearchCapabilityResolver] пробрасывается снаружи (main.dart /
   /// место создания контроллера); по умолчанию — статический резолвер.
@@ -219,6 +227,12 @@ class ActiveModelController extends ChangeNotifier {
   static final Map<String, ModelParameters> _publishedMerged =
       <String, ModelParameters>{};
 
+  /// M3-pure-catalog-reset-and-seed: реестр ЧИСТЫХ каталоговых параметров
+  /// (без userOverride), опубликованных [_resolve]. Ключи — как в
+  /// [_publishedMerged] (сырой и нормализованный ПОЛНЫЙ id).
+  static final Map<String, ModelParameters> _publishedPureCatalog =
+      <String, ModelParameters>{};
+
   /// Выбранные пользователем в UI медиа-пресеты (aspect_ratio, duration,
   /// resolution, quality, seed). Служат надёжным резервным источником для
   /// [ParameterTranslator], если вызывающий код не положил их в
@@ -310,16 +324,30 @@ class ActiveModelController extends ChangeNotifier {
     return _publishedMerged[raw] ?? _publishedMerged[norm];
   }
 
-  /// Публикует КОПИЮ [params] под сырым и нормализованным ПОЛНЫМ
-  /// идентификатором модели; прежние записи этой модели снимаются,
-  /// пустые параметры регистрацию отменяют.
-  static void _publishMergedParams(
+  /// M3-pure-catalog-reset-and-seed: ЧИСТЫЕ параметры каталога для модели
+  /// (БЕЗ пользовательского override; тот же путь слияния, что у
+  /// [mergedParamsFor], но с user: null). null — контроллер ещё не
+  /// разрешал модель либо каталог не дал ни одного поля генерации.
+  /// Поиск по ПОЛНЫМ id: сырой, затем нормализованный (как
+  /// [mergedParamsFor]).
+  static ModelParameters? catalogParamsFor(String modelId) {
+    final raw = modelId.trim();
+    if (raw.isEmpty || _publishedPureCatalog.isEmpty) return null;
+    final norm = ModelIdNormalizer.normalize(raw);
+    return _publishedPureCatalog[raw] ?? _publishedPureCatalog[norm];
+  }
+
+  /// Публикует КОПИЮ [params] в [target] под сырым и нормализованным
+  /// ПОЛНЫМ идентификатором модели; прежние записи этой модели
+  /// снимаются, пустые параметры регистрацию отменяют.
+  static void _publishParams(
+    Map<String, ModelParameters> target,
     String rawModelId,
     ModelParameters? params,
   ) {
     final raw = rawModelId.trim();
     final norm = ModelIdNormalizer.normalize(rawModelId);
-    _publishedMerged
+    target
       ..remove(raw)
       ..remove(norm);
     final p = params;
@@ -345,9 +373,24 @@ class ActiveModelController extends ChangeNotifier {
       confidence: p.confidence,
       isUserDefined: p.isUserDefined,
     );
-    if (raw.isNotEmpty) _publishedMerged[raw] = copy;
-    if (norm.isNotEmpty && norm != raw) _publishedMerged[norm] = copy;
+    if (raw.isNotEmpty) target[raw] = copy;
+    if (norm.isNotEmpty && norm != raw) target[norm] = copy;
   }
+
+  /// Публикует merged-параметры модели (см. [_publishParams]).
+  static void _publishMergedParams(
+    String rawModelId,
+    ModelParameters? params,
+  ) =>
+      _publishParams(_publishedMerged, rawModelId, params);
+
+  /// M3: публикует чистые каталоговые параметры модели
+  /// (см. [_publishParams]).
+  static void _publishPureCatalogParams(
+    String rawModelId,
+    ModelParameters? params,
+  ) =>
+      _publishParams(_publishedPureCatalog, rawModelId, params);
 
   String get currentModelId => _presetController.activePreset?.model ?? '';
 
@@ -939,6 +982,23 @@ class ActiveModelController extends ChangeNotifier {
       }
     }
 
+    // ---- M3-pure-catalog-reset-and-seed: чистые параметры каталога ----
+    // Тот же путь слияния, что у merged, но БЕЗ пользовательского
+    // override (user: null). Источник правды для чипсов листа «Свои
+    // параметры модели», кнопки «Сбросить к значениям каталога» и
+    // панельных чипсов при одиночном override-значении. Для не-Polza
+    // медиа при пустом каталоге применяются дефолты медиа (как у merged).
+    var pureCatalogParams = _mergeFieldLevel(
+      user: null,
+      fromCatalog: dynamicParams,
+      curated: curatedParams,
+    );
+    if ((kind == ActiveModelKind.video || kind == ActiveModelKind.image) &&
+        !isPolzaMedia &&
+        (pureCatalogParams == null || !pureCatalogParams.hasAny)) {
+      pureCatalogParams = defaultMediaParams(kind, norm, pureCatalogParams);
+    }
+
     if (isHeuristicSearch(norm) && settings.searchMode == 'off') {
       settings.setSearchMode('native');
     }
@@ -1092,6 +1152,10 @@ class ActiveModelController extends ChangeNotifier {
     }
 
     _publishMergedParams(modelId, params);
+    // M3-pure-catalog-reset-and-seed: чистые каталоговые параметры
+    // публикуются рядом с merged — ActiveModelController.catalogParamsFor
+    // и ActiveModelCapabilities.catalogParams.
+    _publishPureCatalogParams(modelId, pureCatalogParams);
     // Задача 4 + H3: фиксируем «mandatory» и default_effort для активной
     // модели, чтобы ChatService.reasoningMandatoryProbe и
     // ChatService.reasoningDefaultProbe отвечали корректно.
@@ -1106,6 +1170,7 @@ class ActiveModelController extends ChangeNotifier {
       normalizedId: norm,
       kind: kind,
       params: params,
+      catalogParams: pureCatalogParams,
       vision: vision,
       reasoning: supportsReasoning,
       reasoningLevels: reasoningLevels,
@@ -1119,6 +1184,7 @@ class ActiveModelController extends ChangeNotifier {
       'type=${(entry?.type.isNotEmpty ?? false) ? entry!.type : '?'}, '
       'kind=${kind.name} [$kindSource], '
       'params=${params == null ? 'нет' : params.confidence} [$paramsSource], '
+      'pure=${pureCatalogParams == null ? 'нет' : pureCatalogParams.confidence}, '
       'maxRefs=${maxRefs ?? '-'} '
       'reasoning=[${reasoningLevels.join(',')}] '
       'default=${reasoningDefault.isEmpty ? '-' : reasoningDefault} '

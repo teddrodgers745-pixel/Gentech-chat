@@ -699,6 +699,10 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       _mediaQuality = null;
       // M1-manual-params-seed: seed — выбор пользователя и тоже не
       // переживает смену модели.
+      // M3-pure-catalog-reset-and-seed: панель ввода при синхронизации
+      // сообщит актуальный seed через onSeedChanged (override новой
+      // модели либо null), так что сохранённый seed корректно
+      // восстанавливается при возврате к модели A (A → B → A).
       _mediaSeed = null;
     }
     if (ActiveModelController.isHeuristicSearch(modelId) &&
@@ -1871,6 +1875,14 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   }
 
   /// Валидация отправки для генеративных моделей.
+  ///
+  /// M3-pure-catalog-reset-and-seed: спецификация берётся ПРИОРИТЕТНО из
+  /// merged-параметров контроллера ([ActiveModelController.mergedParamsFor]
+  /// — пере-резолвятся немедленно после сохранения override), затем из
+  /// caps.params; resolveParams (курированный каталог) — только фоллбэк,
+  /// когда ни merged, ни caps не дали спецификации. Выбранное разрешение
+  /// (_mediaResolution) участвует в валидации комбинаций наравне с
+  /// длительностью (например «1080p только с 6с»).
   Future<bool> _validateGenParams(
     String modelId, {
     required bool isVideo,
@@ -1882,16 +1894,18 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         await CuratedParameterCatalog.load();
       }
     } catch (_) {}
-    ModelParameters? spec;
-    try {
-      spec = await ParameterTranslator.resolveParams(
-        modelId,
-        userParamOverrideStore,
-      );
-    } catch (_) {
-      spec = null;
+    ModelParameters? spec = ActiveModelController.mergedParamsFor(modelId) ??
+        _activeModel.current.params;
+    if (spec == null || !spec.hasAny) {
+      try {
+        spec = await ParameterTranslator.resolveParams(
+          modelId,
+          userParamOverrideStore,
+        );
+      } catch (_) {
+        spec = null;
+      }
     }
-    spec ??= _activeModel.current.params;
     spec ??= ActiveModelController.defaultMediaParams(
       isVideo ? ActiveModelKind.video : ActiveModelKind.image,
       HeuristicRules.normalize(modelId),
@@ -1902,6 +1916,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         if (aspectRatio != null && aspectRatio.isNotEmpty)
           ParamKeys.aspectRatio: aspectRatio,
         if (duration != null) ParamKeys.duration: duration,
+        if ((_mediaResolution ?? '').trim().isNotEmpty)
+          ParamKeys.resolution: _mediaResolution!.trim(),
       });
       if (isVideo) {
         ParameterTranslator.toVideoBody(p, spec);

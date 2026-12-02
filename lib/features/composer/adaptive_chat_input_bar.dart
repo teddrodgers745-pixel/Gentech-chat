@@ -49,6 +49,21 @@ import 'modes/image_gen_mode.dart';
 ///    override УДАЛЯЕТСЯ из UserParamOverrideStore (панель возвращается
 ///    к каталогу), seed сбрасывается.
 ///
+/// M3-pure-catalog-reset-and-seed:
+///  - чипсы листа и «Сбросить к значениям каталога» строятся по ЧИСТЫМ
+///    параметрам каталога ([_pureCatalogParams] =
+///    ActiveModelCapabilities.catalogParams ?? params), а не по слитому
+///    набору, урезанному до сохранённого override;
+///  - одиночное значение override, входящее в чистый каталог, НЕ съедает
+///    остальные чипсы панели: показывается полный ряд каталога, а
+///    override-значение подсвечено как выбранное; 2+ значений или
+///    кастомное значение вне каталога — пользовательские чипсы;
+///  - seed панели — [_override?.seed ?? caps.params?.seed] и сообщается
+///    в ChatScreen через [onSeedChanged] при каждой синхронизации
+///    (null тоже): сохранённый seed переживает смену модели A → B → A;
+///  - пустой результат листа (полная очистка/сброс у модели без
+///    каталога) УДАЛЯЕТ override вместо навсегда блокирующего снекбара.
+///
 /// V7-3-video-duration-pipeline: сквозной путь длительности.
 ///  - сохранённый override подгружается в [_override] при initState и
 ///    при смене модели (панель пересоздаётся по key: normalizedId+тип —
@@ -157,8 +172,23 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
   /// сразу после сохранения, не дожидаясь пересборки контроллера модели.
   ModelParameters? _override;
 
+  /// M3: флаг «override прямо сейчас удаляется» — caps ещё не
+  /// пере-резолвлены и несут устаревший merged-params.seed из удалённого
+  /// override; в этом окне seed из caps не берётся (иначе только что
+  /// сброшенный seed вернулся бы из стэйл-снимка).
+  bool _clearingOverride = false;
+
   TextEditingController get _effectiveController =>
       widget.controller ?? (_internalController ??= TextEditingController());
+
+  /// M3-pure-catalog-reset-and-seed: чистые параметры каталога активной
+  /// модели (без слитого пользовательского override). Используются листом
+  /// «Свои параметры модели» (чипсы и «Сбросить к значениям каталога») и
+  /// панельными чипсами при одиночном override-значении. catalogParams
+  /// нет (старые caps/тесты) — фоллбэк на merged params: поведение не
+  /// отличается от прежнего.
+  ModelParameters? get _pureCatalogParams =>
+      widget.capabilities.catalogParams ?? widget.capabilities.params;
 
   @override
   void initState() {
@@ -222,8 +252,18 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
   }
 
   List<String> _availableAspectRatios() {
+    final pure = _pureCatalogParams;
     final ov = _override?.aspectRatios;
-    if (ov != null && ov.isNotEmpty) return ov;
+    if (ov != null && ov.isNotEmpty) {
+      // M3: одиночное значение override, входящее в чистый каталог, не
+      // съедает остальные чипсы каталога — показывается полный ряд.
+      if (ov.length == 1 &&
+          pure != null &&
+          pure.aspectRatios.contains(ov.first)) {
+        return List<String>.of(pure.aspectRatios);
+      }
+      return ov;
+    }
     final fromCaps =
         widget.capabilities.params?.aspectRatios ?? const <String>[];
     if (fromCaps.isNotEmpty) return fromCaps;
@@ -237,16 +277,39 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
     return <String>[for (final r in ImageGenMode.aspectRatios) r.id];
   }
 
-  /// Длительности для чипсов панели (M2-flow): дискретный список
+  /// Длительности для чипсов панели (M2-flow; M3): дискретный список
   /// каталога/override как есть; диапазон min..max БЕЗ discrete —
   /// только ЯРЛЫКИ {min, defaultValue, max} по возрастанию без дублей
   /// (значения внутри диапазона не выдумываются — каталог источник
   /// правды). Примеры: Omni 3..15 default 5 -> [3, 5, 15];
   /// Seedance 4..15 default 15 -> [4, 15]. Дискретный override
   /// пользователя (например [8]) даёт ровно чипс 8с.
+  ///
+  /// M3: одиночное значение override, входящее в чистый каталог
+  /// (дискретный список либо диапазон min..max), НЕ съедает остальные
+  /// чипсы каталога — показывается полный ряд каталога (для диапазона —
+  /// ярлыки каталога + само значение, по возрастанию без дублей).
   List<int> _availableDurations() {
+    final pure = _pureCatalogParams;
     final ov = _override?.durations;
-    if (ov != null && !ov.isEmpty) return _durationShortcutList(ov);
+    if (ov != null && !ov.isEmpty) {
+      final ovList = _durationShortcutList(ov);
+      if (ovList.length == 1 && pure != null) {
+        final v = ovList.first;
+        final cd = pure.durations;
+        final inCatalog = cd != null &&
+            !cd.isEmpty &&
+            ((cd.discrete != null && cd.discrete!.isNotEmpty)
+                ? cd.discrete!.contains(v)
+                : _withinRange(v, cd.min, cd.max));
+        if (inCatalog) {
+          final merged = <int>{..._durationShortcutList(cd), v}.toList()
+            ..sort();
+          return merged;
+        }
+      }
+      return ovList;
+    }
     final d = widget.capabilities.params?.durations;
     if (d == null || d.isEmpty) return const <int>[];
     return _durationShortcutList(d);
@@ -302,13 +365,14 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
     return _withinRange(value, range.min, range.max);
   }
 
-  /// Длительности ДЛЯ ЛИСТА параметров (M2-flow): тот же список
+  /// Длительности ДЛЯ ЛИСТА параметров (M2-flow; M3): тот же список
   /// ярлыков, что и на панели, — дискретный список каталога как есть,
   /// для диапазона — ярлыки {min, defaultValue, max}, объединённые с
   /// пользовательскими значениями без дублей. Подсказка «от min до
   /// max с» сохраняется ([_durationRangeForSheet]).
   List<int> _discreteDurationsForSheet() {
-    final catalogD = widget.capabilities.params?.durations;
+    // M3: чипсы листа — ЧИСТЫЙ каталог (не merged, урезанный override).
+    final catalogD = _pureCatalogParams?.durations;
     final user = _override?.durations;
     final seen = <int>{};
     final out = <int>[];
@@ -325,17 +389,28 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
   }
 
   /// Диапазон длительностей для подсказки листа «от min до max с»
-  /// (M2-flow: каталог приоритетен — helper всегда описывает каталог).
+  /// (M2-flow; M3: каталог приоритетен — helper всегда описывает каталог,
+  /// а не override).
   DurationRange? _durationRangeForSheet() {
-    final d = widget.capabilities.params?.durations;
+    final d = _pureCatalogParams?.durations;
     if (d != null && !d.isEmpty) return d;
     final ov = _override?.durations;
     return (ov != null && !ov.isEmpty) ? ov : null;
   }
 
   List<String> _availableResolutions() {
+    final pure = _pureCatalogParams;
     final ov = _override?.resolutions;
-    if (ov != null && ov.isNotEmpty) return ov;
+    if (ov != null && ov.isNotEmpty) {
+      // M3: одиночное значение override, входящее в чистый каталог, не
+      // съедает остальные чипсы каталога — показывается полный ряд.
+      if (ov.length == 1 &&
+          pure != null &&
+          pure.resolutions.contains(ov.first)) {
+        return List<String>.of(pure.resolutions);
+      }
+      return ov;
+    }
     return widget.capabilities.params?.resolutions ?? const <String>[];
   }
 
@@ -345,12 +420,22 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
   /// [_syncDefaultParams] и [_buildMediaComposer]; `_sheetQualities`
   /// отвечает только за списки листа параметров.)
   List<String> _availableQualities() {
+    final pure = _pureCatalogParams;
     final ov = _override?.qualities;
-    if (ov != null && ov.isNotEmpty) return ov;
+    if (ov != null && ov.isNotEmpty) {
+      // M3: одиночное значение override, входящее в чистый каталог, не
+      // съедает остальные чипсы каталога — показывается полный ряд.
+      if (ov.length == 1 &&
+          pure != null &&
+          pure.qualities.contains(ov.first)) {
+        return List<String>.of(pure.qualities);
+      }
+      return ov;
+    }
     return widget.capabilities.params?.qualities ?? const <String>[];
   }
 
-  /// КАТАЛОГОВЫЕ списки для листа «Свои параметры модели» (M2-flow):
+  /// КАТАЛОГОВЫЕ списки для листа «Свои параметры модели» (M2-flow; M3):
   /// не урезаются до сохранённого override — в листе всегда видны все
   /// чипсы каталога; пользовательские значения добавляются в конец
   /// (без дублей), чтобы их можно было выбрать повторно.
@@ -367,8 +452,11 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
   /// с каталогом (у которого список пропорций пуст), — override не
   /// распознавался как «равный каталогу» и НЕ удалялся из хранилища
   /// (M2-T-RESET-CLEARS-STORE).
+  ///
+  /// M3: база — ЧИСТЫЙ каталог ([_pureCatalogParams]), а не merged,
+  /// урезанный/обогащённый сохранённым override.
   List<String> _catalogAspectRatios() {
-    final params = widget.capabilities.params;
+    final params = _pureCatalogParams;
     final fromCaps = params?.aspectRatios ?? const <String>[];
     if (fromCaps.isNotEmpty) return fromCaps;
     // Спецификация каталога есть, но пропорций она не сообщает:
@@ -405,17 +493,17 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
       );
 
   List<String> _sheetResolutions() => _mergeUniqueStr(
-        widget.capabilities.params?.resolutions ?? const <String>[],
+        _pureCatalogParams?.resolutions ?? const <String>[],
         _override?.resolutions ?? const <String>[],
       );
 
   List<String> _sheetSizes() => _mergeUniqueStr(
-        widget.capabilities.params?.sizes ?? const <String>[],
+        _pureCatalogParams?.sizes ?? const <String>[],
         _override?.sizes ?? const <String>[],
       );
 
   List<String> _sheetQualities() => _mergeUniqueStr(
-        widget.capabilities.params?.qualities ?? const <String>[],
+        _pureCatalogParams?.qualities ?? const <String>[],
         _override?.qualities ?? const <String>[],
       );
 
@@ -423,12 +511,30 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
   /// модели): все выбранные значения (ratio, duration, resolution,
   /// quality) заменяются на первый элемент каталога/дефолт контроллера.
   /// Без флага — только «подтягиваем» невалидные значения.
+  ///
+  /// M3-pure-catalog-reset-and-seed: seed панели —
+  /// [_override?.seed ?? widget.capabilities.params?.seed]; он же
+  /// сообщается в ChatScreen через [onSeedChanged] в postFrame-колбэке
+  /// (null тоже — при смене модели и при сбросе). Пока [_override] не
+  /// загружен (initState) либо caps ещё не пере-резолвлены, seed берётся
+  /// из caps.params — merged уже слил туда override-seed контроллера.
+  /// Во время удаления override ([_clearingOverride]) caps стэйл — seed
+  /// из них не берётся, иначе сброшенный seed вернулся бы из снимка.
   void _syncDefaultParams({bool forceReset = false}) {
+    final int? effectiveSeed = _clearingOverride
+        ? null
+        : (_override?.seed ?? widget.capabilities.params?.seed);
+
     final ratios = _availableAspectRatios();
     if (forceReset) {
       _selectedRatio = '';
     }
-    if (ratios.isNotEmpty && !ratios.contains(_selectedRatio)) {
+    // M3: одиночное значение override — оно и есть выбранный чипс
+    // (значение гарантированно входит в отображаемый список).
+    final ovRatios = _override?.aspectRatios ?? const <String>[];
+    if (ovRatios.length == 1 && ratios.contains(ovRatios.first)) {
+      _selectedRatio = ovRatios.first;
+    } else if (ratios.isNotEmpty && !ratios.contains(_selectedRatio)) {
       _selectedRatio = ratios.first;
     }
 
@@ -437,18 +543,27 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
       _selectedDuration = null;
     }
     if (durations.isNotEmpty) {
-      // V7-3: валидность — не только «значение в списке чипсов», но и
-      // «значение внутри диапазона min..max каталога/override»: после
-      // сохранения override-диапазона выбранная длительность (например
-      // 12 внутри 3..15) не должна молча сбрасываться на дефолт.
-      final range =
-          _override?.durations ?? widget.capabilities.params?.durations;
-      final valid = durations.contains(_selectedDuration) ||
-          _durationValid(_selectedDuration, range);
-      if (!valid) {
-        // M2-flow: дефолт — defaultValue каталога (duration_default),
-        // а не первый чипс списка (у Omni это 5 при ярлыках 3/5/15).
-        _selectedDuration = _catalogDefaultDuration() ?? durations.first;
+      final ovD = _override?.durations;
+      final ovSingle = (ovD != null && !ovD.isEmpty)
+          ? _durationShortcutList(ovD)
+          : const <int>[];
+      if (ovSingle.length == 1 && durations.contains(ovSingle.first)) {
+        // M3: одиночное override-значение — выбранное.
+        _selectedDuration = ovSingle.first;
+      } else {
+        // V7-3: валидность — не только «значение в списке чипсов», но и
+        // «значение внутри диапазона min..max каталога/override»: после
+        // сохранения override-диапазона выбранная длительность (например
+        // 12 внутри 3..15) не должна молча сбрасываться на дефолт.
+        final range =
+            _override?.durations ?? widget.capabilities.params?.durations;
+        final valid = durations.contains(_selectedDuration) ||
+            _durationValid(_selectedDuration, range);
+        if (!valid) {
+          // M2-flow: дефолт — defaultValue каталога (duration_default),
+          // а не первый чипс списка (у Omni это 5 при ярлыках 3/5/15).
+          _selectedDuration = _catalogDefaultDuration() ?? durations.first;
+        }
       }
     } else {
       // Каталог не сообщил длительности вовсе: сохраняем дефолт,
@@ -461,7 +576,10 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
       _selectedQuality = null;
     }
     final resolutions = _availableResolutions();
-    if (resolutions.isNotEmpty) {
+    final ovRes = _override?.resolutions ?? const <String>[];
+    if (ovRes.length == 1 && resolutions.contains(ovRes.first)) {
+      _selectedResolution = ovRes.first;
+    } else if (resolutions.isNotEmpty) {
       if (_selectedResolution == null ||
           !resolutions.contains(_selectedResolution)) {
         _selectedResolution = resolutions.first;
@@ -470,7 +588,10 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
       _selectedResolution = null;
     }
     final qualities = _availableQualities();
-    if (qualities.isNotEmpty) {
+    final ovQ = _override?.qualities ?? const <String>[];
+    if (ovQ.length == 1 && qualities.contains(ovQ.first)) {
+      _selectedQuality = ovQ.first;
+    } else if (qualities.isNotEmpty) {
       if (_selectedQuality == null || !qualities.contains(_selectedQuality)) {
         _selectedQuality = qualities.first;
       }
@@ -483,9 +604,9 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
       duration: _selectedDuration,
       resolution: _selectedResolution,
       quality: _selectedQuality,
-      // M1: seed задаётся только листом «Свои параметры модели» —
-      // сохраняем текущий выбор, clearNulls его не затирает.
-      seed: ActiveModelController.selectedSeed,
+      // M3: seed — эффективный (override либо merged caps), null тоже
+      // легален: clearNulls затирает устаревший seed чужой модели.
+      seed: effectiveSeed,
       clearNulls: true,
     );
 
@@ -503,6 +624,11 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
       if (_selectedQuality != null) {
         widget.onQualityChanged?.call(_selectedQuality!);
       }
+      // M3-pure-catalog-reset-and-seed: seed сообщается при каждой
+      // синхронизации, null тоже — сохранённый override с seed
+      // переживает смену модели (A → B → A) без повторного открытия
+      // листа, а сброс/смена модели честно очищает seed в ChatScreen.
+      widget.onSeedChanged?.call(effectiveSeed);
     });
   }
 
@@ -588,6 +714,14 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
   /// панели не сбрасываются молча: значение меняется на .first только
   /// когда его нет в сохранённом списке.
   ///
+  /// M3-pure-catalog-reset-and-seed: catalogDefaults — ЧИСТЫЙ каталог
+  /// ([_pureCatalogParams]); пустой результат листа (полная очистка —
+  /// в том числе у модели без параметров каталога либо с одним seed)
+  /// и результат, совпавший с каталогом, УДАЛЯЮТ override из
+  /// UserParamOverrideStore и возвращают панель к каталогу: seed
+  /// сбрасывается, панель ресинкуются, ChatScreen уведомляется
+  /// ([onSeedChanged] null, [onParamsOverrideSaved]).
+  ///
   /// V7-3: после сохранения override вызывается
   /// [AdaptiveChatInputBar.onParamsOverrideSaved] — контроллер модели
   /// пере-резолвится и merged-параметры обновляются немедленно. Для
@@ -596,13 +730,14 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
   Future<void> _openManualParamsDialog() async {
     final normId = widget.capabilities.normalizedId;
     if (normId.isEmpty) return;
-    final catalogParams = widget.capabilities.params;
+    // M3: чистые параметры каталога (без пользовательского override).
+    final catalogParams = _pureCatalogParams;
     final res = await showManualParamsSheet(
       context,
       // M1-prefill: без сохранённого override поля предзаполняются
       // значениями каталога этой модели.
       initial: _override ?? catalogParams,
-      // M2-flow: чистые параметры каталога для сброса к каталогу.
+      // M2-flow/M3: чистые параметры каталога для сброса к каталогу.
       catalogDefaults: catalogParams,
       allowedAspectRatios: _sheetAspectRatios(),
       allowedDurations: _discreteDurationsForSheet(),
@@ -611,25 +746,36 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
       allowedSizes: _sheetSizes(),
       allowedQualities: _sheetQualities(),
     );
-    if (res == null || !res.hasAny) return;
-    if (catalogParams != null && _sameMediaParams(res, catalogParams)) {
-      // Значения совпали с каталогом: override не нужен. Если он был
-      // сохранён ранее — удаляем его из хранилища (иначе панель
-      // навсегда осталась бы на старом наборе значений) и возвращаем
-      // панель к каталогу (включая сброс seed).
-      if (_override != null) {
-        await userParamOverrideStore.clear(normId);
-        if (!mounted) return;
-        setState(() {
-          _override = null;
-          ActiveModelController.updateSelectedMediaParams(
-            seed: null,
-            clearNulls: true,
-          );
-          _syncDefaultParams();
-        });
-        widget.onSeedChanged?.call(null);
-      }
+    if (res == null) return;
+    // M3: пустой результат (hasAny == false — сигнал полной очистки
+    // листа) либо результат, совпавший с чистым каталогом, — override
+    // не нужен / удаляется из хранилища. Раньше пустой результат
+    // блокировался снекбаром «Заполните хотя бы одно поле», и у модели
+    // без параметров каталога (или с одним seed) сохранённый override
+    // физически нельзя было удалить.
+    final matchesCatalog =
+        catalogParams != null && _sameMediaParams(res, catalogParams);
+    if (!res.hasAny || matchesCatalog) {
+      final hadOverride = _override != null;
+      await userParamOverrideStore.clear(normId);
+      if (!mounted) return;
+      setState(() {
+        _override = null;
+        // caps ещё не пере-резолвлены и несут устаревший seed
+        // удалённого override — seed из них в этом окне не берётся.
+        _clearingOverride = true;
+        ActiveModelController.updateSelectedMediaParams(
+          seed: null,
+          clearNulls: true,
+        );
+        // hadOverride/полная очистка — жёсткий ресинк к каталогу;
+        // совпадение с каталогом без сохранённого override — мягкий
+        // (панельные выборы пользователя не сбрасываются молча).
+        _syncDefaultParams(forceReset: hadOverride || !res.hasAny);
+        _clearingOverride = false;
+      });
+      widget.onSeedChanged?.call(null);
+      widget.onParamsOverrideSaved?.call();
       return;
     }
     if (_isVideoMode) {
@@ -1039,6 +1185,12 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
                                       duration: _selectedDuration,
                                       resolution: _selectedResolution,
                                       quality: _selectedQuality,
+                                      // M3-pure-catalog-reset-and-seed:
+                                      // seed уходит в запрос так же, как
+                                      // в панели: override, иначе merged
+                                      // caps (M3-T-SEED-SURVIVES).
+                                      seed: _override?.seed ??
+                                          widget.capabilities.params?.seed,
                                     );
                                     widget.onSend?.call();
                                   }

@@ -17,11 +17,14 @@ import '../../../theme.dart';
 /// (M1-prefill; вызывающий код передаёт `override ?? caps.params`).
 ///
 /// [catalogDefaults] — опциональные ЧИСТЫЕ параметры каталога модели
-/// (caps.params без override). Используется кнопкой «Сбросить к
-/// значениям каталога»: когда она передана, сброс восстанавливает
-/// именно каталог, даже если [initial] — пользовательский override.
-/// Когда не передана, сброс откатывает к [initial] (M2-совместимость
-/// со старыми вызовами).
+/// (caps.params без override; M3 — именно чистый каталог из
+/// caps.catalogParams). Используется кнопкой «Сбросить к значениям
+/// каталога»: сброс восстанавливает именно каталог. Когда НЕ передана,
+/// сбросить «к каталогу» не к чему — все поля ОЧИЩАЮТСЯ (в том числе
+/// предзаполненные из пользовательского override), а сохранение такого
+/// пустого листа закрывает его с ПУСТЫМ результатом (hasAny == false):
+/// для модели без параметров каталога (или с одним seed) это единственный
+/// способ удалить сохранённый override (M3).
 ///
 /// Списки allowed* — значения, которые поддерживает ИМЕННО ЭТА модель
 /// (из каталога через caps/params): непустой список включает чипсы под
@@ -32,7 +35,8 @@ import '../../../theme.dart';
 /// min / дефолт / max (M2-flow), а подсказка «от min до max с»
 /// ([durationRange]) сохраняется. Пустой список каталога для поля —
 /// чипсов нет, только поле ввода с честным helperText «Нет в каталоге
-/// модели — свободный ввод». Итог сохраняется вызывающим кодом в
+/// модели — свободный ввод» (для «Размеры» и «Качество» — свои честные
+/// подсказки, M3). Итог сохраняется вызывающим кодом в
 /// UserParamOverrideStore как раньше.
 ///
 /// V7-3 (Б4): если [durationRange] задаёт границы min и/или max,
@@ -78,7 +82,7 @@ class _ManualParamsSheet extends StatefulWidget {
   final ModelParameters? initial;
 
   /// Чистые параметры каталога для кнопки сброса (см. док
-  /// [showManualParamsSheet]); null — сброс откатывает к [initial].
+  /// [showManualParamsSheet]); null — сброс ОЧИЩАЕТ все поля.
   final ModelParameters? catalogDefaults;
 
   /// Поддерживаемые моделью значения полей (из caps.params); непустой
@@ -122,6 +126,14 @@ class _ManualParamsSheetState extends State<_ManualParamsSheet> {
   /// каталога (min..max). Показывается на самом поле (errorText);
   /// обнуляется при вводе и при сбросе к каталогу.
   String? _durationsError;
+
+  /// M3-pure-catalog-reset-and-seed: пользователь нажал «Сбросить к
+  /// значениям каталога». Сохранение пустого листа после сброса —
+  /// легальный исход (полная очистка override), а не ошибка «Заполните
+  /// хотя бы одно поле»: лист закрывается с пустым результатом
+  /// (ModelParameters.unknown(confidence: 'user'), hasAny == false) —
+  /// вызывающий код удаляет сохранённый override.
+  bool _wasResetToCatalog = false;
 
   late final List<String> _chipRatios;
   late final List<int> _chipDurations;
@@ -535,11 +547,15 @@ class _ManualParamsSheetState extends State<_ManualParamsSheet> {
     );
   }
 
-  /// M2: сброс всех полей к значениям каталога ([catalogDefaults]),
-  /// а когда каталог не передан — к изначальному предзаполнению
-  /// ([initial]).
+  /// M3: сброс к ЧИСТЫМ значениям каталога ([catalogDefaults]).
   ///
-  /// M2-flow: для поля ДЛИТЕЛЬНОСТЕЙ значение берётся ИЗ ИСТОЧНИКА
+  /// Когда каталог не передан ([catalogDefaults] == null), сбросить «к
+  /// каталогу» не к чему: все поля ОЧИЩАЮТСЯ (включая предзаполненные
+  /// из пользовательского override) — сохранение такого листа означает
+  /// полную очистку override (см. [_save]). Выставляется флаг
+  /// [_wasResetToCatalog], ошибки валидации снимаются.
+  ///
+  /// Для поля ДЛИТЕЛЬНОСТЕЙ значение берётся ИЗ ИСТОЧНИКА
   /// ([_durationsText] от source), а не из чипсов: чипсы диапазона —
   /// ярлыки min/дефолт/max, и запись их в поле превратила бы диапазон
   /// '3-15' в дискретный список (потеря min/max-семантики и
@@ -548,9 +564,21 @@ class _ManualParamsSheetState extends State<_ManualParamsSheet> {
   /// чипсами восстанавливаются из списков каталога (_chip*), Seed
   /// очищается, ошибки валидации снимаются.
   void _resetToCatalog() {
-    final source = widget.catalogDefaults ?? widget.initial;
-    if (source == null) return;
+    final source = widget.catalogDefaults;
     setState(() {
+      _wasResetToCatalog = true;
+      _seedError = null;
+      _durationsError = null;
+      if (source == null) {
+        // Каталога у модели нет: сброс = полная очистка полей.
+        _ratios.clear();
+        _durations.clear();
+        _resolutions.clear();
+        _sizes.clear();
+        _qualities.clear();
+        _seed.clear();
+        return;
+      }
       _ratios.text = _chipRatios.isNotEmpty
           ? _chipRatios.join(', ')
           : source.aspectRatios.join(', ');
@@ -565,8 +593,6 @@ class _ManualParamsSheetState extends State<_ManualParamsSheet> {
           ? _chipQualities.join(', ')
           : source.qualities.join(', ');
       _seed.clear();
-      _seedError = null;
-      _durationsError = null;
     });
   }
 
@@ -596,6 +622,20 @@ class _ManualParamsSheetState extends State<_ManualParamsSheet> {
     }
     final params = _parse();
     if (params == null) {
+      // M3-pure-catalog-reset-and-seed: полная очистка — легальный
+      // исход, а не ошибка. После «Сбросить к значениям каталога»
+      // (когда каталогу нечего вернуть) либо при очистке previously
+      // заполненного листа сохранение закрывает лист с ПУСТЫМ
+      // результатом (hasAny == false) — вызывающий код удалит
+      // сохранённый override. Блокировать снекбаром нельзя: иначе у
+      // модели без параметров каталога (или с одним seed) сохранённый
+      // override физически не удалить.
+      if (_wasResetToCatalog ||
+          (widget.initial != null && widget.initial!.hasAny)) {
+        Navigator.of(context)
+            .pop(ModelParameters.unknown(confidence: 'user'));
+        return;
+      }
       _snack('Заполните хотя бы одно поле');
       return;
     }
@@ -675,6 +715,12 @@ class _ManualParamsSheetState extends State<_ManualParamsSheet> {
                   controller: _sizes,
                   chips: _chipSizes,
                   hint: 'например: 1024x1024',
+                  // M3: честная подсказка — size в Polza Media API не
+                  // отправляется (toPolzaMediaInput не передаёт поле).
+                  helper: _chipSizes.isEmpty
+                      ? 'Нет в каталоге модели — в Polza Media API не '
+                          'отправляется (используйте Пропорции и Разрешения)'
+                      : null,
                 ),
                 _paramField(
                   p,
@@ -682,6 +728,12 @@ class _ManualParamsSheetState extends State<_ManualParamsSheet> {
                   controller: _qualities,
                   chips: _chipQualities,
                   hint: 'например: high',
+                  // M3: честная подсказка — произвольное quality уходит
+                  // в input.quality и может быть отвергнуто моделью.
+                  helper: _chipQualities.isEmpty
+                      ? 'Нет в каталоге модели — свободный ввод (модель '
+                          'может не принять значение)'
+                      : null,
                 ),
                 const SizedBox(height: 4),
                 _extraSection(p),

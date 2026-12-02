@@ -33,6 +33,20 @@ class ActiveModelCapabilities {
   /// Параметры генерации; null — модель неизвестна каталогу и override.
   final ModelParameters? params;
 
+  /// M3-pure-catalog-reset-and-seed: ЧИСТЫЕ параметры каталога
+  /// (CatalogEntry подключения / кэш OpenRouter / curated / дефолт медиа
+  /// для не-Polza медиа) БЕЗ слитого пользовательского override.
+  ///
+  /// Источник правды для чипсов листа «Свои параметры модели», кнопки
+  /// «Сбросить к значениям каталога» и панельных чипсов при одиночном
+  /// override-значении: merged [params] урезается до сохранённого
+  /// override (например durations == [4]) и каталога не описывает.
+  ///
+  /// null — контроллер ещё не разрешал модель либо каталог не дал ни
+  /// одного поля генерации (в этом случае потребители фоллбэкаются на
+  /// [params] — старое поведение для caps, собранных без этого поля).
+  final ModelParameters? catalogParams;
+
   /// Принимает изображения на вход (мультимодальный ввод).
   final bool vision;
 
@@ -70,6 +84,7 @@ class ActiveModelCapabilities {
     required this.normalizedId,
     required this.kind,
     this.params,
+    this.catalogParams,
     this.vision = false,
     this.reasoning = false,
     this.reasoningLevels = const [],
