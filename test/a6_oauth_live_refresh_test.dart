@@ -38,17 +38,17 @@ class _FakeHttpHeaders implements HttpHeaders {
   String? value(String name) => _values[name];
 
   @override
-  void set(String name, Object value) {
+  void set(String name, Object value, {bool preserveHeaderCase = false}) {
     _values[name] = '$value';
   }
 
   @override
-  void add(String name, Object value) {
+  void add(String name, Object value, {bool preserveHeaderCase = false}) {
     _values[name] = '$value';
   }
 
   @override
-  void remove(String name, {bool keepFirst = false}) {
+  void remove(String name, Object value) {
     _values.remove(name);
   }
 
@@ -117,12 +117,12 @@ class _FakeResponse extends Stream<List<int>> implements HttpClientResponse {
 }
 
 class _FakeRequest implements HttpClientRequest {
-  _FakeRequest(this._client, this.uri);
+  _FakeRequest(this._client, this._uri);
 
   final _FakeHttpClient _client;
+  final Uri _uri;
   final Completer<HttpClientResponse> _done =
       Completer<HttpClientResponse>();
-  bool _closed = false;
   bool _responded = false;
 
   final HttpHeaders _headers = _FakeHttpHeaders();
@@ -137,12 +137,9 @@ class _FakeRequest implements HttpClientRequest {
   int contentLength = 0;
   @override
   bool bufferOutput = true;
-  @override
-  bool autoDecompress = true;
 
   @override
   Uri get uri => _uri;
-  final Uri _uri = Uri.parse('https://catalog.example.com/api/v1/models');
 
   @override
   String get method => 'GET';
@@ -152,7 +149,6 @@ class _FakeRequest implements HttpClientRequest {
 
   @override
   Future<HttpClientResponse> close() {
-    _closed = true;
     _client._onClosed(this);
     return _done.future;
   }
@@ -258,9 +254,14 @@ Future<void> _waitFor(bool Function() condition, {String? message}) async {
 }
 
 void _installOverrides(_FakeHttpOverrides overrides) {
-  final previous = HttpOverrides.global;
+  // Dart 3.9: у HttpOverrides остался только сеттер global — геттер
+  // удалён из SDK, прежний паттерн «прочитать прежнее значение и вернуть
+  // его в tearDown» больше не компилируется. Каждый тест этого файла
+  // ставит свои overrides, tearDown обнуляет их.
   HttpOverrides.global = overrides;
-  addTearDown(() => HttpOverrides.global = previous);
+  addTearDown(() {
+    HttpOverrides.global = null;
+  });
 }
 
 // ---------- тесты ----------
@@ -275,7 +276,7 @@ void main() {
     final svc = ProviderCatalogService();
     expect(svc.lastSyncedAt('polza-a6'), isNull);
 
-    final conn = CatalogConnection(
+    const conn = CatalogConnection(
       id: 'polza-a6',
       baseUrl: 'https://catalog.example.com/api/v1',
       apiKey: 'sk-a6',
@@ -331,7 +332,7 @@ void main() {
     _installOverrides(overrides);
 
     final svc = ProviderCatalogService();
-    final conn = CatalogConnection(
+    const conn = CatalogConnection(
       id: 'polza-ttl',
       baseUrl: 'https://catalog.example.com/api/v1',
       apiKey: 'sk-ttl',
@@ -355,7 +356,7 @@ void main() {
       'A6-T-REFRESH-UI: спиннер во время загрузки и статус '
       '«Моделей: N · обновлено ЧЧ:ММ:СС» после успешного обновления',
       (tester) async {
-    SharedPreferences.setMockInitialValues(<String, dynamic>{});
+    SharedPreferences.setMockInitialValues(<String, Object>{});
     final overrides = _FakeHttpOverrides();
     _installOverrides(overrides);
 
