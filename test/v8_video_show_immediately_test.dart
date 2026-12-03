@@ -17,7 +17,6 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -157,6 +156,11 @@ class _EventCollector {
   final Completer<GenCompleted> completed = Completer<GenCompleted>();
   final Completer<MediaLocalReady> localReady = Completer<MediaLocalReady>();
   final Completer<void> done = Completer<void>();
+
+  /// Подписка удерживается до конца теста, чтобы поток событий не был
+  /// собран сборщиком мусора раньше завершения ожиданий. Отдельного
+  /// cancel() нет — поток одноразовый и закрывается сам (onDone).
+  // ignore: unused_field
   StreamSubscription<GenerationEvent>? _sub;
 
   void listen(Stream<GenerationEvent> stream) {
@@ -180,7 +184,7 @@ class _EventCollector {
 /// стандартный HTTP-клиент, mock path_provider с временным каталогом.
 Future<Directory> _startExecutorTest() async {
   TestWidgetsFlutterBinding.ensureInitialized();
-  SharedPreferences.setMockInitialValues(<String, dynamic>{});
+  SharedPreferences.setMockInitialValues(<String, Object>{});
   HttpOverrides.global = _RealHttpOverrides();
   final docs = await Directory.systemTemp.createTemp('v8docs');
   _mockPathProvider(docs.path);
@@ -356,7 +360,7 @@ void main() {
       'V8-T-SWAP-TO-LOCAL (чат): handleRestoredJobEvent меняет url на path '
       'и очищает jobId снимка', () async {
     TestWidgetsFlutterBinding.ensureInitialized();
-    SharedPreferences.setMockInitialValues(<String, dynamic>{});
+    SharedPreferences.setMockInitialValues(<String, Object>{});
     final chat = store.createChat();
     final snap = GenerationSnapshot(
       route: ModelTypes.video,
