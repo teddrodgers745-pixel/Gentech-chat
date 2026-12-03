@@ -13,6 +13,22 @@
 //  5) handleRestoredJobEvent подменяет VideoPart.fromUrl на VideoPart
 //     из локального файла в ТОЙ ЖЕ части (без дублей) и очищает jobId
 //     в снимке.
+//
+// V8-video-show-immediately-heal2 (лог CI run 47138117206, шаг Run tests):
+// единственное падение — V8-T-SWAP-TO-LOCAL по 20-секундному таймауту
+// ожидания MediaLocalReady. Причина: mock path_provider различал только
+// методы 'getApplicationDocumentsPath' и 'getPath', а установленный в
+// проекте path_provider запрашивает метод 'getApplicationDocumentsDirectory'
+// (доказательство — MissingPluginException «No implementation found for
+// method getApplicationDocumentsDirectory on channel
+// plugins.flutter.io/path_provider» из живого лога). Для него заглушка
+// возвращала null, getApplicationDocumentsDirectory бросал
+// MissingPlatformDirectoryException (виден в логе в стеке
+// ArtifactMaterializer.materializeVideo), скачивание возвращало null,
+// MediaLocalReady не приходил — тест падал по таймауту. Теперь заглушка
+// отвечает каталогом документов на ЛЮБОЙ метод канала path_provider —
+// тот же паттерн, что в зелёном f1_seedance_restore_test.dart. Логика
+// тестов не менялась.
 
 import 'dart:async';
 import 'dart:convert';
@@ -44,16 +60,15 @@ class _RealHttpOverrides extends HttpOverrides {
 
 /// Подменяет path_provider: локальный каталог документов для теста
 /// (материализация видео и регистрация артефактов).
+///
+/// heal2: отвечает на ЛЮБОЙ метод канала — установленный в проекте
+/// path_provider вызывает 'getApplicationDocumentsDirectory' (см. шапку
+/// файла), фильтр по двум именам возвращал для него null и ронял
+/// материализацию видео.
 void _mockPathProvider(String docsPath) {
   const channel = MethodChannel('plugins.flutter.io/path_provider');
   TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-      .setMockMethodCallHandler(channel, (call) async {
-    if (call.method == 'getApplicationDocumentsPath' ||
-        call.method == 'getPath') {
-      return docsPath;
-    }
-    return null;
-  });
+      .setMockMethodCallHandler(channel, (call) async => docsPath);
 }
 
 /// Локальный медиа-сервер: создаёт задачу, сразу отдаёт completed,
