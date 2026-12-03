@@ -4,9 +4,9 @@
 //
 // Полный путь: UI (кнопка «Повторить» на _PartPending) → сервис
 // (resumePendingJobById → GenerationService.resumeJob) → исполнитель
-// (ImagesApiExecutor c resumeJobId, только GET /v1/media/{id}) →
-// API → ответ (GenCompleted kind=image) → handleRestoredJobEvent →
-// ImagePart в чате.
+// (ImagesApiExecutor c resumeJobId, только GET /media/{id} — Polza
+// base URL уже содержит /v1) → API → ответ (GenCompleted kind=image)
+// → handleRestoredJobEvent → ImagePart в чате.
 //
 // I2-image-restore-chat-heal2 (лог CI run 46996623889, шаг Run tests:
 // единственные два падения — таймауты в ЭТОМ файле, всё остальное
@@ -27,13 +27,20 @@
 //     заменён доказанным зелёным в этой же сборке паттерном i1/f1:
 //     НАСТОЯЩИЙ локальный HttpServer + HttpOverrides.runWithHttpOverrides
 //     с базовым dart:io-клиентом (_RealHttpOverrides). Сами проверки
-//     не изменились: POST /v1/media — 0 вызовов, опрос по GET
-//     /v1/media/aig_i2stuck1, после completed PendingPart заменён
+//     не изменились: POST {base}/media — 0 вызовов, опрос по GET
+//     /media/aig_i2stuck1, после completed PendingPart заменён
 //     ImagePart, видео нет.
 //  Фейковые классы _I2FakeHeaders/_I2FakeResponse/_I2FakeRequest/
 //  _I2FakeHttpClient/_I2HttpOverrides удалены вместе с их единственным
 //  потребителем; ставший неиспользуемым импорт dart:async удалён
 //  (dart:typed_data остался — им типизирован PNG).
+//
+// I2-fix3-server-paths: фактический контракт ImagesApiExecutor для
+// Polza — POST {baseUrl}/media и опрос GET {baseUrl}/media/{id} БЕЗ
+// префикса /v1 (baseUrl в тесте = http://127.0.0.1:PORT, без /v1 в
+// пути). Матчеры сервера и собственные проверки путей приведены к
+// этому контракту (образец — зелёный i1-тест: `req.uri.path
+// .contains('/media/')`); ветка файлов всегда была без /v1 и не менялась.
 
 import 'dart:convert';
 import 'dart:io';
@@ -94,15 +101,17 @@ final Uint8List _pngBytes =
 /// https://polza.ai/docs/api-reference/media/...
 /// heal2: раньше это был фейк HttpClient — неполная реализация
 /// интерфейса роняла dio/http на noSuchMethod (см. шапку, пункт 2).
+/// I2-fix3: пути — по фактическому контракту исполнителя, без /v1
+/// (базовый URL Polza уже включает /v1).
 class _I2MediaServer {
   HttpServer? _server;
   String baseUrl = '';
 
-  /// POST /v1/media (создание новой задачи) — в тесте возобновления
+  /// POST {base}/media (создание новой задачи) — в тесте возобновления
   /// таких вызовов быть НЕ должно.
   int createPosts = 0;
 
-  /// GET /v1/media/{id} — опрос статуса.
+  /// GET {base}/media/{id} — опрос статуса.
   int statusGets = 0;
 
   /// GET файлов результата.
@@ -130,7 +139,7 @@ class _I2MediaServer {
   Future<void> _handle(HttpRequest req) async {
     _paths.add('${req.method} ${req.uri}');
     final path = req.uri.path;
-    if (req.method == 'POST' && path.endsWith('/v1/media')) {
+    if (req.method == 'POST' && path.endsWith('/media')) {
       createPosts++;
       await req.drain<void>();
       req.response.statusCode = 200;
@@ -149,7 +158,7 @@ class _I2MediaServer {
       await req.response.close();
       return;
     }
-    if (req.method == 'GET' && path.contains('/v1/media/aig_i2stuck1')) {
+    if (req.method == 'GET' && path.contains('/media/aig_i2stuck1')) {
       statusGets++;
       // Первый опрос — completed: исполнителю не нужно ждать опросных
       // интервалов, тест завершается быстро.
@@ -427,8 +436,8 @@ void main() {
   });
 
   test(
-      'I2-T-STUCK-RETRY: возобновление опрашивает GET /v1/media/{id} той '
-      'же задачи, POST /v1/media — 0 вызовов; после completed картинка '
+      'I2-T-STUCK-RETRY: возобновление опрашивает GET /media/{id} той '
+      'же задачи, POST {base}/media — 0 вызовов; после completed картинка '
       'появляется в чате', () async {
     _resetPrefs();
     PathProviderPlatform.instance = _I2FakePathProvider();
@@ -454,6 +463,7 @@ void main() {
       // heal2: сеть — РЕАЛЬНАЯ, внутри зоны с настоящим dart:io-клиентом
       // (TestWidgetsFlutterBinding подменяет HTTP-слой; прежний фейк
       // HttpClient падал на noSuchMethod и не завершался).
+      // I2-fix3: исполнитель опрашивает {base}/media/{id} без /v1.
       await HttpOverrides.runWithHttpOverrides<Future<void>>(
         () async {
           await resumePendingJobById('aig_i2stuck1');
@@ -462,13 +472,13 @@ void main() {
       );
 
       expect(server.createPosts, 0,
-          reason: 'POST /v1/media не должен выполняться — задача та же');
+          reason: 'POST {base}/media не должен выполняться — задача та же');
       expect(server.statusGets, greaterThanOrEqualTo(1));
       expect(
         server.paths.any((p) =>
-            p.contains('GET') && p.contains('/v1/media/aig_i2stuck1')),
+            p.contains('GET') && p.contains('/media/aig_i2stuck1')),
         isTrue,
-        reason: 'опрос должен идти по GET /v1/media/{id} той же задачи',
+        reason: 'опрос должен идти по GET /media/{id} той же задачи',
       );
 
       // После completed картинка появляется в чате.
