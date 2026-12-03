@@ -123,6 +123,17 @@ class _CreateResult {
 ///    задачи без повторной оплаты;
 ///  * сбой скачивания готового видео не роняет поток исключением
 ///    с потерей jobId — отдаётся GenCompleted с удалённой ссылкой.
+///
+/// V8-video-show-immediately: при completed видео показывается СРАЗУ
+/// по ссылке (GenCompleted с remoteUrl — плеер стримит по URL), файл
+/// докачивается ФОНОМ, и когда скачивание готово локальный путь
+/// доносится в чат через [MediaLocalReady] (тот же jobId; без нового
+/// POST /media и без второй задачи). Запись из [ActiveJobsStore]
+/// удаляется РОВНО ОДИН раз — до отдачи GenCompleted; стоимость
+/// (usage) не теряется и идёт в первом GenCompleted. Отмена во время
+/// фонового скачивания не роняет поток и не удаляет уже показанное
+/// видео; при ошибке скачивания локальный путь просто не появляется —
+/// видео остаётся играемым по ссылке.
 class AsyncJobExecutor extends GenerationExecutor {
   static const Duration _pollInterval = Duration(seconds: 5);
   static const int _maxAttempts = 150;
@@ -268,40 +279,33 @@ class AsyncJobExecutor extends GenerationExecutor {
         return;
       }
       if (created.directUrl.isNotEmpty) {
-        // V7-video-lifecycle: сбой скачивания готового видео не должен
-        // ронять поток неперехваченным исключением (NetworkError со
-        // сбросом jobId) — ссылка уже оплачена и получена, отдаём
-        // GenCompleted с удалённым URL как fallback.
-        String? local;
-        try {
-          local = await ArtifactMaterializer.materializeVideo(
-            created.directUrl,
-            client: client,
-            prompt: prompt,
-            modelId: request.model,
-            cost: request.estimatedUsd,
-          );
-        } catch (e, st) {
-          await _logJson(<String, dynamic>{
-            'phase': 'materialize_failed',
-            'error': '$e',
-            'stack': st.toString(),
-          });
-          local = null;
-        }
-        if (_cancelled) {
-          yield const GenerationFailure(
-            UnknownGenError(details: 'Задача отменена.'),
-          );
-          return;
-        }
-        // J1-media-cost: usage из ответа мгновенной генерации.
+        // V8-video-show-immediately: провайдер отдал готовое видео при
+        // создании задачи. Ссылка показывается в чате СРАЗУ (GenCompleted
+        // с remoteUrl), файл докачивается ФОНОМ и доносится через
+        // MediaLocalReady. Стоимость (created.cost) — в первом
+        // GenCompleted, не теряется.
         yield GenCompleted(
           jobId: 'direct',
-          localPath: local ?? '',
-          remoteUrl: local == null ? created.directUrl : '',
+          localPath: '',
+          remoteUrl: created.directUrl,
           cost: created.cost,
         );
+        final local = await _materializeInBackground(
+          created.directUrl,
+          client: client,
+          prompt: prompt,
+          modelId: request.model,
+          jobId: 'direct',
+        );
+        if (_cancelled) return;
+        if (local != null && local.isNotEmpty) {
+          yield MediaLocalReady(
+            jobId: 'direct',
+            localPath: local,
+            remoteUrl: created.directUrl,
+            cost: created.cost,
+          );
+        }
         return;
       }
       final record = created.record;
@@ -452,49 +456,50 @@ class AsyncJobExecutor extends GenerationExecutor {
           return;
         }
         if (res.isDone) {
+          // V8-video-show-immediately: запись задачи удаляется РОВНО
+          // ОДИН раз — до отдачи GenCompleted. Фоновое скачивание ниже
+          // запись уже не держит и повторно не удаляет.
+          await ActiveJobsStore.instance.remove(record.jobId);
           yield GenProgress(
             jobId: record.jobId,
             percent: 100,
             debugSnippets: _debugPayload(),
             debugLogPath: debugLogPath,
           );
-          // V7-video-lifecycle: сбой скачивания готового видео не роняет
-          // поток неперехваченным исключением — задача на сервере УЖЕ
-          // завершена (статус не failed/404), ссылка получена. Отдаём
-          // GenCompleted с удалённым URL: видео не теряется, а jobId
-          // не сбрасывается.
-          String? local;
-          try {
-            local = await ArtifactMaterializer.materializeVideo(
-              res.videoUrl,
-              client: client,
-              prompt: record.prompt,
-              modelId: record.model,
-            );
-          } catch (e, st) {
-            await _logJson(<String, dynamic>{
-              'phase': 'materialize_failed',
-              'jobId': record.jobId,
-              'error': '$e',
-              'stack': st.toString(),
-            });
-            local = null;
-          }
-          if (_cancelled) {
-            await ActiveJobsStore.instance.remove(record.jobId);
-            yield const GenerationFailure(
-              UnknownGenError(details: 'Задача отменена.'),
-            );
-            return;
-          }
-          await ActiveJobsStore.instance.remove(record.jobId);
-          // J1-media-cost: фактическая стоимость генерации идёт в UI.
+          // V8-video-show-immediately: видео показывается СРАЗУ по
+          // ссылке — плеер стримит по URL, пока файл ещё качается.
+          // Стоимость (res.cost) из usage задачи не теряется: она идёт
+          // в первом GenCompleted. Сбой/таймаут скачивания ниже не
+          // роняет поток: локальный путь просто не появляется, видео
+          // остаётся играемым по ссылке.
           yield GenCompleted(
             jobId: record.jobId,
-            localPath: local ?? '',
-            remoteUrl: local == null ? res.videoUrl : '',
+            localPath: '',
+            remoteUrl: res.videoUrl,
             cost: res.cost,
           );
+          // V8-video-show-immediately: файл докачивается ФОНОМ; когда
+          // скачивание готово — донести локальный путь в чат через
+          // MediaLocalReady (тот же jobId; вторая задача не создаётся,
+          // POST /media не повторяется). Отмена во время скачивания не
+          // роняет поток и не удаляет уже показанное видео: GenCompleted
+          // уже отдан, ссылка остаётся играемой.
+          final local = await _materializeInBackground(
+            res.videoUrl,
+            client: client,
+            prompt: record.prompt,
+            modelId: record.model,
+            jobId: record.jobId,
+          );
+          if (_cancelled) return;
+          if (local != null && local.isNotEmpty) {
+            yield MediaLocalReady(
+              jobId: record.jobId,
+              localPath: local,
+              remoteUrl: res.videoUrl,
+              cost: res.cost,
+            );
+          }
           return;
         }
         final computed = res.percent ?? 5.0;
@@ -543,6 +548,35 @@ class AsyncJobExecutor extends GenerationExecutor {
         jobId: record.jobId,
       );
       return;
+    }
+  }
+
+  /// V8-video-show-immediately: фоновое скачивание готового видео.
+  /// Ошибка скачивания (не-200, таймаут, DNS, ошибка записи) не роняет
+  /// поток событий: локальный путь просто не появляется (null), видео
+  /// остаётся играемым по удалённой ссылке.
+  Future<String?> _materializeInBackground(
+    String url, {
+    http.Client? client,
+    String prompt = '',
+    String modelId = '',
+    String jobId = '',
+  }) async {
+    try {
+      return await ArtifactMaterializer.materializeVideo(
+        url,
+        client: client,
+        prompt: prompt,
+        modelId: modelId,
+      );
+    } catch (e, st) {
+      await _logJson(<String, dynamic>{
+        'phase': 'materialize_failed',
+        'jobId': jobId,
+        'error': '$e',
+        'stack': st.toString(),
+      });
+      return null;
     }
   }
 

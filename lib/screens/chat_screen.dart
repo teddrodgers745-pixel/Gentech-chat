@@ -113,6 +113,14 @@ void _onRestoredEvent(GenerationEvent ev) {
   unawaited(handleRestoredJobEvent(ev));
 }
 
+/// V8-video-show-immediately: сообщения чата, чьи ожидающие части были
+/// заменены на VideoPart ПО ССЫЛКЕ при GenCompleted. Когда фоновое
+/// скачивание донесёт MediaLocalReady, по jobId найдётся это сообщение
+/// и та же часть будет заменена на VideoPart из локального файла
+/// (без дублей и без нового сообщения).
+final Map<String, ChatMessage> _videoMessagesByJob =
+    <String, ChatMessage>{};
+
 // ---------- I2-image-restore-chat: вид задачи, прогресс и «Повторить» ----------
 
 /// I2-image-restore-chat: дроссель сохранения прогресса карточки
@@ -359,6 +367,13 @@ Future<bool> repairStalledVideoJob(String jobId) async {
 ///    VideoPart на картинку больше не ставится никогда;
 ///  - GenProgress персистит прогресс карточки с дросселем — после
 ///    перезапуска карточка показывает свежий процент, а не застывший.
+///
+/// V8-video-show-immediately:
+///  - GenCompleted видео несёт только remoteUrl (видео показывается
+///    сразу по ссылке, файл качается фоном);
+///  - MediaLocalReady подменяет VideoPart.fromUrl на VideoPart.fromPath
+///    в ТОЙ ЖЕ части ТОГО ЖЕ сообщения — без дублей и без нового
+///    сообщения; галерея видит локальный путь.
 Future<void> handleRestoredJobEvent(GenerationEvent ev) async {
   if (ev is GenCompleted) {
     _clearJobIdInSnapshot(ev.jobId);
@@ -377,8 +392,23 @@ Future<void> handleRestoredJobEvent(GenerationEvent ev) async {
         m.parts[idx] = path.isNotEmpty
             ? VideoPart.fromPath(path, cost: cost)
             : VideoPart.fromUrl(ev.remoteUrl, cost: cost);
+        // V8-video-show-immediately: ссылка показана сразу, локальный
+        // путь придёт позже MediaLocalReady — запоминаем сообщение,
+        // чтобы подменить ту же часть без дублей.
+        if (path.isEmpty && ev.remoteUrl.trim().isNotEmpty) {
+          _videoMessagesByJob[ev.jobId.trim()] = m;
+        }
       }
     });
+    if (touched != null) {
+      store.touch(touched);
+      await store.save();
+    }
+  } else if (ev is MediaLocalReady) {
+    // V8-video-show-immediately: фоновое скачивание готово — VideoPart
+    // по ссылке заменяется на VideoPart из локального файла в той же
+    // части того же сообщения; галерея видит локальный путь.
+    final touched = await _applyLocalVideoReady(ev);
     if (touched != null) {
       store.touch(touched);
       await store.save();
@@ -435,12 +465,38 @@ Future<void> handleRestoredJobEvent(GenerationEvent ev) async {
       // снимка убираем, чтобы «Повторить» создал НОВУЮ задачу, а не
       // опрашивал мёртвую (раньше jobId оставался навсегда).
       _clearJobIdInSnapshot(ev.jobId);
+      // V8-video-show-immediately: поток задачи мёртв — ожидающих
+      // подмен ссылок больше не будет.
+      _videoMessagesByJob.remove(ev.jobId.trim());
       if (touched != null) {
         store.touch(touched);
         await store.save();
       }
     }
   }
+}
+
+/// V8-video-show-immediately: подменяет VideoPart по ссылке на
+/// VideoPart из локального файла, когда фоновое скачивание завершилось.
+/// Сообщение ищется по jobId среди записанных при GenCompleted;
+/// часть заменяется НА МЕСТЕ (без дублей и без нового сообщения).
+/// Возвращает затронутый чат либо null (задача/чат не найдена).
+Future<Chat?> _applyLocalVideoReady(MediaLocalReady ev) async {
+  final local = ev.localPath.trim();
+  if (local.isEmpty) return null;
+  final id = ev.jobId.trim();
+  final target = _videoMessagesByJob.remove(id);
+  if (target == null) return null;
+  for (int i = 0; i < target.parts.length; i++) {
+    if (target.parts[i] is VideoPart) {
+      target.parts[i] = VideoPart.fromPath(local, cost: ev.cost);
+      break;
+    }
+  }
+  for (final chat in store.chats) {
+    if (chat.messages.contains(target)) return chat;
+  }
+  return null;
 }
 
 /// Находит первое PendingPart с данным jobId во всех чатах
@@ -822,10 +878,10 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   }
 
   /// Служебные/аудио типы каталога (tts, stt, music, embedding,
-  /// classification и прочие не-'text/image/video') не поддерживаются
-  /// в чате: панель ввода получает ModelTypes.unknown, отправка
-  /// блокируется с понятной ошибкой (R6-audio-robustness-3, п.1).
-  /// Тип берётся из того же резолва каталога, что и маршрут отправки.
+  /// classification и прочие) не поддерживаются в чате: панель ввода
+  /// получает ModelTypes.unknown, отправка блокируется с понятной
+  /// ошибкой (R6-audio-robustness-3, п.1). Тип берётся из того же
+  /// резолва каталога, что и маршрут отправки.
   static bool _unsupportedCatalogType(String rawType) {
     final t = rawType.trim().toLowerCase();
     return t.isNotEmpty &&
@@ -1904,6 +1960,11 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   /// `indeterminate: true` (не «0%»), а первый известный jobId
   /// немедленно сохраняется в чат (`store.save()` до конца генерации),
   /// чтобы задача пережила убийство приложения во время processing.
+  ///
+  /// V8-video-show-immediately: GenCompleted приходит СРАЗУ после
+  /// completed с remoteUrl — видео появляется в чате и стримится по
+  /// ссылке, пока файл докачивается фоном; локальный путь доносится
+  /// отдельным событием MediaLocalReady и подменяет ту же часть.
   Future<void> _generateVideo({
     required Chat chat,
     required String prompt,
@@ -2016,6 +2077,22 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
           // не дожидаясь закрытия потока и финального save()
           // (старый симптом «результат появляется только после Настроек»).
           store.touch(chat);
+        } else if (ev is MediaLocalReady) {
+          // V8-video-show-immediately: фоновое скачивание завершилось —
+          // VideoPart по ссылке заменяется на VideoPart из локального
+          // файла в ТОЙ ЖЕ части (без дублей, без нового сообщения,
+          // без сброса jobId/снимка — снимок уже очищен GenCompleted).
+          final local = ev.localPath.trim();
+          if (local.isNotEmpty) {
+            for (int i = 0; i < reply.parts.length; i++) {
+              if (reply.parts[i] is VideoPart) {
+                reply.parts[i] = VideoPart.fromPath(local, cost: ev.cost);
+                // V7-2: подмена сразу перестраивает чат и галерею.
+                store.touch(chat);
+                break;
+              }
+            }
+          }
         } else if (ev is GenerationFailure) {
           // F1-retry-resume: различаем две принципиально разные ошибки.
           // 1) Транзиентная сетевая ошибка ОПРОСА (JobStatusUnknown):
@@ -2878,8 +2955,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                 icon: const Icon(Icons.tune_rounded),
                 onPressed: () {
                   // U1-settings-guard: фокус клавиатуры снимается ДО
-                  // навигации — закрытие клавиатуры не конкурирует с
-                  // разметкой нижней части SettingsScreen (тяжёлый
+                  // навигации — закрытие клавиатуры не конкурирует с разметкой нижней части SettingsScreen (тяжёлый
                   // RichMarkdown + sync каталога при открытии).
                   // U1-chat-pinch: щипок сбрасывается перед переходом.
                   FocusManager.instance.primaryFocus?.unfocus();
@@ -2923,7 +2999,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                       onResolutionChanged: (r) => _mediaResolution = r,
                       onQualityChanged: (q) => _mediaQuality = q,
                       // M1-manual-params-seed: seed из листа «Свои
-                      // параметры модели» — тот же канал, что duration.
+                      // параметры модели» — тот же канал, что и duration.
                       onSeedChanged: (s) => _mediaSeed = s,
                       // V7-3: панель сохранила override параметров —
                       // контроллер активной модели немедленно

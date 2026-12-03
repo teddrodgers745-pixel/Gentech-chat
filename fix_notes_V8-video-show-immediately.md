@@ -1,0 +1,13 @@
+НЕДОСТАЮЩИЕ ФАЙЛЫ: нет
+
+## Причина бага
+В AsyncJobExecutor._watch при res.isDone поток СИНХРОННО ждал ArtifactMaterializer.materializeVideo (таймаут 300 с, лимит 200 МБ) и только потом удалял запись из ActiveJobsStore и отдавал GenCompleted. Пока сервер уже completed, а файл качался — в чате висели 100% и пустое место, хотя видео уже готово и могло стримиться по ссылке (VideoPart.fromUrl — существующий путь, плеер умеет играть по URL).
+
+## Что изменено по слоям
+1. **Событие (generation_event.dart)**: добавлен `MediaLocalReady` (jobId, localPath, remoteUrl, cost) — донесение локального пути после фонового скачивания. Не ломает существующие потребители (все обрабатывают события через `is`-ветки, исчерпывающих switch над GenerationEvent нет).
+2. **Исполнитель (async_job_executor.dart)**: при res.isDone — запись ActiveJobsStore удаляется РОВНО ОДИН раз (до GenCompleted), затем GenProgress(100) и СРАЗУ GenCompleted с remoteUrl и стоимостью (res.cost — не теряется); materializeVideo запускается ФОНОМ (`_materializeInBackground`, try/catch — ошибка скачивания не роняет поток, локальный путь просто не появляется). Когда скачивание готово — `MediaLocalReady` (тот же jobId; без второго POST/задачи). Отмена во время фонового скачивания — тихий выход: поток не роняется, показанное видео не удаляется. Тот же порядок для ветки directUrl (мгновенная генерация). Механика опроса (интервал 5 с, 150 попыток, транзиентные ретраи, фатальные коды) НЕ тронута.
+3. **Чат (chat_screen.dart)**: живой путь `_generateVideo` — ветка `MediaLocalReady` заменяет VideoPart.fromUrl на VideoPart.fromPath В ТОЙ ЖЕ части того же сообщения (поиск первого VideoPart в reply, без дублей/нового сообщения/сброса снимка) + `store.touch` сразу перестраивает чат и галерею. Путь восстановления `handleRestoredJobEvent` — сообщение запоминается в `_videoMessagesByJob` при GenCompleted, `MediaLocalReady` → `_applyLocalVideoReady` подменяет часть на месте и сохраняет; фатальные ошибки чистят карту.
+4. **Тесты**: новый `test/v8_video_show_immediately_test.dart` покрывает V8-T-SHOWS-AT-ONCE (локальный HttpServer держит файл гейтом — GenCompleted приходит ДО отдачи файла), V8-T-SWAP-TO-LOCAL (MediaLocalReady + ArtifactRepository видит локальный путь + подмена через handleRestoredJobEvent), V8-T-FAIL-KEEPS-REMOTE (404 файла → ошибок нет, видео по ссылке, запись удалена), V8-T-NO-DOUBLE (1 POST, 1 опрос, стоимость не null).
+
+## Как проверить живым тестом
+`flutter test test/v8_video_show_immediately_test.dart` — сервер на localhost отдаёт completed мгновенно, файл — только после открытия гейта: тесты доказывают, что GenCompleted (видео по ссылке) приходит при ещё идущем скачивании, а MediaLocalReady — после. Полный набор: `flutter test` (CI).

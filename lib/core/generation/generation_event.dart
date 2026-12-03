@@ -65,7 +65,7 @@ class SourcesReceived extends GenerationEvent {
 }
 
 /// Генерация завершена ошибкой; текст готов для показа пользователю.
-/// Прилетает последним событием, после него поток закрывается.
+/// Прилетает последним событием, после неё поток закрывается.
 class GenerationFailure extends GenerationEvent {
   final GenError error;
 
@@ -132,4 +132,34 @@ class GenCompleted extends GenerationEvent {
     this.cost,
     this.kind = '',
   });
+}
+
+/// V8-video-show-immediately: локальный файл готов после ФОНОВОГО
+/// скачивания. Чат подменяет VideoPart.fromUrl на VideoPart.fromPath
+/// в ТОЙ ЖЕ части ТОГО ЖЕ сообщения (без дублей, без нового сообщения,
+/// без сброса jobId/снимка). Стоимость повторно не списывается и не
+/// пересчитывается — она уже была в первом GenCompleted; поле [cost]
+/// донесено, чтобы замена части не потеряла строку стоимости.
+/// После сбоя/таймаута скачивания событие НЕ приходит — видео остаётся
+/// играемым по ссылке.
+class MediaLocalReady extends GenerationEvent {
+  final String jobId;
+  final String localPath;
+
+  /// Ссылка, по которой видео было показано в GenCompleted
+  /// (для сопоставления на стороне потребителя).
+  final String remoteUrl;
+
+  /// Та же стоимость, что и в соответствующем GenCompleted.
+  final MessageCost? cost;
+
+  const MediaLocalReady({
+    required this.jobId,
+    required this.localPath,
+    this.remoteUrl = '',
+    this.cost,
+  });
+
+  @override
+  String toString() => 'MediaLocalReady($jobId)';
 }
