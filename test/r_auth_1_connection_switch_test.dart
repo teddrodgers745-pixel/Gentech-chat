@@ -57,6 +57,20 @@
 //     токен стирался ещё на чтении. RouterAI-токен обязан иметь форму
 //     'sk-...' (дефис) — это уже было верно. Токены приведены к
 //     каноническим формам обоих хранилищ.
+//
+// R-AUTH-1-fix2-analyze (лог CI run 47549462925, шаг 9 Analyze Code,
+// HEAD f4f1ef3): единственная error-пара анализатора —
+//  1) :222:33 invalid_override — «'_FakeHttpClientRequest.done'
+//     ('Future<HttpClientRequest> Function()') isn't a valid override
+//     of 'HttpClientRequest.done' ('Future<HttpClientResponse>
+//     Function()')»;
+//  2) :222:41 return_of_invalid_type — «A value of type
+//     'Future<HttpClientResponse>' can't be returned from the function
+//     'done' because it has a return type of 'Future<HttpClientRequest>'».
+// В dart:io HttpClientRequest.done объявлен как
+// `Future<HttpClientResponse> get done` — тип геттера фейка приведён
+// к интерфейсу (close() фейка уже возвращает Future<HttpClientResponse>).
+// Логика тестов не менялась.
 
 import 'dart:async';
 import 'dart:convert';
@@ -218,8 +232,11 @@ class _FakeHttpClientRequest implements HttpClientRequest {
   @override
   Future<HttpClientResponse> close() => handler(method, _uri, _buffer);
 
+  // R-AUTH-1-fix2-analyze: интерфейс dart:io объявляет
+  // `Future<HttpClientResponse> get done` — прежний тип фейка
+  // (Future<HttpClientRequest>) был invalid_override.
   @override
-  Future<HttpClientRequest> get done => close();
+  Future<HttpClientResponse> get done => close();
 
   @override
   Future<void> flush() async {}
