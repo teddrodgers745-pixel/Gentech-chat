@@ -598,10 +598,15 @@ class ChatService {
   /// провайдер по умолчанию старого слоя), поэтому Polza-классификация
   /// по адаптеру одному доверять нельзя — тот же паттерн двойной
   /// проверки «адаптер || URL» применён в AsyncJobExecutor._createJob.
-  /// Из-за этого обработчик 401 в [_round] для routerai-адреса заходил
-  /// в Polza-ветку и звал polzaAuth.logout() вместо routerAiAuth
-  /// .logout(): протухший RouterAI-токен оставался в состоянии
-  /// authenticated, а ошибки 401 не закрывали сессию RouterAI.
+  /// Классификация важна и вне 401-обработчика: «provider: {sort}»,
+  /// «web_search_options», «plugins: web» и блок reasoning —
+  /// Polza-специфичные поля, отправлять их RouterAI нельзя.
+  ///
+  /// R-AUTH-1-fix3-runtests (лог CI run 47553875816): классификация
+  /// heal1 сохранена, но настоящая причина падения T-ROTATE была другой —
+  /// catch вокруг `yield*` вообще не исполнялся (см. комментарий
+  /// в [_round]), поэтому перестановка веток внутри catch не могла
+  /// изменить результат.
   static bool _isRouterAi(String baseUrl) =>
       baseUrl.trim().toLowerCase().contains('routerai.ru');
 
@@ -891,8 +896,29 @@ class ChatService {
     // Автоматических повторов после 400 больше нет: распознанный
     // параметр (в том числе tools или reasoning) не удаляется молча,
     // ошибка 400 показывается пользователю как есть.
+    //
+    // R-AUTH-1-fix3-runtests (лог CI run 47553875816, шаг 10 Run tests,
+    // единственное падение R-AUTH-1-T-ROTATE :511: «Expected: false /
+    // Actual: <true> — протухший токен не остаётся в состоянии
+    // authenticated»). Раунд потребляется через `await for`, а не через
+    // `yield*`. Семантика Dart: `yield* s` компилируется в
+    // `controller.addStream(s, cancelOnError: false)` — ошибка
+    // делегируемого потока доставляется слушателю КАК СОБЫТИЕ, минуя
+    // тело генератора (dart-lang/sdk #52464,
+    // `_AsyncStarStreamController.addStream`). Поэтому обёртка
+    // `try { yield* _roundOnce(...) } on ChatServiceException` не
+    // исполнялась НИКОГДА: обработчик 401 был мёртвым кодом, OAuth-сессия
+    // при 401 не закрывалась, и протухший токен оставался authenticated
+    // в момент доставки ошибки в чат. Именно поэтому heal1 (перестановка
+    // веток внутри никогда не исполнявшегося catch) не изменил результат
+    // ни на бит. `await for` в противоположность yield* БРОСАЕТ ошибку
+    // потока в тело генератора (документированная семантика await-for:
+    // «the error is thrown by the loop»): catch гарантированно
+    // исполняется, и `rethrow` отдаёт ошибку потребителю только ПОСЛЕ
+    // завершения `await logout()` — пользователь видит карточку AuthError
+    // (401) при уже закрытой сессии.
     try {
-      yield* _roundOnce(
+      await for (final chunk in _roundOnce(
         baseUrl: baseUrl,
         apiKey: apiKey,
         model: model,
@@ -902,7 +928,9 @@ class ChatService {
         reasoningEffort: reasoningEffort,
         tools: tools,
         holder: holder,
-      );
+      )) {
+        yield chunk;
+      }
     } on ChatServiceException catch (e) {
       // R-AUTH-1-switch: 401 у активного провайдера закрывает его
       // OAuth-сессию (ротация ключа в личном кабинете убивает старый
@@ -912,10 +940,7 @@ class ChatService {
       // карточку AuthError (401).
       //
       // R-AUTH-1-switch-heal1: RouterAI проверяется ПЕРВЫМ — по адресу,
-      // без зависимости от старого адаптера (см. [_isPolza]): раньше
-      // routerai-адрес классифицировался как Polza, и 401 от RouterAI
-      // логаутил Polza-сессию, оставляя протухший RouterAI-токен
-      // в authenticated (R-AUTH-1-T-ROTATE).
+      // без зависимости от старого адаптера (см. [_isPolza]).
       if (e.statusCode == 401 && !_wasCancelled) {
         if (_isRouterAi(baseUrl)) {
           debugPrint('[auth] routerai 401: logout, нужен повторный вход');
