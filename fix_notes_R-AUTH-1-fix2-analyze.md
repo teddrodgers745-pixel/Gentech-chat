@@ -1,25 +1,28 @@
 НЕДОСТАЮЩИЕ ФАЙЛЫ: нет
 
-## Диагноз (строго из логов)
+R-AUTH-1-fix2-analyze-heal1 (лог CI run 47553047195, шаг 10 Run tests — единственное
+падение R-AUTH-1-T-ROTATE, строка 511: «Expected: false / Actual: <true>» —
+«протухший токен не остаётся в состоянии authenticated»).
 
-**а) Analyze (run 47549462925, шаг 9 «Analyze Code», HEAD f4f1ef3)** — единственная error-пара на одной строке:
-- `test/r_auth_1_connection_switch_test.dart:222:33 • invalid_override`: «'_FakeHttpClientRequest.done' ('Future<HttpClientRequest> Function()') isn't a valid override of 'HttpClientRequest.done' ('Future<HttpClientResponse> Function()')»
-- `test/r_auth_1_connection_switch_test.dart:222:41 • return_of_invalid_type`: «A value of type 'Future<HttpClientResponse>' can't be returned from the function 'done' because it has a return type of 'Future<HttpClientRequest>'»
+Трассировка: исключение с statusCode 401 дошло до теста (предыдущие expect
+isA<ChatServiceException> и statusCode == 401 прошли), значит обработчик 401
+в ChatService._round исполнялся; routerAiAuth.logout() состояние меняет
+синхронно до любых await — оставаться authenticated он мог только если
+ветка RouterAI не выполнялась. Причина: ChatService._isPolza классифицировал
+адрес routerai.ru как Polza через старый fallback-слой
+ModelCatalogAdapter.providerIdFromBaseUrl (написан до появления RouterAI,
+по умолчанию отдаёт 'polza'; тот же паттерн «адаптер || URL» страхуется
+URL-проверкой в AsyncJobExecutor._createJob) — 401-обработчик заходил в
+Polza-ветку и звал polzaAuth.logout(), протухший RouterAI-токен оставался
+в authenticated.
 
-Причина: в dart:io `HttpClientRequest.done` объявлен как `Future<HttpClientResponse> get done`, а фейк запроса после правки resume63 (+13 строк) объявил геттер `Future<HttpClientRequest> get done => close();`. Остальные 13 позиций лога — info (prefer_const_constructors в i2/v8-тестах), шаг выполняется с `--no-fatal-infos` и на них не падает — не тронуты.
-
-**б) Исходный сбой Run tests (run 47547435485, HEAD 7b82117)**: оба новых теста падали на ПЕРВОМ expect сразу после восстановления сессий:
-- R-AUTH-1-T-SWITCH (:391 @ 7b82117): `expect(polzaAuth.isAuthenticated, isTrue)` — «Expected: true / Actual: <false>»;
-- R-AUTH-1-T-ROTATE (:451 @ 7b82117): `expect(routerAiAuth.isAuthenticated, isTrue)` — «Expected: true / Actual: <false>».
-
-Причины (проверены по фактическому коду lib/core/storage.dart и lib/core/auth/polza_auth_service.dart @ 7b82117): harness не вызывал `storage.init()` (`Storage._prefs` присваивается ТОЛЬКО в init(); без него `setString` молча возвращает false и ничего не пишет, `getString` всегда null — токены не попадают в хранилище, сессии не восстанавливаются) и Polza-токен записывался в форме `pza-...` вместо канонической `pza_...` (SecureTokenStore.readAccessToken стирает токены без префикса `pza_`; RouterAI-канон `sk-...` был верен).
-
-## Что изменено
-- `test/r_auth_1_connection_switch_test.dart` — ТОЛЬКО строка геттера `done` фейка `HttpClientRequest`: тип возврата `Future<HttpClientRequest>` -> `Future<HttpClientResponse>` (точный тип интерфейса dart:io; `close()` фейка уже возвращает `Future<HttpClientResponse>`). Ни одной проверки, ни одного expect, ни продакшен-файла не тронуто.
-- Фикс исходного сбоя Run tests (`await storage.init()` в `_resetState` + канонические формы токенов `pza_`/`sk-`) уже присутствует в текущем файле @ f4f1ef3 — сохранён дословно, приёмка T-SWITCH / T-ROTATE / T-GREEN не менялась.
-
-## Как проверить живым тестом
-CI-цепочка: шаг 9 Analyze Code — 0 error; шаг 10 Run tests:
-- `R-AUTH-1-T-SWITCH`: две восстановленные сессии (pza_/sk-) -> `routerAiAuth.applyToSettings()` -> `effectiveConfig().baseUrl == https://routerai.ru/api/v1`, `apiKey == routerAiAuth.accessToken`, модель `deepseek/deepseek-chat` сохранена в пресет, `ActiveModelController.catalogConnectionIdForTest() == 'routerai'` до и после `syncModel`.
-- `R-AUTH-1-T-ROTATE`: `sendMessage` через routerai.ru получает HTTP 401 от фейка -> `ChatServiceException.statusCode == 401`, `routerAiAuth.isAuthenticated == false`, `accessToken` пуст, `routerai_secure_access_token_v1` удалён из хранилища, `settings.apiKey` пуст.
-- `R-AUTH-1-T-GREEN`: остальные тесты набора зелёные (правка касается только тестового фейка, продакшен не задет).
+Правка (только lib/services/chat_service.dart, логика тестов не менялась):
+1) _isRouterAi объявлен источником правды по адресу и объявлен до _isPolza;
+2) _isPolza исключает routerai.ru ЯВНО (!_isRouterAi && ...);
+3) в обработчике 401 ветка RouterAI проверяется первой — маршрутизация
+   logout не зависит от старого адаптера. Побочные эффекты правки: для
+   routerai-запросов больше не отправляются Polza-специфичные поля
+   («provider: {sort}», «web_search_options», «plugins: web», «reasoning»),
+   что соответствует контрактам и не затрагивает ни один существующий тест
+   (все они используют Polza-URL, для которых _isPolza не изменился).
+TEMP-DIAG-UNMODIFIABLE не затронут.

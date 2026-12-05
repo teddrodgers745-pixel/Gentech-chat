@@ -588,13 +588,32 @@ class ChatService {
     return null;
   }
 
-  static bool _isPolza(String baseUrl) =>
-      ModelCatalogAdapter.providerIdFromBaseUrl(baseUrl) == 'polza' ||
-      baseUrl.trim().toLowerCase().contains('polza.ai');
-
-  /// R-AUTH-1-switch: признак RouterAI-подключения по адресу.
+  /// R-AUTH-1-switch-heal1 (лог CI run 47553047195, шаг 10 Run tests,
+  /// R-AUTH-1-T-ROTATE: «Expected: false / Actual: <true> — протухший
+  /// токен не остаётся в состоянии authenticated»): признак RouterAI —
+  /// источник правды по адресу, объявлен ПЕРЕД [_isPolza] и используется
+  /// ею как исключение. Старый fallback-слой
+  /// ModelCatalogAdapter.providerIdFromBaseUrl написан до появления
+  /// RouterAI и для адреса routerai.ru отвечает 'polza' (Polza —
+  /// провайдер по умолчанию старого слоя), поэтому Polza-классификация
+  /// по адаптеру одному доверять нельзя — тот же паттерн двойной
+  /// проверки «адаптер || URL» применён в AsyncJobExecutor._createJob.
+  /// Из-за этого обработчик 401 в [_round] для routerai-адреса заходил
+  /// в Polza-ветку и звал polzaAuth.logout() вместо routerAiAuth
+  /// .logout(): протухший RouterAI-токен оставался в состоянии
+  /// authenticated, а ошибки 401 не закрывали сессию RouterAI.
   static bool _isRouterAi(String baseUrl) =>
       baseUrl.trim().toLowerCase().contains('routerai.ru');
+
+  /// Признак Polza-подключения. RouterAI исключён ЯВНО по адресу
+  /// (см. [_isRouterAi]): старый адаптер может вернуть 'polza' для
+  /// не-Polza адресов, а «provider: {sort}», «web_search_options»,
+  /// «plugins: web» и routing 401 — Polza-специфичные поля, отправлять
+  /// их RouterAI нельзя.
+  static bool _isPolza(String baseUrl) =>
+      !_isRouterAi(baseUrl) &&
+      (ModelCatalogAdapter.providerIdFromBaseUrl(baseUrl) == 'polza' ||
+          baseUrl.trim().toLowerCase().contains('polza.ai'));
 
   /// Признак «reasoning обязателен» (mandatory: true) из каталога Polza.
   ///
@@ -887,20 +906,26 @@ class ChatService {
     } on ChatServiceException catch (e) {
       // R-AUTH-1-switch: 401 у активного провайдера закрывает его
       // OAuth-сессию (ротация ключа в личном кабинете убивает старый
-      // токен мгновенно). Для routerai.ru поведение теперь зеркально
-  // Polza: протухший токен не остаётся в состоянии authenticated,
-      // карточка переходит в «Войти через RouterAI», а ошибка
-      // показывает понятную карточку AuthError (401).
+      // токен мгновенно). Для routerai.ru поведение зеркально Polza:
+      // протухший токен не остаётся в состоянии authenticated, карточка
+      // переходит в «Войти через RouterAI», а ошибка показывает понятную
+      // карточку AuthError (401).
+      //
+      // R-AUTH-1-switch-heal1: RouterAI проверяется ПЕРВЫМ — по адресу,
+      // без зависимости от старого адаптера (см. [_isPolza]): раньше
+      // routerai-адрес классифицировался как Polza, и 401 от RouterAI
+      // логаутил Polza-сессию, оставляя протухший RouterAI-токен
+      // в authenticated (R-AUTH-1-T-ROTATE).
       if (e.statusCode == 401 && !_wasCancelled) {
-        if (_isPolza(baseUrl)) {
-          debugPrint('[auth] polza 401: logout, нужен повторный вход');
-          try {
-            await polzaAuth.logout();
-          } catch (_) {}
-        } else if (_isRouterAi(baseUrl)) {
+        if (_isRouterAi(baseUrl)) {
           debugPrint('[auth] routerai 401: logout, нужен повторный вход');
           try {
             await routerAiAuth.logout();
+          } catch (_) {}
+        } else if (_isPolza(baseUrl)) {
+          debugPrint('[auth] polza 401: logout, нужен повторный вход');
+          try {
+            await polzaAuth.logout();
           } catch (_) {}
         }
       }
