@@ -349,7 +349,12 @@ class _RouterAiAuthSectionState extends State<RouterAiAuthSection> {
   }
 
   Widget _buildAuthed(BuildContext context, Palette p) {
-    final isActive = settings.baseUrl.trim() ==
+    // R-AUTH-1-switch: признак «активно в чате» берётся из effectiveConfig()
+    // — фактического маршрута запросов. При двух живых сессиях выбор
+    // провайдера определяется settings.baseUrl (см. effectiveConfig),
+    // поэтому бейдж и кнопка «Использовать в чате» обязаны отражать именно
+    // его, а не сырые настройки.
+    final isActive = effectiveConfig().baseUrl.trim() ==
         RouterAiAuthService.routeraiBaseUrl;
     final busy = routerAiAuth.isLoadingBalance || _refreshing;
     return Column(
@@ -382,6 +387,10 @@ class _RouterAiAuthSectionState extends State<RouterAiAuthSection> {
                         ),
                       ),
                       _badge('Подключено', RouterAiAuthSection._ok, p),
+                      // R-AUTH-1-switch: бейдж показывает, что запросы
+                      // фактически уходят через RouterAI.
+                      if (isActive)
+                        _badge('Активно в чате', RouterAiAuthSection._ok, p),
                     ],
                   ),
                   const SizedBox(height: 2),

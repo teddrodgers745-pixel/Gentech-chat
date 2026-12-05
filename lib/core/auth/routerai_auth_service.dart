@@ -54,6 +54,11 @@ class RouterAiAccountInfo {
 }
 
 /// Хранилище OAuth-ключа RouterAI (ключ формата sk-...).
+///
+/// R-AUTH-1-switch: хранение ключей раздельное и остаётся раздельным —
+/// ключ RouterAI живёт под 'routerai_secure_access_token_v1', ключ Polza
+/// под 'polza_secure_access_token_v1' (SecureTokenStore Polza-сервиса),
+/// ручной ключ — 'apiKey'. Ничего не смешивается и не переезжает.
 class RouterAiTokenStore {
   static const String _kAccessKey = 'routerai_secure_access_token_v1';
   static const String _kAccountKey = 'routerai_account_info_v1';
@@ -333,7 +338,7 @@ class RouterAiAuthService extends ChangeNotifier {
   <style>
     body { background:#1B1A19; color:#F5F2EB; font-family:system-ui,sans-serif;
            display:flex; align-items:center; justify-content:center;
-           height:100vh; margin:0; text-align:center; }
+           height:vh; margin:0; text-align:center; }
     .card { background:#262422; padding:32px; border-radius:24px;
             border:1px solid #3D3935; max-width:380px; }
     h2 { color:#D99A6C; margin-top:0; }
@@ -610,6 +615,14 @@ class RouterAiAuthService extends ChangeNotifier {
   }
 
   /// Прописывает URL, ключ RouterAI и модель в активные настройки.
+  ///
+  /// R-AUTH-1-switch: settings.baseUrl — точка правды активного
+  /// подключения (effectiveConfig() выбирает провайдера по ней), поэтому
+  /// здесь адрес routerai.ru/api/v1 записывается всегда. Системный
+  /// дефолтный пресет синхронизируется с новым подключением: его
+  /// адрес и ключ обновляются, чтобы совпадать с фактическим маршрутом
+  /// запросов (модель системного пресета не трогается — она уже
+  /// синхронизирована в setConnection).
   void applyToSettings() {
     final token = _accessToken;
     if (token == null || token.isEmpty) return;
@@ -619,16 +632,31 @@ class RouterAiAuthService extends ChangeNotifier {
       key: token,
       mdl: currentModel.isEmpty ? defaultModel : currentModel,
     );
+    try {
+      final pr = presets.byId(PresetStore.defaultPresetId);
+      if (pr != null) {
+        pr.baseUrl = routeraiBaseUrl;
+        pr.apiKey = token;
+        unawaited(presets.upsert(pr));
+      }
+    } catch (_) {}
   }
 
-  /// A6-oauth-live-refresh: обновление данных аккаунта RouterAI при
-  /// ручном нажатии и при открытии настроек. Метод ВСЕГДА идёт в сеть:
-  /// RouterAI не документирует эндпоинт баланса (аналог /v2/balance),
-  /// поэтому живость сессии подтверждается задокументированным запросом
-  /// GET /api/v1/models с текущим ключом; при успешном ответе обновляется
-  /// метка времени аккаунта. Флаг загрузки выставляется с
-  /// notifyListeners() в начале и гарантированно снимается в finally;
-  /// повторный вызов, пока предыдущий не завершился, подавляется.
+  /// A6-oauth-live-refresh + R-AUTH-1-switch: обновление данных аккаунта
+  /// RouterAI при ручном нажатии и при открытии настроек.
+  ///
+  /// Проверку ЖИВОСТИ ключа нельзя строить на GET /api/v1/models: это
+  /// публичный каталог, он отдаёт 200 без ключа. Документация RouterAI
+  /// выделяет обычному ключу (sk-...) только вызовы моделей, а управление
+  /// ключами (/api/v1/keys/*) доступно лишь мастер-ключу — приложению
+  /// мастер-ключ не нужен и не хранится. Поэтому живость сессии
+  /// подтверждается РЕАКТИВНО по HTTP 401 от реальных запросов
+  /// (ChatService._round), а здесь дополнительно: если каталог всё же
+  /// ответил 401/403 — токен протух (перевыпущен в личном кабинете),
+  /// сессия закрывается сразу. Успешный ответ обновляет метку времени
+  /// аккаунта. Флаг загрузки выставляется с notifyListeners() в начале
+  /// и гарантированно снимается в finally; повторный вызов, пока
+  /// предыдущий не завершился, подавляется.
   Future<void> refreshAccountStatus() async {
     final token = _accessToken;
     if (token == null || token.isEmpty) return;
@@ -649,6 +677,12 @@ class RouterAiAuthService extends ChangeNotifier {
         ),
       );
       final status = res.statusCode ?? 0;
+      if (status == 401 || status == 403) {
+        debugPrint('[RouterAiAuth] refresh: ключ не принят (HTTP $status) '
+            '— закрываем сессию');
+        await logout();
+        return;
+      }
       if (status >= 200 && status < 300) {
         final updated = RouterAiAccountInfo(
           userId: _account?.userId ?? '',

@@ -182,24 +182,46 @@ class _ConnectionModelsPanelState extends State<ConnectionModelsPanel> {
     }
   }
 
+  /// R-AUTH-1-switch: если карточка принадлежит авторизованному
+  /// OAuth-подключению, которое сейчас НЕ активно, — активируем его
+  /// (applyToSettings() записывает адрес и ключ в настройки; при двух
+  /// сессиях effectiveConfig() выбирает провайдера по settings.baseUrl).
+  /// Возвращает true, если после активации effectiveConfig() совпал
+  /// с этой карточкой.
+  bool _activateOwningConnection() {
+    final cid = widget.connectionId.trim();
+    if (cid == 'polza' && polzaAuth.isAuthenticated) {
+      polzaAuth.applyToSettings();
+    } else if (cid == 'routerai' && routerAiAuth.isAuthenticated) {
+      routerAiAuth.applyToSettings();
+    } else {
+      return false;
+    }
+    return _matchesEffectiveConnection(effectiveConfig());
+  }
+
   /// ЧЧ:ММ:СС для строки статуса.
   static String _formatTime(DateTime t) =>
       '${t.hour.toString().padLeft(2, '0')}:'
       '${t.minute.toString().padLeft(2, '0')}:'
       '${t.second.toString().padLeft(2, '0')}';
 
-  /// Не меняем глобальное подключение в обход активного пресета или OAuth:
-  /// это могло показать модель одной панели и отправить её через другую
-  /// пару адрес/ключ. При несовпадении пользователь сначала выбирает
-  /// подходящее подключение в настройках.
   Future<void> _pickModel(String v) async {
     if (!_matchesEffectiveConnection(effectiveConfig())) {
-      setState(() {
-        _selectionError =
-            'Выберите в настройках профиль с этим адресом и ключом. '
-            'Модель не изменена.';
-      });
-      return;
+      // R-AUTH-1-switch: вместо ошибки «выберите профиль» — если модель
+      // выбирается под авторизованным OAuth-подключением, оно активируется
+      // автоматически, и выбранная модель сохраняется. Ошибка остаётся
+      // только для ручных подключений с неполным/чужим профилем.
+      if (_activateOwningConnection()) {
+        if (mounted) setState(() => _selectionError = null);
+      } else {
+        setState(() {
+          _selectionError =
+              'Выберите в настройках профиль с этим адресом и ключом. '
+              'Модель не изменена.';
+        });
+        return;
+      }
     }
 
     setState(() => _selectionError = null);

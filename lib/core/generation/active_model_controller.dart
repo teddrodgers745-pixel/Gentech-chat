@@ -5,7 +5,6 @@ import 'package:flutter/foundation.dart';
 import '../../app_state.dart';
 import '../../services/chat_service.dart';
 import '../auth/polza_auth_service.dart';
-// ignore: unused_import
 import '../auth/routerai_auth_service.dart';
 import '../catalog/catalog_entry.dart';
 import '../catalog/provider_catalog_service.dart';
@@ -491,48 +490,48 @@ class ActiveModelController extends ChangeNotifier {
     return lower.contains('sonar');
   }
 
-  /// Идентификатор подключения для [ProviderCatalogService.lookup] —
-  /// собранный так же, как в _collectConnections каталога:
-  /// 'preset:<id>' для активного пресета с заполненными адресом и ключом,
-  /// 'polza' для активной Polza-сессии, 'global' для общих настроек.
-  /// null — активное подключение не определено.
+  /// Идентификатор подключения для [ProviderCatalogService.lookup].
+  ///
+  /// R-AUTH-1-switch: резолв согласован с [effectiveConfig] — каталог
+  /// берётся ТОГО провайдера, куда реально уйдёт запрос. Раньше
+  /// контроллер собирал пару адрес/ключ из пресета и настроек независимо
+  /// от effectiveConfig(): после переключения подключения (settings.baseUrl
+  /// -> routerai.ru) контроллер продолжал резолвить модель из каталога
+  /// 'polza' по застоявшемуся адресу системного пресета. Теперь пара
+  /// адрес/ключ читается из effectiveConfig() и сравнивается с реквизитами
+  /// активного пресета ('preset:<id>'), адрес провайдера даёт 'polza' /
+  /// 'routerai', пустая пара — OAuth-сессия, иначе 'global'.
   String? _catalogConnectionId() {
+    final cfg = effectiveConfig();
+    final url = cfg.baseUrl.trim();
+    final key = cfg.apiKey.trim();
     final pr = _presetController.active;
-    if (pr != null &&
+    final presetFull = pr != null &&
         pr.id != PresetStore.defaultPresetId &&
         pr.baseUrl.trim().isNotEmpty &&
-        pr.apiKey.trim().isNotEmpty) {
+        pr.apiKey.trim().isNotEmpty;
+    if (presetFull &&
+        url == pr.baseUrl.trim() &&
+        key == pr.apiKey.trim()) {
       return 'preset:${pr.id}';
     }
-    final polzaKey = polzaAuth.isAuthenticated
-        ? polzaAuth.accessToken.trim()
-        : '';
-    final url = pr?.baseUrl.trim().isNotEmpty == true
-        ? pr!.baseUrl.trim()
-        : settings.baseUrl.trim();
-    final key = pr?.apiKey.trim().isNotEmpty == true
-        ? pr!.apiKey.trim()
-        : settings.apiKey.trim();
     if (url.isEmpty || key.isEmpty) {
-      if (polzaKey.isNotEmpty) return 'polza';
+      // Подключение не заполнено: если жива OAuth-сессия — её каталог.
+      if (polzaAuth.isAuthenticated) return 'polza';
+      if (routerAiAuth.isAuthenticated) return 'routerai';
       return null;
     }
     // Определение подключения по адресу провайдера: polza.ai -> 'polza',
     // routerai -> 'routerai' — каталог того же провайдера, что и запрос.
-    if (url.contains('polza.ai')) return 'polza';
-    if (url.contains('routerai')) return 'routerai';
-    if (polzaKey.isNotEmpty &&
-        key == polzaKey &&
-        url == PolzaAuthService.polzaBaseUrl) {
-      return 'polza';
-    }
-    if (pr != null &&
-        pr.baseUrl.trim().isNotEmpty &&
-        pr.apiKey.trim().isNotEmpty) {
-      return 'preset:${pr.id}';
-    }
+    final lower = url.toLowerCase();
+    if (lower.contains('polza.ai')) return 'polza';
+    if (lower.contains('routerai')) return 'routerai';
     return 'global';
   }
+
+  /// R-AUTH-1-switch: тестовый доступ к резолву подключения каталога.
+  @visibleForTesting
+  String? catalogConnectionIdForTest() => _catalogConnectionId();
 
   /// Кандидаты идентификаторов для поиска параметров: нормализованный id,
   /// сырой id и id без префикса провайдера.

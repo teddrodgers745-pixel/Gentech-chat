@@ -9,6 +9,7 @@ import 'package:http/http.dart' as http;
 
 import '../app_state.dart';
 import '../core/auth/polza_auth_service.dart';
+import '../core/auth/routerai_auth_service.dart';
 import '../core/generation/search_capability_resolver.dart';
 // ignore: unused_import
 import '../core/models/message_part.dart';
@@ -591,6 +592,10 @@ class ChatService {
       ModelCatalogAdapter.providerIdFromBaseUrl(baseUrl) == 'polza' ||
       baseUrl.trim().toLowerCase().contains('polza.ai');
 
+  /// R-AUTH-1-switch: признак RouterAI-подключения по адресу.
+  static bool _isRouterAi(String baseUrl) =>
+      baseUrl.trim().toLowerCase().contains('routerai.ru');
+
   /// Признак «reasoning обязателен» (mandatory: true) из каталога Polza.
   ///
   /// Прокидывается из ActiveModelController (reasoningNoneAllowed) при
@@ -880,13 +885,24 @@ class ChatService {
         holder: holder,
       );
     } on ChatServiceException catch (e) {
-      if (e.statusCode == 401 &&
-          !_wasCancelled &&
-          baseUrl.trim().toLowerCase().contains('polza.ai')) {
-        debugPrint('[auth] polza 401: logout, нужен повторный вход');
-        try {
-          await polzaAuth.logout();
-        } catch (_) {}
+      // R-AUTH-1-switch: 401 у активного провайдера закрывает его
+      // OAuth-сессию (ротация ключа в личном кабинете убивает старый
+      // токен мгновенно). Для routerai.ru поведение теперь зеркально
+  // Polza: протухший токен не остаётся в состоянии authenticated,
+      // карточка переходит в «Войти через RouterAI», а ошибка
+      // показывает понятную карточку AuthError (401).
+      if (e.statusCode == 401 && !_wasCancelled) {
+        if (_isPolza(baseUrl)) {
+          debugPrint('[auth] polza 401: logout, нужен повторный вход');
+          try {
+            await polzaAuth.logout();
+          } catch (_) {}
+        } else if (_isRouterAi(baseUrl)) {
+          debugPrint('[auth] routerai 401: logout, нужен повторный вход');
+          try {
+            await routerAiAuth.logout();
+          } catch (_) {}
+        }
       }
       rethrow;
     }

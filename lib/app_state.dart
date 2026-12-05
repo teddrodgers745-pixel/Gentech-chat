@@ -58,6 +58,20 @@ EffectiveConfig effectiveConfig() {
       polzaAuth.isAuthenticated ? polzaAuth.accessToken.trim() : '';
   final polzaUrl = PolzaAuthService.polzaBaseUrl;
 
+  final routerKey =
+      routerAiAuth.isAuthenticated ? routerAiAuth.accessToken.trim() : '';
+  final routerUrl = RouterAiAuthService.routeraiBaseUrl;
+
+  // R-AUTH-1-switch: точка правды активного подключения — settings.baseUrl
+  // (её записывают кнопка «Использовать в чате» и ручной ввод). Если обе
+  // OAuth-сессии живы, а адрес указывает на routerai.ru — работает RouterAI;
+  // иначе — Polza. Раньше Polza-ветка стояла первой и всегда перебивала
+  // RouterAI: кнопка «Использовать в чате» не переключала фактический
+  // маршрут запросов.
+  final settingsUrl = settings.baseUrl.trim().toLowerCase();
+  final routerRequested =
+      routerKey.isNotEmpty && settingsUrl.contains('routerai.ru');
+
   final pr = presets.active;
   // Фикс 401 (часть 2): при активной сессии Polza AI живой OAuth-токен
   // (polzaAuth.accessToken) имеет приоритет над settings.apiKey и ключом
@@ -89,6 +103,28 @@ EffectiveConfig effectiveConfig() {
         temperature: activePreset.temperature,
       );
     }
+    // R-AUTH-1-switch: обе сессии авторизованы, пользователь явно активировал
+    // RouterAI — подключение целиком из RouterAI-сессии (ключ sk-... +
+    // Base URL routerai.ru/api/v1), модель и поведение — из активного
+    // пресета либо настроек.
+    if (routerRequested) {
+      assert(() {
+        debugPrint(
+          '[auth] effectiveConfig: Polza и RouterAI авторизованы, '
+          'активен RouterAI (settings.baseUrl -> routerai.ru)',
+        );
+        return true;
+      }());
+      return EffectiveConfig(
+        baseUrl: routerUrl,
+        apiKey: routerKey,
+        model: (pr?.model ?? settings.model).trim(),
+        systemPrompt:
+            isUserPreset ? pr.systemPrompt : settings.systemPrompt,
+        stream: pr?.stream ?? true,
+        temperature: isUserPreset ? pr.temperature : null,
+      );
+    }
     // Пользователь залогинен в Polza AI и пресет не указывает явно на
     // RouterAI: подключение целиком из Polza-сессии (токен + Base URL),
     // модель и поведение — из активного пресета, как раньше.
@@ -117,8 +153,6 @@ EffectiveConfig effectiveConfig() {
     // подключение целиком из RouterAI-сессии (ключ sk-... + Base URL
     // routerai.ru/api/v1), модель и поведение — из активного пресета
     // либо настроек, как в Polza-ветке.
-    final routerKey = routerAiAuth.accessToken.trim();
-    final routerUrl = RouterAiAuthService.routeraiBaseUrl;
     final isUserPreset = pr != null && pr.id != PresetStore.defaultPresetId;
     assert(() {
       debugPrint(
