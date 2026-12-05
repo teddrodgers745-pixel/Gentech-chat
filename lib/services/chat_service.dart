@@ -13,6 +13,7 @@ import '../core/auth/routerai_auth_service.dart';
 import '../core/generation/search_capability_resolver.dart';
 // ignore: unused_import
 import '../core/models/message_part.dart';
+import '../core/models/model_id_normalizer.dart';
 import '../core/models/tool_media.dart';
 import '../core/providers/heuristic_rules.dart';
 import '../core/providers/model_catalog_adapter.dart';
@@ -607,6 +608,14 @@ class ChatService {
   /// catch вокруг `yield*` вообще не исполнялся (см. комментарий
   /// в [_round]), поэтому перестановка веток внутри catch не могла
   /// изменить результат.
+  ///
+  /// R-CHAT-1-provider-search: классификация расширена — RouterAI
+  /// принимает СВОЙ серверный инструмент поиска {'type':
+  /// 'routerai:web_search'} (имя сверено с доками RouterAI,
+  /// routerai.ru/docs/guides/overview/plugins/web-search), СВОЙ блок
+  /// reasoning в OpenRouter-совместимом формате {"reasoning": {"effort":
+  /// ...}} и НЕ принимает «provider: {sort}» и legacy 'web_search' —
+  /// для них RouterAI явно исключён и из [_isPolza], и из legacy-пути.
   static bool _isRouterAi(String baseUrl) =>
       baseUrl.trim().toLowerCase().contains('routerai.ru');
 
@@ -619,6 +628,16 @@ class ChatService {
       !_isRouterAi(baseUrl) &&
       (ModelCatalogAdapter.providerIdFromBaseUrl(baseUrl) == 'polza' ||
           baseUrl.trim().toLowerCase().contains('polza.ai'));
+
+  /// R-CHAT-1-provider-search: провайдеры, принимающие блок размышлений
+  /// в OpenRouter-совместимом формате {"reasoning": {"effort": ...}}.
+  /// У RouterAI этот формат документирован (supported_parameters —
+  /// 'reasoning', а не 'reasoning_effort'), поэтому для RouterAI
+  /// используется тот же объект, что и у Polza; прочие не-Polza
+  /// провайдеры продолжают получать плоский 'reasoning_effort'
+  /// (прежний контракт, не меняем без доказательств).
+  static bool _reasoningObjectProvider(String baseUrl) =>
+      _isPolza(baseUrl) || _isRouterAi(baseUrl);
 
   /// Признак «reasoning обязателен» (mandatory: true) из каталога Polza.
   ///
@@ -703,14 +722,23 @@ class ChatService {
   ///  - пустой уровень / 'off' — блок reasoning НЕ отправляется:
   ///    отсутствие блока означает поведение модели по умолчанию
   ///    (reasoning_tokens = 0 у моделей без обязательного reasoning);
-  ///  - 'none' для Polza — ЯВНЫЙ effort: none («рассуждения отключены»).
-  ///    Если каталог объявил reasoning обязательным (mandatory),
-  ///    none/off/пустой уровень ЗАМЕНЯЮТСЯ на default_effort каталога:
-  ///    у mandatory-модели блок reasoning обязан уйти в запрос всегда,
-  ///    а не опускаться. Для не-Polza провайдеров контракт 'none'
-  ///    неизвестен — выдумывать поле нельзя;
+  ///  - 'none' для Polza и RouterAI — ЯВНЫЙ effort: none
+  ///    («рассуждения отключены»). Если каталог объявил reasoning
+  ///    обязательным (mandatory), none/off/пустой уровень ЗАМЕНЯЮТСЯ
+  ///    на default_effort каталога: у mandatory-модели блок reasoning
+  ///    обязан уйти в запрос всегда, а не опускаться. Для прочих
+  ///    не-Polza провайдеров контракт 'none' неизвестен — выдумывать
+  ///    поле нельзя;
   ///  - валидный уровень каталога — {"reasoning": {"effort": "<level>"}}
   ///    как есть, включая 'none' для моделей с mandatory: false.
+  ///
+  /// R-CHAT-1-provider-search: RouterAI использует тот же объект
+  /// reasoning ({"reasoning": {"effort": ...}}), а не плоский
+  /// 'reasoning_effort' — в supported_parameters эндпоинтов RouterAI
+  /// параметр называется 'reasoning' (OpenRouter-совместимый формат).
+  /// Пустой reasoningEffort (у модели каталога RouterAI уровней нет —
+  /// в GET /api/v1/models нет объекта reasoning с supported_efforts)
+  /// гарантирует, что блок не отправится вовсе.
   ///
   /// Адаптивный reasoning (type: adaptive + effort_level) документация
   /// разрешает только моделям с адаптивным мышлением; наш каталог этого
@@ -735,7 +763,7 @@ class ChatService {
       if (mandatory) {
         return _mandatoryDefaultPayload(baseUrl, model);
       }
-      if (_isPolza(baseUrl)) {
+      if (_reasoningObjectProvider(baseUrl)) {
         // none — легальное значение: «рассуждения отключены».
         return <String, dynamic>{
           'reasoning': <String, dynamic>{'effort': 'none'},
@@ -745,7 +773,7 @@ class ChatService {
       return const <String, dynamic>{};
     }
 
-    if (_isPolza(baseUrl)) {
+    if (_reasoningObjectProvider(baseUrl)) {
       return <String, dynamic>{
         'reasoning': <String, dynamic>{'effort': effort},
       };
@@ -767,7 +795,7 @@ class ChatService {
     if (def.isEmpty || def == 'none' || def == 'off') {
       return const <String, dynamic>{};
     }
-    if (_isPolza(baseUrl)) {
+    if (_reasoningObjectProvider(baseUrl)) {
       return <String, dynamic>{
         'reasoning': <String, dynamic>{'effort': def},
       };
@@ -792,6 +820,12 @@ class ChatService {
   /// (по умолчанию сортировка по цене — самый дешёвый). Конкретный
   /// провайдер не закрепляется; автоматический автороутинг не считается
   /// доказательством минимальной цены.
+  ///
+  /// R-CHAT-1-provider-search: для RouterAI возвращается {} — сортировка
+  /// по минимальной цене работает у него нативно через стандартный
+  /// алгоритм балансировки (приоритет низкой цены среди стабильных
+  /// провайдеров), а поля provider.order/only/ignore/allow_fallbacks
+  /// в тело без выбора пользователя не отправляются и не выдумываются.
   @visibleForTesting
   static Map<String, dynamic> providerSelectionPayload(String baseUrl) {
     if (!_isPolza(baseUrl)) return const <String, dynamic>{};
@@ -827,8 +861,11 @@ class ChatService {
   ///    предположение, ни один режим поиска фетчинг не подразумевает;
   ///  - provider — серверный поиск: для Polza polza:web_search
   ///    (НЕ зависит от нативного поиска модели и НЕ блокируется его
-  ///    отсутствием), для остальных — web_search (legacy-контракт),
-  ///    если модель умеет искать;
+  ///    отсутствием), для RouterAI — routerai:web_search (имя сверено
+  ///    с доками RouterAI: routerai.ru/docs/guides/overview/plugins/
+  ///    web-search — элемент массива tools с type "routerai:web_search"),
+  ///    для остальных — web_search (legacy-контракт), если модель
+  ///    умеет искать;
   ///  - off / modelAsTool / customApi — инструменты поиска
   ///    не добавляются (modelAsTool ищет отдельной моделью до запроса).
   ///
@@ -866,6 +903,38 @@ class ChatService {
           break;
         case SearchMode.provider:
           out.add(<String, dynamic>{'type': 'polza:web_search'});
+        case SearchMode.off:
+        case SearchMode.modelAsTool:
+        case SearchMode.customApi:
+          break;
+      }
+      return out;
+    }
+    if (_isRouterAi(baseUrl)) {
+      // R-CHAT-1-provider-search: серверный инструмент поиска RouterAI.
+      // Имя сверено с живой документацией RouterAI
+      // (routerai.ru/docs/guides/overview/plugins/web-search):
+      // поиск включается элементом массива tools вида
+      // {"type": "routerai:web_search", "parameters": {...}}.
+      // Legacy-тип 'web_search' RouterAI не принимает, и webSearchSupported
+      // (probe старого контракта) для RouterAI не учитывается.
+      if (!toolsSupported) {
+        // Модель не принимает вызовы инструментов: серверный инструмент
+        // не прикрепляется; _roundOnce выполняет поиск предзапросом
+        // «модель-инструмент» (плагин web RouterAI — как у Polza).
+        return out;
+      }
+      var effective = mode;
+      if (effective == SearchMode.native && !_nativeSearchSupported(model)) {
+        // «Нативный» только у моделей с нативным поиском; у остальных —
+        // «провайдер» (серверный routerai:web_search): реальные источники
+        // вместо выдуманных ссылок.
+        effective = SearchMode.provider;
+      }
+      switch (effective) {
+        case SearchMode.provider:
+          out.add(<String, dynamic>{'type': 'routerai:web_search'});
+        case SearchMode.native:
         case SearchMode.off:
         case SearchMode.modelAsTool:
         case SearchMode.customApi:
@@ -1004,6 +1073,7 @@ class ChatService {
       final base = baseUrl.trim().replaceAll(RegExp(r'/+$'), '');
       final uri = Uri.parse('$base/chat/completions');
       final isPolza = _isPolza(base);
+      final isRouterAiConn = _isRouterAi(base);
       final searchEnabled = chatSearch.enabled;
       var searchMode = SearchModes.fromId(settings.searchMode);
       final firstRound = _searchPending;
@@ -1028,28 +1098,33 @@ class ChatService {
           mode: searchMode,
         );
         if (searchMode == SearchMode.provider &&
-            isPolza &&
+            (isPolza || isRouterAiConn) &&
             !modelAcceptsTools) {
+          // R-CHAT-1-provider-search: для RouterAI — тот же фоллбэк,
+          // что у Polza: без вызова инструментов серверный
+          // routerai:web_search не прикрепляется, поиск выполняется
+          // предзапросом «модель-инструмент» (плагин web работает
+          // с любой моделью).
           searchMode = SearchMode.modelAsTool;
         }
       }
 
       // ---- Режим «Модель-инструмент»: предварительный запрос к
       // поисковой модели. Поиск ВКЛЮЧАЕТСЯ В API (плагин web Polza /
-      // серверный web_search), а не просьба текстом. Результат
-      // встраивается в контекст, источники и usage предзапроса
+      // RouterAI либо серверный web_search), а не просьба текстом.
+      // Результат встраивается в контекст, источники и usage предзапроса
       // доходят до чата, ошибки ПОКАЗЫВАЮТСЯ, а не молчат.
       if (firstRound &&
           searchEnabled &&
           searchMode == SearchMode.modelAsTool) {
         // Выбранная пользователем поисковая модель. Если она не выбрана
         // (в том числе запасной путь режима «провайдер» для модели без
-        // вызова инструментов) — Polza ищет плагином web через текущую
-        // модель: отдельная поисковая модель не нужна.
+        // вызова инструментов) — Polza и RouterAI ищут плагином web через
+        // текущую модель: отдельная поисковая модель не нужна.
         final configured = settings.searchToolModel.trim();
         final sm = configured.isNotEmpty
             ? configured
-            : (isPolza ? model : '');
+            : ((isPolza || isRouterAiConn) ? model : '');
         final q = _lastUserText(history);
         if (sm.isNotEmpty && q.isNotEmpty) {
           final res = await _preQuerySearchModel(
@@ -1120,8 +1195,21 @@ class ChatService {
         model: model,
         reasoningEffort: reasoningEffort,
       );
+      // ---- R-CHAT-1-provider-search: чистый идентификатор модели
+      // для RouterAI. Суффикс '@provider=...' приходит из Polza-каталога;
+      // RouterAI его не понимает (в чате при наличии provider-объекта
+      // даёт 400, в медиа/аудио запросах — 400/404), поэтому наружу
+      // уходит базовый идентификатор через СУЩЕСТВУЮЩИЙ
+      // ModelIdNormalizer.normalize() (новый хелпер не заводится).
+      // Если суффикса нет — идентификатор уходит без изменений:
+      // ':free' / ':online' и подобные варианты маршрутизации — часть
+      // id модели RouterAI, их отрезать нельзя.
+      final outModelId =
+          isRouterAiConn && model.contains('@')
+              ? ModelIdNormalizer.normalize(model)
+              : model;
       Map<String, dynamic> bodyMap = {
-        'model': model,
+        'model': outModelId,
         'messages': history,
         'stream': stream,
         if (stream)
@@ -1138,13 +1226,16 @@ class ChatService {
           ],
       };
 
-      // ---- Legacy provider mode (не-Polza): тело web_search = true.
-      // Для Polza оставлен единственный путь — server-side polza:web_search
-      // в builtinSearchTools, чтобы не было двух реализаций.
+      // ---- Legacy provider mode (не-Polza И НЕ-RouterAI): тело
+      // web_search = true. Для Polza оставлен единственный путь —
+      // server-side polza:web_search в builtinSearchTools; для RouterAI —
+      // server-side routerai:web_search там же: legacy-контракт
+      // enhanceRequestWithSearch RouterAI не выдаёт.
       if (firstRound &&
           searchEnabled &&
           searchMode == SearchMode.provider &&
-          !isPolza) {
+          !isPolza &&
+          !isRouterAiConn) {
         try {
           bodyMap = await enhanceRequestWithSearch(
             bodyMap,
@@ -1221,6 +1312,8 @@ class ChatService {
             calls = _parseToolCalls(msg?['tool_calls'] as List?);
             // Источники Polza: citations/annotations на верхнем уровне
             // ответа и в message (OpenAI/Perplexity-совместимо).
+            // RouterAI возвращает sources там же: annotations[]
+            // с url_citation (url/title/content) — тот же парсер.
             sources.addAll(_sourcesFrom(j['citations']));
             sources.addAll(_sourcesFrom(j['annotations']));
             sources.addAll(_sourcesFrom(msg?['citations']));
@@ -1285,7 +1378,9 @@ class ChatService {
           final delta = choice0['delta'] as Map?;
           if (delta == null) continue;
 
-          // Polza присылает источники в delta: разбираем и копим.
+          // Polza и RouterAI присылают источники в delta: разбираем
+          // и копим. RouterAI кладёт annotations[].url_citation в
+          // последний чанк перед [DONE] — тот же парсер url_citation.
           if (delta['citations'] != null || delta['annotations'] != null) {
             sources.addAll(_sourcesFrom(delta['citations']));
             sources.addAll(_sourcesFrom(delta['annotations']));
@@ -1358,10 +1453,11 @@ class ChatService {
   }
 
   /// Предзапрос к поисковой модели (режим «Модель-инструмент»).
-  /// Поиск реально включается в тело API: для Polza — плагин `web`
-  /// (Polza ищет один раз до вызова модели, работает с любой моделью),
-  /// для остальных провайдеров — серверный инструмент web_search, если
-  /// поисковая модель его поддерживает. Ошибки возвращаются в [error]
+  /// Поиск реально включается в тело API: для Polza и RouterAI — плагин
+  /// `web` (провайдер ищет один раз до вызова модели, работает с любой
+  /// моделью; id 'web' сверен с доками Polza и RouterAI), для остальных
+  /// провайдеров — серверный инструмент web_search, если поисковая
+  /// модель его поддерживает. Ошибки возвращаются в [error]
   /// и показываются пользователю; usage предзапроса доходит до чата.
   Future<_SearchModelResult> _preQuerySearchModel({
     required String baseUrl,
@@ -1402,8 +1498,16 @@ class ChatService {
       );
     }
     final isPolza = _isPolza(normalized);
+    final isRouterAiConn = _isRouterAi(normalized);
+    // R-CHAT-1-provider-search: у RouterAI суффикс '@provider=...' не
+    // валиден для предзапроса так же, как и для чата — идентификатор
+    // санитизируется существующим нормализатором (если суффикс есть).
+    final outModelId =
+        isRouterAiConn && model.contains('@')
+            ? ModelIdNormalizer.normalize(model)
+            : model;
     final body = <String, dynamic>{
-      'model': model,
+      'model': outModelId,
       'messages': <Map<String, dynamic>>[
         <String, dynamic>{
           'role': 'user',
@@ -1412,11 +1516,12 @@ class ChatService {
         },
       ],
       'stream': false,
-      if (isPolza)
+      if (isPolza || isRouterAiConn)
         'plugins': <Map<String, dynamic>>[
           <String, dynamic>{'id': 'web'},
         ],
-      if (!isPolza && SearchCapabilityResolver.supportsNativeSearch(model))
+      if (!isPolza && !isRouterAiConn &&
+          SearchCapabilityResolver.supportsNativeSearch(model))
         'tools': <Map<String, dynamic>>[
           <String, dynamic>{'type': 'web_search'},
         ],
@@ -1624,7 +1729,8 @@ class ChatService {
 
   /// Разбор citations/annotations (плоских и вложенных url_citation).
   /// Делегируем в [SearchSourceParser] — единая логика для
-  /// Polza (provider/modelAsTool) и для обычных ответов.
+  /// Polza (provider/modelAsTool), для обычных ответов и для ответов
+  /// RouterAI (annotations[].url_citation — формат совпадает).
   static List<String> _sourcesFrom(Object? raw) {
     return SearchSourceParser.extractFromMap(raw);
   }
