@@ -9,11 +9,17 @@ import '../catalog/provider_catalog_service.dart';
 import '../providers/heuristic_rules.dart';
 
 /// Допустимые значения типа модели для ручного override.
+///
+/// R-AUDIO-1: добавлены аудио-типы 'tts' (POST /audio/speech) и
+/// 'stt' (POST /audio/transcriptions) — каталог RouterAI сообщает их
+/// как есть, теперь они и маршрутизируются исполнителями.
 abstract final class ModelTypes {
   static const String auto = 'auto';
   static const String text = 'text';
   static const String image = 'image';
   static const String video = 'video';
+  static const String tts = 'tts';
+  static const String stt = 'stt';
   static const String unknown = 'unknown';
 }
 
@@ -37,6 +43,8 @@ class ModelTypeOverrideStore {
         case ModelTypes.text:
         case ModelTypes.image:
         case ModelTypes.video:
+        case ModelTypes.tts:
+        case ModelTypes.stt:
           return raw;
       }
       return null;
@@ -50,7 +58,9 @@ class ModelTypeOverrideStore {
     if (id.isEmpty) return;
     if (type != ModelTypes.text &&
         type != ModelTypes.image &&
-        type != ModelTypes.video) {
+        type != ModelTypes.video &&
+        type != ModelTypes.tts &&
+        type != ModelTypes.stt) {
       return;
     }
     try {
@@ -108,11 +118,12 @@ class ModelTypeOverrideStore {
   /// [CatalogTypeSources.catalog], иначе [ModelTypes.unknown].
   /// Эвристики и curated не используются.
   ///
-  /// R-CAT-1-catalog: служебные/аудио типы каталога ('tts', 'stt',
-  /// 'embedding', 'music', 'classification') возвращаются КАК ЕСТЬ —
-  /// каталог их реально сообщил. Они не маппятся в 'chat' и не
-  /// выбрасываются: исполнители честно увидят несовместимый тип,
-  /// а не уведут модель в текстовый маршрут.
+  /// R-CAT-1-catalog: служебные/аудио типы каталога возвращаются КАК ЕСТЬ.
+  /// R-AUDIO-1: 'tts' и 'stt' — полноценные маршруты приложения
+  /// (AudioSpeechExecutor / AudioTranscriptionExecutor);
+  /// 'embedding'/'music'/'classification' по-прежнему честно пробрасываются
+  /// как есть: исполнители увидят несовместимый тип, а не уведут модель
+  /// в текстовый маршрут.
   Future<String> resolveType(
     String modelId, {
     String? connectionId,

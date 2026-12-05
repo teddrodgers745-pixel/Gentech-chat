@@ -3,6 +3,7 @@
 import '../models/gen_error.dart';
 import 'active_jobs_store.dart';
 import 'async_job_executor.dart';
+import 'audio_executors.dart';
 import 'chat_completions_executor.dart';
 import 'generation_event.dart';
 import 'generation_executor.dart';
@@ -47,6 +48,9 @@ class GenerationService {
     if (hint == ModelTypes.image) return ImagesApiExecutor();
     if (hint == ModelTypes.video) return AsyncJobExecutor();
     if (hint == ModelTypes.text) return ChatCompletionsExecutor();
+    // R-AUDIO-1: аудио-маршруты RouterAI — озвучка и распознавание речи.
+    if (hint == ModelTypes.tts) return AudioSpeechExecutor();
+    if (hint == ModelTypes.stt) return AudioTranscriptionExecutor();
 
     final connectionId = _connectionIdFor(request);
     if (connectionId == null) return null;
@@ -62,6 +66,10 @@ class GenerationService {
         return AsyncJobExecutor();
       case ModelTypes.text:
         return ChatCompletionsExecutor();
+      case ModelTypes.tts:
+        return AudioSpeechExecutor();
+      case ModelTypes.stt:
+        return AudioTranscriptionExecutor();
       default:
         return null;
     }
@@ -277,7 +285,7 @@ class GenerationService {
     }
   }
 
-  /// Прерывает исполнители текущей сессии, включая запросы до получения
+  /// Прерывает исполнителей текущей сессии, включая запросы до получения
   /// jobId. Фоновые восстановленные задачи в эту область не входят.
   ///
   /// Это локальная остановка, а не подтверждённая серверная отмена.

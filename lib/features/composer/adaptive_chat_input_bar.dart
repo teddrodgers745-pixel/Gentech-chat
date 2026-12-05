@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 
 import '../../app_state.dart';
 import '../../core/generation/active_model_controller.dart';
+import '../../core/generation/audio_selection_store.dart';
 import '../../core/generation/model_type_override_store.dart' show ModelTypes;
 import '../../core/generation/user_param_override_store.dart';
 import 'widgets/manual_params_sheet.dart';
@@ -23,6 +24,10 @@ import 'modes/image_gen_mode.dart';
 ///  - Live -> панель голосового режима;
 ///  - Video / Image -> композитор промпта с интерактивными чипсами
 ///    пропорций, длительности и разрешения из каталога активной модели;
+///  - TTS -> композитор озвучки: выбор голоса и формата, скрепка
+///    образца голоса для моделей с клонированием (R-AUDIO-1);
+///  - STT -> композитор распознавания речи: скрепка аудиофайла
+///    (R-AUDIO-1);
 ///  - Text (и любые остальные по умолчанию) -> полный [TextChatInput]
 ///    с капсулами «Мышление», «Поиск», скрепкой, микрофоном и отправкой.
 /// Поле ввода никогда не исчезает: у каждой рабочей модели есть панель.
@@ -76,12 +81,21 @@ import 'modes/image_gen_mode.dart';
 ///    defaultValue каталога/override;
 ///  - [onDurationChanged] теперь принимает null (модель без
 ///    длительностей — ChatScreen не держит старое значение).
+///
+/// R-AUDIO-1: выбор голоса/формата TTS хранится в AudioSelectionStore
+/// (статика сессии — тот же паттерн, что выбранные медиа-параметры),
+/// исполнитель читает её при POST /audio/speech. Значения чипсов —
+/// только документированные RouterAI (голоса eve/Kore/Charon/
+/// en-US-Harper:MAI-Voice-2; форматы mp3/pcm с принудительным pcm
+/// у google/*-tts и heygen-voice-1*). Локальная озвучка ответов чата
+/// (динамик, settings.autoTts) — отдельный on-device путь
+/// (TtsService) и этой панелью не управляется.
 class AdaptiveChatInputBar extends StatefulWidget {
   final ModelConfig config;
   final ActiveModelCapabilities capabilities;
   final TextEditingController? controller;
 
-  /// Эффективный тип модели ('text', 'image', 'video').
+  /// Эффективный тип модели ('text', 'image', 'video', 'tts', 'stt').
   final String modelType;
   final bool streaming;
   final bool attachmentsBusy;
@@ -124,6 +138,8 @@ class AdaptiveChatInputBar extends StatefulWidget {
   /// G2-media-references: референсные изображения медиа-модели
   /// (image/video) — черновики вложений для полосы миниатюр в
   /// медиа-композере. Пустой список — полоса скрыта.
+  /// R-AUDIO-1: в TTS-композере это образец голоса для клонирования,
+  /// в STT-композере — аудио для распознавания.
   final List<AttachmentDraft> mediaAttachments;
 
   /// Удаление референса по индексу; null — удаление недоступно.
@@ -211,6 +227,8 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
         widget.capabilities.normalizedId;
     if (modelChanged) {
       _override = null;
+      // R-AUDIO-1: выбор голоса/формата не перетекает на другую модель.
+      AudioSelectionStore.reset();
       _loadOverrideForCurrentModel();
     }
     if (modelChanged ||
@@ -454,7 +472,7 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
   /// (M2-T-RESET-CLEARS-STORE).
   ///
   /// M3: база — ЧИСТЫЙ каталог ([_pureCatalogParams]), а не merged,
-  /// урезанный/обогащённый сохранённым override.
+  /// урезанный/обогащенный сохранённым override.
   List<String> _catalogAspectRatios() {
     final params = _pureCatalogParams;
     final fromCaps = params?.aspectRatios ?? const <String>[];
@@ -646,11 +664,83 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
           widget.capabilities.kind == ActiveModelKind.image ||
           widget.config is ImageGenModelConfig);
 
+  /// R-AUDIO-1: модель озвучки (TTS) — синтез речи по тексту
+  /// (POST /audio/speech RouterAI). Отдельный маршрут от локальной
+  /// озвучки ответов чата (TtsService).
+  bool get _isTtsMode =>
+      widget.modelType == ModelTypes.tts ||
+      widget.capabilities.kind == ActiveModelKind.tts;
+
+  /// R-AUDIO-1: модель распознавания речи (STT)
+  /// (POST /audio/transcriptions RouterAI).
+  bool get _isSttMode =>
+      widget.modelType == ModelTypes.stt ||
+      widget.capabilities.kind == ActiveModelKind.stt;
+
   /// G2-media-references: поддержка референсов — ТОЛЬКО по каталогу
   /// (maxReferenceImages > 0). Никаких захардкоженных списков моделей:
   /// что дал каталог — то и показываем.
   bool get _supportsReferences =>
       widget.capabilities.supportsReferenceImages;
+
+  /// R-AUDIO-1: набор голосов TTS — только ДОКУМЕНТИРОВАННЫЕ значения
+  /// RouterAI (docs/guides/overview/multimodal/text-to-speech: «eve» —
+  /// пример x-ai/grok-voice-tts-1.0, «Kore»/«Charon» — Gemini TTS,
+  /// «en-US-Harper:MAI-Voice-2» — Azure MAI-Voice). У остальных моделей
+  /// набор голосов не документирован глобально — чипсы не показываются
+  /// (поле voice не отправляется, звучит голос по умолчанию провайдера).
+  List<String> _ttsVoices() {
+    final l = widget.capabilities.modelId.toLowerCase();
+    if (l.contains('grok-voice')) return const <String>['eve'];
+    if (l.contains('gemini') && l.contains('tts')) {
+      return const <String>['Kore', 'Charon'];
+    }
+    if (l.contains('mai-voice-2')) {
+      return const <String>['en-US-Harper:MAI-Voice-2'];
+    }
+    return const <String>[];
+  }
+
+  /// R-AUDIO-1: форматы выходного аудио TTS. google/gemini-*-tts и
+  /// heygen/heygen-voice-1* отдают только pcm — других чипсов нет
+  /// (иначе запрос завершается ошибкой).
+  List<String> _ttsFormats() {
+    final l = widget.capabilities.modelId.toLowerCase();
+    if (l.contains('heygen') ||
+        ((l.contains('google') || l.contains('gemini')) &&
+            l.contains('tts'))) {
+      return const <String>['pcm'];
+    }
+    return const <String>['mp3', 'pcm'];
+  }
+
+  /// R-AUDIO-1: поддержка клонирования голоса по образцу (доки RouterAI,
+  /// таблица «Клонирование по образцу»): bytedance-seed/seed-audio-1-0,
+  /// fish-audio/s2.1-pro, fish-audio/drama-3, heygen/heygen-voice-1*.
+  /// fish-audio/s2-pro клонирование НЕ поддерживает (503) — не входит.
+  bool get _supportsVoiceClone {
+    final l = widget.capabilities.modelId.toLowerCase();
+    return l.contains('seed-audio') ||
+        l.contains('s2.1-pro') ||
+        l.contains('drama-') ||
+        l.contains('heygen-voice');
+  }
+
+  /// Приводит выбор голоса/формата к спискам ТЕКУЩЕЙ модели: формат,
+  /// которого у модели нет (pcm у google/*-tts), сбрасывается на
+  /// допустимый; голос, не входящий в документированный набор, — на
+  /// дефолт провайдера (null).
+  void _normalizeAudioSelection() {
+    final formats = _ttsFormats();
+    if (formats.isNotEmpty &&
+        !formats.contains(AudioSelectionStore.responseFormat)) {
+      AudioSelectionStore.responseFormat = formats.first;
+    }
+    final voices = _ttsVoices();
+    if (voices.isEmpty || !voices.contains(AudioSelectionStore.voice)) {
+      AudioSelectionStore.voice = null;
+    }
+  }
 
   @override
   void dispose() {
@@ -868,6 +958,14 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
     if (_isLiveMode) {
       return LiveVoiceInput(onStartLive: widget.onStartLive);
     }
+    if (_isTtsMode) {
+      // R-AUDIO-1: композитор озвучки — модель-как-инструмент,
+      // результат (аудиофайл) появляется в чате.
+      return _buildTtsComposer(context);
+    }
+    if (_isSttMode) {
+      return _buildSttComposer(context);
+    }
     if (_isVideoMode || _isImageMode) {
       return _buildMediaComposer(context, isVideo: _isVideoMode);
     }
@@ -895,6 +993,388 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
     );
   }
 
+  /// Общая декорация композитора (медиа/TTS/STT) — как у
+  /// [_buildMediaComposer]: «плавающая» карточка с подсветкой фокуса.
+  InputDecoration _composerFieldDecoration(String hint, Palette p) {
+    return InputDecoration(
+      isDense: true,
+      filled: false,
+      hintText: hint,
+      hintStyle: TextStyle(color: p.muted),
+      border: InputBorder.none,
+      enabledBorder: InputBorder.none,
+      focusedBorder: InputBorder.none,
+      contentPadding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
+    );
+  }
+
+  BoxDecoration _composerDecoration(Palette p) {
+    return BoxDecoration(
+      color: p.surface,
+      borderRadius: BorderRadius.circular(24),
+      border: Border.all(
+        color: _focus.hasFocus
+            ? p.accent.withValues(alpha: 0.45)
+            : p.border,
+      ),
+      boxShadow: [
+        BoxShadow(
+          color: Colors.black.withValues(alpha: 0.08),
+          blurRadius: 15,
+          spreadRadius: 1,
+        ),
+        BoxShadow(
+          color: Colors.black.withValues(alpha: 0.10),
+          blurRadius: 14,
+          offset: const Offset(0, 3),
+        ),
+      ],
+    );
+  }
+
+  /// R-AUDIO-1: композитор озвучки (TTS). Чипсы голоса — только
+  /// документированные значения RouterAI; формат — mp3/pcm
+  /// (google/*-tts и heygen — только pcm); скрепка образца голоса —
+  /// только для моделей с клонированием. При прикреплённом образце
+  /// поле voice не отправляется (исполнитель, доки RouterAI).
+  Widget _buildTtsComposer(BuildContext context) {
+    _normalizeAudioSelection();
+    final voices = _ttsVoices();
+    final formats = _ttsFormats();
+    final sampleAttached = widget.mediaAttachments.isNotEmpty;
+    return ListenableBuilder(
+      listenable: settings,
+      builder: (context, _) {
+        final p = settings.palette;
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(8, 4, 8, 12),
+          child: AnimatedSize(
+            duration: const Duration(milliseconds: 180),
+            alignment: Alignment.bottomCenter,
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 200),
+              curve: Curves.easeOut,
+              decoration: _composerDecoration(p),
+              padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: p.accent.withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.graphic_eq_rounded,
+                              size: 15,
+                              color: p.accent,
+                            ),
+                            const SizedBox(width: 5),
+                            Text(
+                              'Озвучка',
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
+                                color: p.accent,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      if (voices.isNotEmpty && !sampleAttached) ...[
+                        // «Голос: авто» — поле voice не отправляется,
+                        // звучит голос по умолчанию провайдера.
+                        _paramChip(
+                          p: p,
+                          icon: Icons.record_voice_over_rounded,
+                          label: 'Голос: авто',
+                          selected: AudioSelectionStore.voice == null,
+                          onTap: widget.streaming
+                              ? null
+                              : () {
+                                  HapticFeedback.selectionClick();
+                                  setState(() =>
+                                      AudioSelectionStore.voice = null);
+                                },
+                        ),
+                        for (final v in voices)
+                          _paramChip(
+                            p: p,
+                            icon: Icons.record_voice_over_rounded,
+                            label: v,
+                            selected: AudioSelectionStore.voice == v,
+                            onTap: widget.streaming
+                                ? null
+                                : () {
+                                    HapticFeedback.selectionClick();
+                                    setState(
+                                        () => AudioSelectionStore.voice = v);
+                                  },
+                          ),
+                      ],
+                      for (final f in formats)
+                        _paramChip(
+                          p: p,
+                          icon: Icons.music_note_rounded,
+                          label: f == 'pcm' ? 'WAV (PCM)' : 'MP3',
+                          selected:
+                              AudioSelectionStore.responseFormat == f,
+                          onTap: widget.streaming
+                              ? null
+                              : () {
+                                  HapticFeedback.selectionClick();
+                                  setState(() =>
+                                      AudioSelectionStore.responseFormat =
+                                          f);
+                                },
+                        ),
+                    ],
+                  ),
+                  if (_supportsVoiceClone && sampleAttached)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 6, left: 4),
+                      child: Text(
+                        'Образец голоса прикреплён: уйдёт в '
+                        'input_references вместо voice.',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: p.muted,
+                        ),
+                      ),
+                    ),
+                  const SizedBox(height: 6),
+                  if (_supportsVoiceClone && sampleAttached)
+                    _referenceStrip(p),
+                  TextField(
+                    controller: _effectiveController,
+                    focusNode: _focus,
+                    keyboardType: TextInputType.multiline,
+                    textCapitalization: TextCapitalization.sentences,
+                    cursorColor: p.accent,
+                    style: fontStyle(
+                      settings.bodyFont,
+                      size: 16,
+                      color: p.text,
+                    ),
+                    decoration:
+                        _composerFieldDecoration('Текст для озвучки…', p),
+                    minLines: 1,
+                    maxLines: 5,
+                  ),
+                  Row(
+                    children: [
+                      const Spacer(),
+                      if (_supportsVoiceClone)
+                        IconButton(
+                          tooltip: 'Прикрепить образец голоса',
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints(
+                            minWidth: 34,
+                            minHeight: 34,
+                          ),
+                          style: IconButton.styleFrom(
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          ),
+                          visualDensity: VisualDensity.compact,
+                          iconSize: 24,
+                          icon: Icon(
+                            Icons.attach_file,
+                            size: 24,
+                            color: p.muted,
+                          ),
+                          onPressed: widget.streaming
+                              ? null
+                              : widget.onAttach,
+                        ),
+                      const SizedBox(width: 8),
+                      IconButton.filled(
+                        tooltip:
+                            widget.streaming ? 'Остановить' : 'Озвучить',
+                        visualDensity: VisualDensity.compact,
+                        constraints: const BoxConstraints(
+                          minWidth: 48,
+                          minHeight: 48,
+                        ),
+                        onPressed: widget.streaming
+                            ? widget.onStop
+                            : (!widget.attachmentsBusy
+                                ? widget.onSend
+                                : null),
+                        style: IconButton.styleFrom(
+                          backgroundColor: p.accent,
+                          foregroundColor: Colors.white,
+                          disabledBackgroundColor:
+                              p.accent.withValues(alpha: 0.35),
+                          shape: const CircleBorder(),
+                        ),
+                        icon: Icon(
+                          widget.streaming
+                              ? Icons.stop_rounded
+                              : Icons.graphic_eq_rounded,
+                          size: 24,
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  /// R-AUDIO-1: композитор распознавания речи (STT). Прикреплённое
+  /// аудио кодируется в input_audio и уходит в
+  /// /audio/transcriptions; распознанный текст приходит ответом.
+  Widget _buildSttComposer(BuildContext context) {
+    return ListenableBuilder(
+      listenable: settings,
+      builder: (context, _) {
+        final p = settings.palette;
+        final hasAudio = widget.mediaAttachments.isNotEmpty;
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(8, 4, 8, 12),
+          child: AnimatedSize(
+            duration: const Duration(milliseconds: 180),
+            alignment: Alignment.bottomCenter,
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 200),
+              curve: Curves.easeOut,
+              decoration: _composerDecoration(p),
+              padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: p.accent.withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              Icons.mic_rounded,
+                              size: 15,
+                              color: p.accent,
+                            ),
+                            const SizedBox(width: 5),
+                            Text(
+                              'Распознавание речи',
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
+                                color: p.accent,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  if (hasAudio)
+                    _referenceStrip(p)
+                  else
+                    Padding(
+                      padding: const EdgeInsets.only(left: 4),
+                      child: Text(
+                        'Прикрепите аудиофайл (wav, mp3, m4a, ogg, flac, '
+                        'aac, webm) — распознанный текст придёт ответом.',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          color: p.muted,
+                        ),
+                      ),
+                    ),
+                  Row(
+                    children: [
+                      const Spacer(),
+                      IconButton(
+                        tooltip: 'Прикрепить аудио',
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints(
+                          minWidth: 34,
+                          minHeight: 34,
+                        ),
+                        style: IconButton.styleFrom(
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
+                        visualDensity: VisualDensity.compact,
+                        iconSize: 24,
+                        icon: Icon(
+                          Icons.attach_file,
+                          size: 24,
+                          color: p.muted,
+                        ),
+                        onPressed:
+                            widget.streaming ? null : widget.onAttach,
+                      ),
+                      const SizedBox(width: 8),
+                      IconButton.filled(
+                        tooltip: widget.streaming
+                            ? 'Остановить'
+                            : 'Распознать речь',
+                        visualDensity: VisualDensity.compact,
+                        constraints: const BoxConstraints(
+                          minWidth: 48,
+                          minHeight: 48,
+                        ),
+                        onPressed: widget.streaming
+                            ? widget.onStop
+                            : (!hasAudio || widget.attachmentsBusy
+                                ? null
+                                : widget.onSend),
+                        style: IconButton.styleFrom(
+                          backgroundColor: p.accent,
+                          foregroundColor: Colors.white,
+                          disabledBackgroundColor:
+                              p.accent.withValues(alpha: 0.35),
+                          shape: const CircleBorder(),
+                        ),
+                        icon: Icon(
+                          widget.streaming
+                              ? Icons.stop_rounded
+                              : Icons.graphic_eq_rounded,
+                          size: 24,
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
   /// Композитор медиа-генерации (изображение/видео): чипсы параметров
   /// из каталога модели, скрепка референсов (только по каталогу),
   /// полоса миниатюр референсов, поле промпта, голосовой ввод и отправка.
@@ -918,27 +1398,7 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
             child: AnimatedContainer(
               duration: const Duration(milliseconds: 200),
               curve: Curves.easeOut,
-              decoration: BoxDecoration(
-                color: p.surface,
-                borderRadius: BorderRadius.circular(24),
-                border: Border.all(
-                  color: _focus.hasFocus
-                      ? p.accent.withValues(alpha: 0.45)
-                      : p.border,
-                ),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.08),
-                    blurRadius: 15,
-                    spreadRadius: 1,
-                  ),
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.10),
-                    blurRadius: 14,
-                    offset: const Offset(0, 3),
-                  ),
-                ],
-              ),
+              decoration: _composerDecoration(p),
               padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -1097,18 +1557,11 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
                       size: 16,
                       color: p.text,
                     ),
-                    decoration: InputDecoration(
-                      isDense: true,
-                      filled: false,
-                      hintText: isVideo
+                    decoration: _composerFieldDecoration(
+                      isVideo
                           ? 'Опишите видео для генерации…'
                           : 'Опишите изображение для генерации…',
-                      hintStyle: TextStyle(color: p.muted),
-                      border: InputBorder.none,
-                      enabledBorder: InputBorder.none,
-                      focusedBorder: InputBorder.none,
-                      contentPadding:
-                          const EdgeInsets.fromLTRB(12, 4, 12, 8),
+                      p,
                     ),
                     minLines: 1,
                     maxLines: 5,

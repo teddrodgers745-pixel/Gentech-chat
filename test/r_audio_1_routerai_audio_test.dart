@@ -1,0 +1,414 @@
+// Тесты R-AUDIO-1: аудио-модели RouterAI — TTS /api/v1/audio/speech,
+// STT /api/v1/audio/transcriptions, input_audio в чате — отдельно от
+// локальной озвучки ответов (TtsService работает on-device и не
+// выполняет сетевых запросов).
+//
+// Живой сервер-двойник: локальный HttpServer на 127.0.0.1 — тестируем
+// ПОЛНЫЙ путь GenerationService -> AudioSpeechExecutor /
+// AudioTranscriptionExecutor -> ArtifactMaterializer -> события.
+
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+
+import '../lib/core/generation/artifact_materializer.dart';
+import '../lib/core/generation/audio_selection_store.dart';
+import '../lib/core/generation/generation_event.dart';
+import '../lib/core/generation/generation_request.dart';
+import '../lib/core/generation/generation_service.dart';
+import '../lib/core/generation/model_type_override_store.dart'
+    show ModelTypes;
+import '../lib/services/chat_service.dart';
+import '../lib/services/tts_service.dart';
+
+/// Сервер-двойник RouterAI: POST /api/v1/audio/speech возвращает СЫРЫЕ
+/// байты аудио (+ X-Generation-Id), GET /api/v1/generation?id= возвращает
+/// total_cost, POST /api/v1/audio/transcriptions — JSON text+usage.
+class _AudioServer {
+  _AudioServer._(this._server);
+
+  final HttpServer _server;
+  final List<String> methods = <String>[];
+  final List<String> paths = <String>[];
+  final List<String> queries = <String>[];
+  final List<String> bodies = <String>[];
+
+  // Ответ на POST /audio/speech.
+  int speechStatus = 200;
+  List<int> payload = const <int>[];
+  String contentType = 'audio/mpeg';
+  Map<String, String> speechHeaders = const <String, String>{
+    'x-generation-id': 'gen_777',
+  };
+  String errorJson = '{"error":{"message":"bad voice"}}';
+
+  // Ответ на GET /generation (total_cost, в рублях).
+  String costJson = '{"total_cost": 0.42}';
+
+  // Ответ на POST /audio/transcriptions.
+  String transcriptionJson =
+      '{"text": "Привет, это тест.", '
+      '"usage": {"seconds": 9.2, "cost": 0.19}}';
+
+  Uri get base => Uri.parse('http://127.0.0.1:${_server.port}');
+
+  static Future<_AudioServer> start() async {
+    final s = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    final srv = _AudioServer._(s);
+    s.listen((req) async {
+      final body = await utf8.decoder.bind(req).join();
+      srv.methods.add(req.method);
+      srv.paths.add(req.uri.path);
+      srv.queries.add(req.uri.query);
+      srv.bodies.add(body);
+      final rsp = req.response;
+      if (req.uri.path.endsWith('/generation')) {
+        rsp.statusCode = 200;
+        rsp.headers.contentType = ContentType.json;
+        rsp.write(srv.costJson);
+      } else if (req.uri.path.endsWith('/transcriptions')) {
+        rsp.statusCode = 200;
+        rsp.headers.contentType = ContentType.json;
+        rsp.write(srv.transcriptionJson);
+      } else if (srv.speechStatus == 200) {
+        rsp.statusCode = 200;
+        srv.speechHeaders.forEach(rsp.headers.set);
+        rsp.headers.contentType = ContentType.parse(srv.contentType);
+        rsp.add(srv.payload);
+      } else {
+        rsp.statusCode = srv.speechStatus;
+        rsp.headers.contentType = ContentType.json;
+        rsp.write(srv.errorJson);
+      }
+      await rsp.close();
+    });
+    return srv;
+  }
+
+  Future<void> close() => _server.close(force: true);
+}
+
+/// Счётчик любых попыток создать HTTP-соединение (HttpOverrides):
+/// для T-LOCAL — доказательство, что локальная озвучка не выходит в сеть.
+class _ConnectionCounter extends HttpOverrides {
+  int connections = 0;
+
+  @override
+  HttpClient createHttpClient(SecurityContext? context) {
+    connections++;
+    return super.createHttpClient(context);
+  }
+}
+
+Map<String, dynamic> userMessage(
+  String prompt, {
+  String? audioData,
+  String? audioFormat,
+}) {
+  if (audioData == null) {
+    return <String, dynamic>{'role': 'user', 'content': prompt};
+  }
+  return <String, dynamic>{
+    'role': 'user',
+    'content': <Map<String, dynamic>>[
+      <String, dynamic>{'type': 'text', 'text': prompt},
+      <String, dynamic>{
+        'type': 'input_audio',
+        'input_audio': <String, dynamic>{
+          'data': audioData,
+          'format': audioFormat ?? 'wav',
+        },
+      },
+    ],
+  };
+}
+
+void main() {
+  setUp(() {
+    AudioSelectionStore.reset();
+    ChatService.activeModelAcceptsAudioInput = false;
+  });
+
+  Future<String> tempDirFor(String prefix) async {
+    final dir = await Directory.systemTemp.createTemp(prefix);
+    ArtifactMaterializer.documentsDirOverride = dir.path;
+    return dir.path;
+  }
+
+  test('R-AUDIO-1-T-TTS: POST /api/v1/audio/speech, mp3 сохраняется в '
+      'файл, стоимость подтягивается по X-Generation-Id', () async {
+    final server = await _AudioServer.start();
+    addTearDown(server.close);
+    final temp = await tempDirFor('r_audio_tts');
+    addTearDown(() => ArtifactMaterializer.documentsDirOverride = null);
+    addTearDown(() => Directory(temp).delete(recursive: true));
+    server
+      ..payload = <int>[0xFF, 0xFB, 0x90, 0x00, 1, 2, 3, 4, 5]
+      ..contentType = 'audio/mpeg'
+      ..speechHeaders = <String, String>{'x-generation-id': 'gen_777'};
+
+    // Выбор пользователя: голос eve (доки RouterAI, grok-voice-tts-1.0),
+    // формат mp3.
+    AudioSelectionStore.voice = 'eve';
+    AudioSelectionStore.responseFormat = 'mp3';
+
+    final events = await GenerationService()
+        .generate(
+          GenerationRequest(
+            baseUrl: '${server.base}/api/v1',
+            apiKey: 'test-key',
+            model: 'x-ai/grok-voice-tts-1.0',
+            messages: <Map<String, dynamic>>[userMessage('Привет, мир!')],
+            stream: false,
+            routeHint: ModelTypes.tts,
+          ),
+        )
+        .toList();
+
+    // POST ушёл именно в /audio/speech с телом из доков RouterAI.
+    expect(server.methods.first, 'POST');
+    expect(server.paths.first, '/api/v1/audio/speech');
+    final body = jsonDecode(server.bodies.first) as Map;
+    expect(body['model'], 'x-ai/grok-voice-tts-1.0');
+    expect(body['input'], 'Привет, мир!');
+    expect(body['voice'], 'eve');
+    expect(body['response_format'], 'mp3');
+    expect(body.containsKey('input_references'), isFalse);
+
+    // Стоимость: GET /api/v1/generation?id=gen_777 (total_cost).
+    expect(server.paths, contains('/api/v1/generation'));
+    expect(server.queries, contains('id=gen_777'));
+
+    final completed = events.whereType<GenCompleted>().toList();
+    expect(completed, hasLength(1));
+    final c = completed.single;
+    expect(c.kind, 'audio');
+    expect(c.jobId, 'gen_777');
+    expect(c.localPath, endsWith('.mp3'));
+    expect(await File(c.localPath).readAsBytes(), server.payload);
+    expect(c.cost, isNotNull);
+  });
+
+  test('R-AUDIO-1-T-TTS-PCM: google/gemini-3.8-flash-tts — формат '
+      'фиксируется pcm, сырой PCM оборачивается в WAV (24 кГц)', () async {
+    final server = await _AudioServer.start();
+    addTearDown(server.close);
+    final temp = await tempDirFor('r_audio_tts_pcm');
+    addTearDown(() => ArtifactMaterializer.documentsDirOverride = null);
+    addTearDown(() => Directory(temp).delete(recursive: true));
+    server
+      ..payload = List<int>.generate(480, (i) => i % 251)
+      ..contentType = 'audio/pcm'
+      ..speechHeaders = <String, String>{'x-generation-id': 'gen_42'};
+
+    // Пользователь выбрал mp3 — но google/*-tts отдают только pcm
+    // (запрос с mp3 завершается ошибкой): формат фиксируется pcm.
+    AudioSelectionStore.responseFormat = 'mp3';
+
+    final events = await GenerationService()
+        .generate(
+          GenerationRequest(
+            baseUrl: '${server.base}/api/v1',
+            apiKey: 'test-key',
+            model: 'google/gemini-3.8-flash-tts',
+            messages: <Map<String, dynamic>>[userMessage('Проверка PCM')],
+            stream: false,
+            routeHint: ModelTypes.tts,
+          ),
+        )
+        .toList();
+
+    final body = jsonDecode(server.bodies.first) as Map;
+    expect(body['response_format'], 'pcm');
+    expect(body.containsKey('voice'), isFalse);
+
+    final completed = events.whereType<GenCompleted>().toList();
+    expect(completed, hasLength(1));
+    expect(completed.single.localPath, endsWith('.wav'));
+    final saved = await File(completed.single.localPath).readAsBytes();
+    // 44-байтный WAV-заголовок + исходный PCM.
+    expect(saved.length, 44 + server.payload.length);
+    expect(String.fromCharCodes(saved.sublist(0, 4)), 'RIFF');
+    final sampleRate = saved[24] |
+        (saved[25] << 8) |
+        (saved[26] << 16) |
+        (saved[27] << 24);
+    expect(sampleRate, 24000); // Gemini TTS — 24 кГц, моно, 16 бит.
+    expect(saved.sublist(44), server.payload);
+  });
+
+  test('R-AUDIO-1-T-CLONE: образец голоса уходит в input_references '
+      'БЕЗ поля voice (иначе HTTP 400)', () async {
+    final server = await _AudioServer.start();
+    addTearDown(server.close);
+    final temp = await tempDirFor('r_audio_clone');
+    addTearDown(() => ArtifactMaterializer.documentsDirOverride = null);
+    addTearDown(() => Directory(temp).delete(recursive: true));
+    server
+      ..payload = <int>[0xFF, 0xFB, 0x10, 0x20]
+      ..contentType = 'audio/mpeg'
+      ..speechHeaders = <String, String>{'x-generation-id': 'gen_900'};
+
+    // Голос ВЫБРАН — но с прикреплённым образцом не должен уйти.
+    AudioSelectionStore.voice = 'eve';
+    AudioSelectionStore.responseFormat = 'mp3';
+
+    final sample = <int>[0x52, 0x49, 0x46, 0x46, 24, 0, 0, 0, 9, 9, 9];
+    final b64 = base64Encode(sample);
+
+    final events = await GenerationService()
+        .generate(
+          GenerationRequest(
+            baseUrl: '${server.base}/api/v1',
+            apiKey: 'test-key',
+            model: 'bytedance-seed/seed-audio-1-0',
+            messages: <Map<String, dynamic>>[
+              userMessage(
+                'Прочитай этот текст голосом с образца.',
+                audioData: b64,
+                audioFormat: 'wav',
+              ),
+            ],
+            stream: false,
+            routeHint: ModelTypes.tts,
+          ),
+        )
+        .toList();
+
+    final body = jsonDecode(server.bodies.first) as Map;
+    // Клонирование: input_references вместо voice (доки RouterAI).
+    expect(body.containsKey('voice'), isFalse);
+    final refs = body['input_references'] as List;
+    expect(refs, hasLength(1));
+    final ref = refs.first as Map;
+    expect(ref['type'], 'input_audio');
+    final ia = ref['input_audio'] as Map;
+    expect(ia['data'], 'data:audio/wav;base64,$b64');
+
+    final completed = events.whereType<GenCompleted>().toList();
+    expect(completed, hasLength(1));
+    expect(completed.single.kind, 'audio');
+  });
+
+  test('R-AUDIO-1-T-STT: POST /api/v1/audio/transcriptions, '
+      'распознанный текст приходит в чат ответом', () async {
+    final server = await _AudioServer.start();
+    addTearDown(server.close);
+    server.transcriptionJson =
+        '{"text": "Привет, это тест распознавания.", '
+        '"usage": {"seconds": 9.2, "cost": 0.19}}';
+
+    final audioBytes = List<int>.generate(64, (i) => (i * 3) % 256);
+    final b64 = base64Encode(audioBytes);
+
+    final events = await GenerationService()
+        .generate(
+          GenerationRequest(
+            baseUrl: '${server.base}/api/v1',
+            apiKey: 'test-key',
+            model: 'openai/whisper-large-v3',
+            messages: <Map<String, dynamic>>[
+              userMessage('', audioData: b64, audioFormat: 'mp3'),
+            ],
+            stream: false,
+            routeHint: ModelTypes.stt,
+          ),
+        )
+        .toList();
+
+    expect(server.methods.first, 'POST');
+    expect(server.paths.first, '/api/v1/audio/transcriptions');
+    final body = jsonDecode(server.bodies.first) as Map;
+    expect(body['model'], 'openai/whisper-large-v3');
+    final ia = body['input_audio'] as Map;
+    // Сырой base64 БЕЗ префикса data: (доки RouterAI).
+    expect(ia['data'], b64);
+    expect((ia['data'] as String).startsWith('data:'), isFalse);
+    expect(ia['format'], 'mp3');
+
+    final deltas = events.whereType<GenerationDelta>().toList();
+    expect(deltas, hasLength(1));
+    expect(deltas.single.content, 'Привет, это тест распознавания.');
+  });
+
+  test('R-AUDIO-1-T-TTS-ERROR: не-200 ответ парсится как JSON-ошибка',
+      () async {
+    final server = await _AudioServer.start();
+    addTearDown(server.close);
+    final temp = await tempDirFor('r_audio_err');
+    addTearDown(() => ArtifactMaterializer.documentsDirOverride = null);
+    addTearDown(() => Directory(temp).delete(recursive: true));
+    server
+      ..speechStatus = 400
+      ..errorJson = '{"error":{"message":"unknown voice"}}';
+
+    final events = await GenerationService()
+        .generate(
+          GenerationRequest(
+            baseUrl: '${server.base}/api/v1',
+            apiKey: 'test-key',
+            model: 'x-ai/grok-voice-tts-1.0',
+            messages: <Map<String, dynamic>>[userMessage('Привет')],
+            stream: false,
+            routeHint: ModelTypes.tts,
+          ),
+        )
+        .toList();
+
+    final failures = events.whereType<GenerationFailure>().toList();
+    expect(failures, hasLength(1));
+    expect(failures.single.error.code, 'bad_request');
+    expect(failures.single.error.message, contains('unknown voice'));
+    expect(events.whereType<GenCompleted>(), isEmpty);
+  });
+
+  test('R-AUDIO-1-T-LOCAL: озвучка ответа чата — только локальный '
+      'TtsService, ни одного сетевого соединения', () async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    final counter = _ConnectionCounter();
+    HttpOverrides.global = counter;
+    addTearDown(() => HttpOverrides.global = null);
+
+    await ttsService.speakAuto('msg-local', 'Привет, локальная озвучка.');
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+
+    // Ни одного соединения: локальный путь никогда не дергает
+    // /api/v1/audio/speech и не списывает баланс.
+    expect(counter.connections, 0);
+    expect(ttsService.activeId.value, isNull);
+  });
+
+  test('R-AUDIO-1-T-CHAT-INPUT-AUDIO: аудиофайлы кодируются в '
+      'input_audio (сырой base64) для аудио-моделей чата', () async {
+    final temp = await Directory.systemTemp.createTemp('r_audio_chat');
+    addTearDown(() => temp.delete(recursive: true));
+    final wav = File('${temp.path}/sample.wav');
+    final bytes = <int>[0x52, 0x49, 0x46, 0x46, 1, 2, 3, 4];
+    await wav.writeAsBytes(bytes);
+
+    // Активная модель принимает аудио (флаг из контроллера).
+    ChatService.activeModelAcceptsAudioInput = true;
+    final content = await ChatService.buildUserContent('Что сказано?', [
+      PickedFileRef('sample.wav', wav.path),
+    ]);
+    final list = content as List;
+    final audioParts = list
+        .whereType<Map>()
+        .where((m) => m['type'] == 'input_audio')
+        .toList();
+    expect(audioParts, hasLength(1));
+    final ia = audioParts.first['input_audio'] as Map;
+    expect(ia['data'], base64Encode(bytes));
+    expect(ia['format'], 'wav');
+    expect((ia['data'] as String).startsWith('data:'), isFalse);
+
+    // Прежнее поведение для моделей без аудио-входа: файл не кодируется.
+    ChatService.activeModelAcceptsAudioInput = false;
+    final plain = await ChatService.buildUserContent('Что сказано?', [
+      PickedFileRef('sample.wav', wav.path),
+    ]);
+    expect(plain, isA<String>());
+    expect(plain, contains('Что сказано?'));
+  });
+}

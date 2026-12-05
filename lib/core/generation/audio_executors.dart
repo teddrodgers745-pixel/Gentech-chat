@@ -1,0 +1,466 @@
+// Copyright (c) 2026 Minkail. All rights reserved.
+
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:http/http.dart' as http;
+
+import '../models/gen_error.dart';
+import '../models/message_part.dart' show MessageCost;
+import '../models/model_id_normalizer.dart';
+import 'artifact_materializer.dart';
+import 'audio_selection_store.dart';
+import 'generation_event.dart';
+import 'generation_executor.dart';
+import 'generation_request.dart';
+
+/// Аудио-фрагмент входного сообщения: {'type': 'input_audio',
+/// 'input_audio': {'data': <сырой base64 БЕЗ префикса data:>,
+/// 'format': 'wav'}} — как их кодирует ChatService.buildUserContent.
+class _AudioPart {
+  final String data;
+  final String format;
+  const _AudioPart(this.data, this.format);
+}
+
+/// Общие помощники аудио-исполнителей RouterAI (R-AUDIO-1).
+abstract final class _AudioCommon {
+  /// RouterAI не понимает суффикс '@provider=...' (см. ChatService):
+  /// наружу уходит нормализованный идентификатор, если суффикс есть.
+  /// Если суффикса нет — идентификатор уходит без изменений
+  /// (ModelIdNormalizer.normalize трогает только такие суффиксы).
+  static String outModelId(String model) {
+    final m = model.trim();
+    if (m.contains('@')) return ModelIdNormalizer.normalize(m);
+    return m;
+  }
+
+  /// Извлекает input_audio-части из последнего пользовательского
+  /// сообщения. Данные — сырой base64 БЕЗ префикса data:.
+  static List<_AudioPart> audioParts(
+    List<Map<String, dynamic>> messages,
+  ) {
+    for (final m in messages.reversed) {
+      if (m['role'] != 'user') continue;
+      final content = m['content'];
+      if (content is! List) return const <_AudioPart>[];
+      final out = <_AudioPart>[];
+      for (final part in content) {
+        if (part is! Map) continue;
+        if (part['type'] != 'input_audio') continue;
+        final ia = part['input_audio'];
+        if (ia is! Map) continue;
+        final data = (ia['data'] as String?) ?? '';
+        final format = ((ia['format'] as String?) ?? '')
+            .trim()
+            .toLowerCase();
+        if (data.isEmpty || format.isEmpty) continue;
+        out.add(_AudioPart(data, format));
+      }
+      return out;
+    }
+    return const <_AudioPart>[];
+  }
+
+  /// Текст последнего пользовательского сообщения (промпт озвучки).
+  static String lastUserText(List<Map<String, dynamic>> messages) {
+    for (final m in messages.reversed) {
+      if (m['role'] != 'user') continue;
+      final content = m['content'];
+      if (content is String) return content;
+      if (content is List) {
+        final buf = StringBuffer();
+        for (final part in content) {
+          if (part is Map && part['type'] == 'text') {
+            final t = part['text'];
+            if (t is String) buf.write(t);
+          }
+        }
+        return buf.toString();
+      }
+      return '';
+    }
+    return '';
+  }
+
+  /// Сообщение ошибки из тела не-200 ответа (JSON error/message).
+  static String errorDetails(String body) {
+    final t = body.trim();
+    try {
+      final j = jsonDecode(t);
+      if (j is Map && j['error'] is Map) {
+        final m = (j['error'] as Map)['message'];
+        if (m != null) return m.toString();
+      }
+      if (j is Map && j['message'] != null) return j['message'].toString();
+    } catch (_) {}
+    return t.length > 300 ? t.substring(0, 300) : t;
+  }
+
+  /// HTTP-статус -> типизированная [GenError] (доки RouterAI: ответы
+  /// со статусом не 200 возвращают JSON с ошибкой, а не аудио).
+  static GenError errorFor(int statusCode, String body) {
+    final details = errorDetails(body);
+    switch (statusCode) {
+      case 401:
+      case 403:
+        return AuthError(details: details);
+      case 402:
+        return InsufficientFunds(details: details);
+      case 429:
+        return const RateLimited();
+      case 404:
+        return ModelNotFoundError(details: details);
+      case 400:
+      case 422:
+        return BadRequestError(details: details);
+    }
+    if (statusCode >= 500) {
+      return ServerError(statusCode: statusCode, details: details);
+    }
+    return UnknownGenError(details: details);
+  }
+
+  /// Фактическая стоимость генерации (в рублях) по X-Generation-Id:
+  /// GET {base}/generation?id=... — поле total_cost (доки RouterAI).
+  /// null — стоимость недоступна (контракт R4: неизвестная сумма
+  /// не подменяется нулём).
+  static Future<MessageCost?> fetchCost({
+    required http.Client client,
+    required String base,
+    required String apiKey,
+    required String genId,
+  }) async {
+    try {
+      final key = apiKey
+          .trim()
+          .replaceFirst(RegExp(r'^Bearer\s+', caseSensitive: false), '');
+      final resp = await client
+          .get(
+            Uri.parse('$base/generation?id=$genId'),
+            headers: <String, String>{
+              if (key.isNotEmpty) 'Authorization': 'Bearer $key',
+            },
+          )
+          .timeout(const Duration(seconds: 30));
+      if (resp.statusCode < 200 || resp.statusCode >= 300) return null;
+      final j = jsonDecode(resp.body);
+      if (j is! Map) return null;
+      final raw = j['total_cost'] ?? j['cost'] ?? j['cost_rub'];
+      if (raw is! num) return null;
+      return MessageCost.fromUsage(<String, dynamic>{
+        'cost_rub': raw,
+        'cost': raw,
+      });
+    } catch (_) {
+      return null;
+    }
+  }
+}
+
+/// Исполнитель озвучки (TTS) RouterAI (R-AUDIO-1):
+/// POST {base}/audio/speech с {model, input, voice?, response_format,
+/// input_references?}. Ответ при 200 — СЫРЫЕ байты аудио (audio/mpeg или
+/// audio/pcm), НЕ JSON; mp3 сохраняется как есть, pcm оборачивается
+/// в 44-байтный WAV-контейнер (16 бит, mono; Gemini TTS — 24 кГц,
+/// heygen-voice-1* — 44.1 кГц). Стоимость — по заголовку X-Generation-Id
+/// через GET {base}/generation?id=... (total_cost, в рублях).
+///
+/// Клонирование голоса: при прикреплённом образце поле voice НЕ
+/// отправляется — запрос с обоими полями отклоняется ошибкой 400
+/// (доки RouterAI «Клонирование голоса по образцу»).
+///
+/// Правило пользователя: локальная озвучка ответов чата идёт через
+/// on-device TtsService и НИКОГДА не использует этот исполнитель.
+class AudioSpeechExecutor extends GenerationExecutor {
+  static const Duration _speechTimeout = Duration(seconds: 120);
+
+  http.Client? _client;
+  bool _cancelled = false;
+
+  @override
+  void cancel() {
+    _cancelled = true;
+    _client?.close();
+    _client = null;
+  }
+
+  @override
+  Stream<GenerationEvent> run(GenerationRequest request) async* {
+    final client = _client = http.Client();
+    try {
+      final base = request.baseUrl.trim().replaceAll(RegExp(r'/+$'), '');
+      final model = _AudioCommon.outModelId(request.model);
+      if (base.isEmpty || model.isEmpty) {
+        yield const GenerationFailure(
+          BadRequestError(
+            details: 'Не указано подключение или модель озвучки.',
+          ),
+        );
+        return;
+      }
+      final input = _AudioCommon.lastUserText(request.messages);
+      if (input.trim().isEmpty) {
+        yield const GenerationFailure(
+          BadRequestError(
+            details: 'Пустой текст для озвучки. Введите текст в поле ввода.',
+          ),
+        );
+        return;
+      }
+      final refs = _inputReferences(request);
+      // google/gemini-*-tts отдают только pcm (mp3 -> ошибка 400),
+      // heygen-voice-1* — только pcm 44.1 кГц: формат фиксируется.
+      final forcedPcm = _pcmOnlyModel(model);
+      final format = forcedPcm
+          ? 'pcm'
+          : _chooseFormat(request.parameters['response_format']);
+      final voice = (AudioSelectionStore.voice ?? '').trim();
+      final body = <String, dynamic>{
+        'model': model,
+        'input': input,
+        'response_format': format,
+        if (refs.isEmpty && voice.isNotEmpty) 'voice': voice,
+        if (refs.isNotEmpty) 'input_references': refs,
+      };
+      if (_cancelled) return;
+      final req = http.Request('POST', Uri.parse('$base/audio/speech'))
+        ..headers['Content-Type'] = 'application/json'
+        ..body = jsonEncode(body);
+      final resp = await client.send(req).timeout(_speechTimeout);
+      final bytes = await resp.stream.toBytes();
+      if (_cancelled) return;
+      if (resp.statusCode != 200) {
+        yield GenerationFailure(
+          _AudioCommon.errorFor(
+            resp.statusCode,
+            utf8.decode(bytes, allowMalformed: true),
+          ),
+        );
+        return;
+      }
+
+      final contentType =
+          (resp.headers['content-type'] ?? '').toLowerCase();
+      final asPcm = format == 'pcm' || contentType.contains('pcm');
+      var data = bytes;
+      var ext = 'mp3';
+      if (asPcm) {
+        data = ArtifactMaterializer.wrapPcmInWav(
+          bytes,
+          sampleRate: _sampleRate(model),
+        );
+        ext = 'wav';
+      }
+      if (data.isEmpty) {
+        yield const GenerationFailure(
+          UnknownGenError(details: 'Провайдер вернул пустое аудио.'),
+        );
+        return;
+      }
+      final path = await ArtifactMaterializer.materializeAudioBytes(
+        data,
+        ext: ext,
+        prompt: input,
+        modelId: model,
+      );
+      if (path == null) {
+        yield const GenerationFailure(
+          UnknownGenError(
+            details: 'Не удалось сохранить синтезированное аудио.',
+          ),
+        );
+        return;
+      }
+      final genId = (resp.headers['x-generation-id'] ??
+              resp.headers['X-Generation-Id'] ??
+              '')
+          .trim();
+      MessageCost? cost;
+      if (genId.isNotEmpty) {
+        cost = await _AudioCommon.fetchCost(
+          client: client,
+          base: base,
+          apiKey: request.apiKey,
+          genId: genId,
+        );
+      }
+      yield GenCompleted(
+        jobId: genId,
+        localPath: path,
+        kind: 'audio',
+        cost: cost,
+      );
+    } on TimeoutException {
+      if (!_cancelled) {
+        yield const GenerationFailure(
+          JobTimeout(details: 'Озвучка не завершилась за отведённое время.'),
+        );
+      }
+    } catch (e) {
+      if (!_cancelled) {
+        yield GenerationFailure(
+          NetworkError(details: 'Ошибка соединения: $e'),
+        );
+      }
+    } finally {
+      _client = null;
+      client.close();
+    }
+  }
+
+  /// Модели, отдающие только pcm: google/gemini-*-tts (24 кГц)
+  /// и heygen/heygen-voice-1* (44.1 кГц) — доки RouterAI.
+  static bool _pcmOnlyModel(String model) {
+    final l = model.toLowerCase();
+    if (l.contains('heygen')) return true;
+    return (l.contains('google') || l.contains('gemini')) &&
+        l.contains('tts');
+  }
+
+  /// Частота дискретизации pcm-ответа: heygen — 44.1 кГц, остальные
+  /// (Gemini TTS) — 24 кГц.
+  static int _sampleRate(String model) =>
+      model.toLowerCase().contains('heygen') ? 44100 : 24000;
+
+  /// Формат: выбор пользователя (AudioSelectionStore), затем
+  /// GenerationRequest.parameters, затем 'mp3'. Только mp3/pcm.
+  static String _chooseFormat(Object? param) {
+    final stored = AudioSelectionStore.responseFormat?.trim().toLowerCase();
+    final fromParam = param is String ? param.trim().toLowerCase() : '';
+    final chosen = (stored != null && stored.isNotEmpty)
+        ? stored
+        : (fromParam.isNotEmpty ? fromParam : 'mp3');
+    return chosen == 'pcm' ? 'pcm' : 'mp3';
+  }
+
+  /// Образцы голоса для клонирования: pass-through из
+  /// parameters['input_references'] либо сборка из input_audio-частей
+  /// сообщений — data URI С префиксом (формат доков RouterAI:
+  /// "data:audio/wav;base64,...").
+  List<Map<String, dynamic>> _inputReferences(GenerationRequest request) {
+    final out = <Map<String, dynamic>>[];
+    final raw = request.parameters['input_references'];
+    if (raw is List) {
+      for (final item in raw) {
+        if (item is Map) out.add(Map<String, dynamic>.from(item));
+      }
+    }
+    if (out.isEmpty) {
+      for (final part in _AudioCommon.audioParts(request.messages)) {
+        out.add(<String, dynamic>{
+          'type': 'input_audio',
+          'input_audio': <String, dynamic>{
+            'data': 'data:audio/${part.format};base64,${part.data}',
+          },
+        });
+      }
+    }
+    return out;
+  }
+}
+
+/// Исполнитель распознавания речи (STT) RouterAI (R-AUDIO-1):
+/// POST {base}/audio/transcriptions, JSON {model, input_audio: {data
+/// (сырой base64 БЕЗ префикса data:), format}}. Ответ — JSON
+/// {"text": ..., "usage": {"seconds", "cost" (рубли), ...}}; текст
+/// уходит в чат как [GenerationDelta] (ответ модели).
+class AudioTranscriptionExecutor extends GenerationExecutor {
+  static const Duration _transcribeTimeout = Duration(seconds: 120);
+
+  http.Client? _client;
+  bool _cancelled = false;
+
+  @override
+  void cancel() {
+    _cancelled = true;
+    _client?.close();
+    _client = null;
+  }
+
+  @override
+  Stream<GenerationEvent> run(GenerationRequest request) async* {
+    final client = _client = http.Client();
+    try {
+      final base = request.baseUrl.trim().replaceAll(RegExp(r'/+$'), '');
+      final model = _AudioCommon.outModelId(request.model);
+      if (base.isEmpty || model.isEmpty) {
+        yield const GenerationFailure(
+          BadRequestError(
+            details: 'Не указано подключение или модель распознавания.',
+          ),
+        );
+        return;
+      }
+      final audios = _AudioCommon.audioParts(request.messages);
+      if (audios.isEmpty) {
+        yield const GenerationFailure(
+          BadRequestError(
+            details: 'Прикрепите аудиофайл (wav, mp3, m4a, ogg, flac, '
+                'aac, webm) для распознавания речи.',
+          ),
+        );
+        return;
+      }
+      final first = audios.first;
+      final language =
+          (request.parameters['language'] ?? '').toString().trim();
+      final body = <String, dynamic>{
+        'model': model,
+        'input_audio': <String, dynamic>{
+          'data': first.data,
+          'format': first.format,
+        },
+        if (language.isNotEmpty) 'language': language,
+      };
+      if (_cancelled) return;
+      final req = http.Request(
+        'POST',
+        Uri.parse('$base/audio/transcriptions'),
+      )
+        ..headers['Content-Type'] = 'application/json'
+        ..body = jsonEncode(body);
+      final resp = await client.send(req).timeout(_transcribeTimeout);
+      final bytes = await resp.stream.toBytes();
+      if (_cancelled) return;
+      final text = utf8.decode(bytes, allowMalformed: true);
+      if (resp.statusCode != 200) {
+        yield GenerationFailure(
+          _AudioCommon.errorFor(resp.statusCode, text),
+        );
+        return;
+      }
+      String transcript = '';
+      try {
+        final j = jsonDecode(text);
+        if (j is Map) transcript = (j['text'] as String?) ?? '';
+      } catch (_) {}
+      if (transcript.isEmpty) {
+        yield const GenerationFailure(
+          UnknownGenError(
+            details: 'Провайдер не вернул текст распознавания.',
+          ),
+        );
+        return;
+      }
+      yield GenerationDelta(content: transcript);
+    } on TimeoutException {
+      if (!_cancelled) {
+        yield const GenerationFailure(
+          JobTimeout(
+            details: 'Распознавание не завершилось за отведённое время.',
+          ),
+        );
+      }
+    } catch (e) {
+      if (!_cancelled) {
+        yield GenerationFailure(
+          NetworkError(details: 'Ошибка соединения: $e'),
+        );
+      }
+    } finally {
+      _client = null;
+      client.close();
+    }
+  }
+}

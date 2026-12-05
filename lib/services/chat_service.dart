@@ -198,6 +198,21 @@ class ChatService {
   /// Имя карточки предзапроса поиска в чате (режим «Модель-инструмент»).
   static const String preQueryToolName = 'Поиск (модель-инструмент)';
 
+  /// R-AUDIO-1: признак «активная модель принимает аудио на вход» —
+  /// чат-модели с модальностью 'audio' в каталоге (например
+  /// openai/gpt-audio) и STT/TTS-модели RouterAI (образец голоса для
+  /// клонирования, аудио для распознавания). Устанавливается
+  /// ActiveModelController при разрешении активной модели.
+  /// false — прежнее поведение: прикреплённые аудиофайлы не кодируются
+  /// в контент (чтобы не ломать текстовые модели лишним полем).
+  static bool activeModelAcceptsAudioInput = false;
+
+  /// Форматы аудио, кодируемые в input_audio (доки RouterAI:
+  /// docs/guides/overview/multimodal/speech-to-text).
+  static const Set<String> _audioInputFormats = <String>{
+    'wav', 'mp3', 'm4a', 'ogg', 'flac', 'aac', 'webm',
+  };
+
   static Future<dynamic> buildUserContent(
     String text,
     List<PickedFileRef> files,
@@ -212,6 +227,7 @@ class ChatService {
     const textExt = <String>{'txt', 'md', 'json', 'dart', 'csv', 'log'};
 
     final images = <Map<String, dynamic>>[];
+    final audioParts = <Map<String, dynamic>>[];
     final extra = <String>[];
     for (final f in files) {
       try {
@@ -232,6 +248,24 @@ class ChatService {
               'url': 'data:${mime[ext]};base64,${base64Encode(bytes)}',
             },
           });
+        } else if (activeModelAcceptsAudioInput &&
+            _audioInputFormats.contains(ext)) {
+          // R-AUDIO-1: аудио на вход чата/STT — сырой base64 БЕЗ
+          // префикса data: (доки RouterAI: «аудио передаётся как строка
+          // base64 (сырые байты, не data URI)»).
+          final len = await file.length();
+          if (len > kMaxAttachmentBytes) {
+            extra.add('(файл ${f.name} пропущен: больше 8 МБ)');
+            continue;
+          }
+          final bytes = await file.readAsBytes();
+          audioParts.add(<String, dynamic>{
+            'type': 'input_audio',
+            'input_audio': <String, dynamic>{
+              'data': base64Encode(bytes),
+              'format': ext,
+            },
+          });
         } else if (textExt.contains(ext)) {
           final content = await file.readAsString();
           extra.add('Содержимое файла ${f.name}:\n$content');
@@ -246,10 +280,11 @@ class ChatService {
       ...extra,
     ];
     final full = parts.join('\n\n');
-    if (images.isEmpty) return full;
+    if (images.isEmpty && audioParts.isEmpty) return full;
     return <Map<String, dynamic>>[
       <String, dynamic>{'type': 'text', 'text': full},
       ...images,
+      ...audioParts,
     ];
   }
 

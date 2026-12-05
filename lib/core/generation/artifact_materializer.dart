@@ -414,4 +414,83 @@ abstract final class ArtifactMaterializer {
     }
     return '.mp4';
   }
+
+  // ---------- R-AUDIO-1: аудио ----------
+
+  /// Тестовый оверрайд каталога документов: unit-тесты исполняются без
+  /// платформенных каналов path_provider. null — обычный путь
+  /// (getApplicationDocumentsDirectory).
+  static String? documentsDirOverride;
+
+  static const int _maxAudioBytes = 50 * 1024 * 1024;
+
+  static int _audioSeq = 0;
+
+  /// Сохраняет синтезированное аудио (TTS RouterAI) в
+  /// Documents/GenTech/audio и возвращает абсолютный путь файла
+  /// (GenCompleted.localPath -> медиа-часть сообщения чата) либо null
+  /// (пустые данные, превышение лимита, ошибка записи).
+  static Future<String?> materializeAudioBytes(
+    List<int> bytes, {
+    required String ext,
+    String prompt = '',
+    String modelId = '',
+  }) async {
+    final data = bytes;
+    if (data.isEmpty || data.length > _maxAudioBytes) return null;
+    final clean =
+        ext.trim().toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '');
+    try {
+      final docsPath = documentsDirOverride ??
+          (await getApplicationDocumentsDirectory()).path;
+      final folder = Directory('$docsPath/GenTech/audio');
+      await folder.create(recursive: true);
+      _audioSeq++;
+      final file = File(
+        '${folder.path}/audio_${DateTime.now().millisecondsSinceEpoch}'
+        '_$_audioSeq.${clean.isEmpty ? 'mp3' : clean}',
+      );
+      await file.writeAsBytes(data, flush: true);
+      return file.path;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Оборачивает сырой PCM (16 бит, mono) в 44-байтный WAV-контейнер:
+  /// google/gemini-*-tts отдают только pcm 24 кГц, heygen-voice-1* —
+  /// 44.1 кГц (доки RouterAI «Форматы вывода»). Без WAV-заголовка
+  /// сырой байтовый поток не проигрывается плеером.
+  static List<int> wrapPcmInWav(
+    List<int> pcm, {
+    int sampleRate = 24000,
+    int channels = 1,
+    int bitsPerSample = 16,
+  }) {
+    final dataLen = pcm.length;
+    final bytesPerSample = bitsPerSample ~/ 8;
+    final byteRate = sampleRate * channels * bytesPerSample;
+    final blockAlign = channels * bytesPerSample;
+    final out = BytesBuilder();
+    out.add(ascii.encode('RIFF'));
+    out.add(_u32(36 + dataLen));
+    out.add(ascii.encode('WAVE'));
+    out.add(ascii.encode('fmt '));
+    out.add(_u32(16));
+    out.add(_u16(1)); // PCM
+    out.add(_u16(channels));
+    out.add(_u32(sampleRate));
+    out.add(_u32(byteRate));
+    out.add(_u16(blockAlign));
+    out.add(_u16(bitsPerSample));
+    out.add(ascii.encode('data'));
+    out.add(_u32(dataLen));
+    out.add(pcm);
+    return out.toBytes();
+  }
+
+  static List<int> _u32(int v) =>
+      <int>[v & 255, (v >> 8) & 255, (v >> 16) & 255, (v >> 24) & 255];
+
+  static List<int> _u16(int v) => <int>[v & 255, (v >> 8) & 255];
 }

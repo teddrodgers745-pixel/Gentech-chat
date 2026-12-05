@@ -34,11 +34,11 @@ import 'user_param_override_store.dart';
 ///  - события каталога/пресета во время разрешения модели не теряются:
 ///    пропуск записывается и после [_resolve] выполняется повторный
 ///    пересчёт ([_resolveGuarded]);
-///  - служебные/аудио типы каталога (tts, stt, music, embedding,
-///    classification) помечаются как «неподдерживаемый тип», а не
-///    маскируются под текст ([isCurrentTypeUnsupported]); при добавлении
-///    аудио тип, маршрутизацию, событие, сохранение и UI обновлять
-///    совместно;
+///  - служебные типы каталога (music, embedding, classification)
+///    помечаются как «неподдерживаемый тип», а не маскируются под текст
+///    ([isCurrentTypeUnsupported]); аудио-типы tts/stt — полноценные
+///    маршруты (R-AUDIO-1): при добавлении нового типа маршрутизация,
+///    событие, сохранение и UI обновлять совместно;
 ///  - публикация merged-параметров индексируется только ПОЛНЫМ id
 ///    (сырой и нормализованный); короткий id без префикса провайдера
 ///    больше не используется — одноимённые модели не перезаписывают
@@ -71,6 +71,12 @@ import 'user_param_override_store.dart';
 /// R-CAT-1-catalog: строгий каталожный режим медиа-моделей распространён
 /// с Polza на RouterAI (isStrictCatalogMedia): чипы панели ТОЛЬКО из
 /// каталога подключения — никаких curatedParams и выдуманных дефолтов.
+///
+/// R-AUDIO-1: типы каталога 'tts' и 'stt' резолвятся в
+/// [ActiveModelKind.tts] / [ActiveModelKind.stt] (маршруты
+/// AudioSpeechExecutor / AudioTranscriptionExecutor) и выставляют
+/// [ChatService.activeModelAcceptsAudioInput] — кодирование
+/// прикреплённых аудиофайлов в input_audio-части.
 class ActiveModelController extends ChangeNotifier {
   /// [SearchCapabilityResolver] пробрасывается снаружи (main.dart /
   /// место создания контроллера); по умолчанию — статический резолвер.
@@ -115,14 +121,19 @@ class ActiveModelController extends ChangeNotifier {
 
   /// Типы каталога, которые чат умеет выполнять (панель ввода и фасад
   /// генерации поддерживают ровно эти маршруты).
+  ///
+  /// R-AUDIO-1: добавлены аудио-маршруты 'tts' (POST /audio/speech) и
+  /// 'stt' (POST /audio/transcriptions) RouterAI.
   static const Set<String> _supportedRouteTypes = <String>{
-    'chat', 'image', 'video',
+    'chat', 'image', 'video', 'tts', 'stt',
   };
 
-  /// Служебные/аудио типы каталога, для которых панель показывает
-  /// «неподдерживаемый тип», пока аудио не реализовано (R6, п.1).
+  /// Служебные типы каталога, для которых панель показывает
+  /// «неподдерживаемый тип». R-AUDIO-1: аудио-типы 'tts'/'stt' выведены
+  /// из этого списка — они маршрутизируются как полноценные виды
+  /// генерации ([ActiveModelKind.tts] / [ActiveModelKind.stt]).
   static const Set<String> unsupportedCatalogTypes = <String>{
-    'tts', 'stt', 'embedding', 'music', 'classification',
+    'embedding', 'music', 'classification',
   };
 
   /// Нормализованный id активной модели, для которой в последний раз
@@ -212,9 +223,10 @@ class ActiveModelController extends ChangeNotifier {
   String get currentCatalogType => _lastCatalogType;
 
   /// true — каталог отнёс активную модель к типу, который приложение
-  /// пока не поддерживает в чате (tts, stt, embedding, music,
-  /// classification и прочие не-'chat/image/video' типы). Панель ввода
-  /// показывает «неподдерживаемый тип», а не текстовый режим (R6, п.1).
+  /// не поддерживает в чате (embedding, music, classification и прочие
+  /// не-'chat/image/video/tts/stt' типы). Панель ввода показывает
+  /// «неподдерживаемый тип», а не текстовый режим (R6, п.1).
+  /// R-AUDIO-1: 'tts'/'stt' поддерживаются и сюда НЕ попадают.
   bool get isCurrentTypeUnsupported =>
       _lastCatalogType.isNotEmpty &&
       !_supportedRouteTypes.contains(_lastCatalogType);
@@ -1074,6 +1086,18 @@ class ActiveModelController extends ChangeNotifier {
     final vision = entry != null &&
         entry.modalities.any((m) => m.toLowerCase() == 'image');
 
+    // R-AUDIO-1: признак «модель принимает аудио на вход» — чат-модели
+    // с модальностью 'audio' в каталоге (например openai/gpt-audio) и
+    // STT/TTS-модели (аудио для распознавания, образец голоса для
+    // клонирования). ChatService.buildUserContent кодирует прикреплённые
+    // аудиофайлы в input_audio-части ТОЛЬКО при true — поведение чата
+    // для моделей без аудио-входа не меняется.
+    ChatService.activeModelAcceptsAudioInput =
+        (entry != null &&
+            entry.modalities.any((m) => m.toLowerCase() == 'audio')) ||
+        kind == ActiveModelKind.stt ||
+        kind == ActiveModelKind.tts;
+
     final savedReasoning = settings.reasoningForModel(modelId);
     final resolvedReasoningLevel = _resolveReasoningLevel(
       levels: reasoningLevels,
@@ -1158,8 +1182,9 @@ class ActiveModelController extends ChangeNotifier {
         _selectedSeed = params?.seed;
       }
     } else {
-      // Текстовая модель: медиа-параметры не применяются — сбрасываем
-      // выбранные значения, чтобы они не утекли в следующий запрос.
+      // Текстовая/аудио модель: медиа-параметры не применяются —
+      // сбрасываем выбранные значения, чтобы они не утекли в следующий
+      // запрос.
       _selectedAspectRatio = null;
       _selectedDuration = null;
       _selectedResolution = null;
@@ -1325,9 +1350,12 @@ class ActiveModelController extends ChangeNotifier {
   /// [CatalogTypeSources.catalog]. Эвристики и параметры не используются.
   ///
   /// Каталожный тип запоминается в [_lastCatalogType], чтобы панель
-  /// ввода могла отличить служебные/аудио типы (tts, stt, music, ...)
-  /// от текстовых и показать «неподдерживаемый тип», а не текстовый
-  /// режим (R6, п.1).
+  /// ввода могла отличить служебные типы (embedding, music, ...)
+  /// от поддерживаемых (R6, п.1).
+  ///
+  /// R-AUDIO-1: 'tts' и 'stt' — полноценные виды модели
+  /// [ActiveModelKind.tts] / [ActiveModelKind.stt] (маршруты
+  /// AudioSpeechExecutor / AudioTranscriptionExecutor).
   (ActiveModelKind, String) _kindWithCatalog(
     CatalogEntry? entry,
     String? typeOverride,
@@ -1339,6 +1367,8 @@ class ActiveModelController extends ChangeNotifier {
         switch (typeOverride) {
           'image' => ActiveModelKind.image,
           'video' => ActiveModelKind.video,
+          'tts' => ActiveModelKind.tts,
+          'stt' => ActiveModelKind.stt,
           _ => ActiveModelKind.text,
         },
         'override типа',
@@ -1356,12 +1386,14 @@ class ActiveModelController extends ChangeNotifier {
         case 'chat':
           return (ActiveModelKind.text, 'каталог (${e.capabilitiesSource})');
         case 'tts':
+          return (ActiveModelKind.tts, 'каталог (${e.capabilitiesSource})');
         case 'stt':
+          return (ActiveModelKind.stt, 'каталог (${e.capabilitiesSource})');
         case 'embedding':
         case 'music':
         case 'classification':
-          // Пока аудио не реализовано, служебные типы не выглядят как
-          // текст: см. isCurrentTypeUnsupported.
+          // Служебные типы не выглядят как текст:
+          // см. isCurrentTypeUnsupported.
           return (ActiveModelKind.text,
               'каталог: служебный тип $type (не выглядит как текст в панели)');
         default:

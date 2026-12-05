@@ -7,11 +7,23 @@ import 'param_spec.dart';
 ///  - [text] — обычная текстовая (чат) модель;
 ///  - [image] — генератор изображений;
 ///  - [video] — генератор видео (асинхронная задача);
+///  - [tts] — синтез речи по тексту (R-AUDIO-1: POST /audio/speech
+///    RouterAI, отдельный маршрут от локальной озвучки ответов);
+///  - [stt] — распознавание речи (R-AUDIO-1: POST /audio/transcriptions);
 ///  - [live] — голосовой realtime-режим;
-///  - [skip] — служебная модель (озвучка, апскейл и т.п.), параметры
+///  - [skip] — служебная модель (апскейл и т.п.), параметры
 ///    генерации ей не нужны;
 ///  - [unknown] — модель неизвестна каталогу и override.
-enum ActiveModelKind { text, image, video, live, skip, unknown }
+enum ActiveModelKind {
+  text,
+  image,
+  video,
+  tts,
+  stt,
+  live,
+  skip,
+  unknown,
+}
 
 /// Центральный объект «что умеет активная модель».
 ///
