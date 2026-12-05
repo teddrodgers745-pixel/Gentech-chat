@@ -8,6 +8,18 @@
 // (рубли, поля currency нет); recraft/recraft-v4-vector —
 // pricing.image_output 8.6713328 с pricing_units.image_output == "image";
 // kwaivgi/kling-v4.0 — «Секунда видео: от 17 ₽» (сайт каталога).
+//
+// R-COST-1-pricing-heal1 (лог CI run 47574245570, шаг Analyze Code):
+//  1) missing_identifier 134:68 — символ `$` в описании теста
+//     «(рендер без символа $)» внутри одинарной строки запускал
+//     строковую интерполяцию (`$)` — парсер ждал идентификатор).
+//     Экранировано: `\$`.
+//  2) Пока файл не парсился, семантические ошибки в нём не показывались.
+//     `c` имеет тип MessageCost? (fromUsage возвращает nullable), а
+//     обращения c.currency / c.symbol / c.formatted шли без `!` —
+//     оператор `!` НЕ продвигает переменную, обращение было бы ошибкой
+//     «nullable receiver». К каждому обращению добавлен `!`; проверки
+//     не изменены.
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -127,18 +139,18 @@ void main() {
       );
       expect(c, isNotNull);
       expect(c!.cost, 3.4);
-      expect(c.currency, 'RUB');
-      expect(c.formatted, '3,4 ₽');
+      expect(c!.currency, 'RUB');
+      expect(c!.formatted, '3,4 ₽');
     });
 
-    test('пустая валюта НЕ считается долларом (рендер без символа $)',
+    test('пустая валюта НЕ считается долларом (рендер без символа \$)',
         () {
       final c = MessageCost.fromUsage(const {'cost': 3.4});
       expect(c, isNotNull);
       expect(c!.currency, '');
-      expect(c.symbol, '');
-      expect(c.formatted, '3,4');
-      expect(c.formatted.contains(r'$'), isFalse);
+      expect(c!.symbol, '');
+      expect(c!.formatted, '3,4');
+      expect(c!.formatted.contains(r'$'), isFalse);
     });
   });
 

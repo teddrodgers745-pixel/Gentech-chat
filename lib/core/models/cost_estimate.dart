@@ -265,7 +265,7 @@ abstract final class CostEstimator {
     }
 
     final selected = _nonEmptyString(resolution) ??
-        _nonEmptyString(media?['resolution_default']);
+        _nonEmptyString(media['resolution_default']);
     final tier = _selectVariantTier(tiers, selected);
     if (tier == null) return CostEstimate.unknown;
 
