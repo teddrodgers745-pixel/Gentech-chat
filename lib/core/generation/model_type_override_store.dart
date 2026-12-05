@@ -107,6 +107,12 @@ class ModelTypeOverrideStore {
   /// Единый резолвер типа: ручной override, затем каталог с
   /// [CatalogTypeSources.catalog], иначе [ModelTypes.unknown].
   /// Эвристики и curated не используются.
+  ///
+  /// R-CAT-1-catalog: служебные/аудио типы каталога ('tts', 'stt',
+  /// 'embedding', 'music', 'classification') возвращаются КАК ЕСТЬ —
+  /// каталог их реально сообщил. Они не маппятся в 'chat' и не
+  /// выбрасываются: исполнители честно увидят несовместимый тип,
+  /// а не уведут модель в текстовый маршрут.
   Future<String> resolveType(
     String modelId, {
     String? connectionId,
@@ -129,16 +135,17 @@ class ModelTypeOverrideStore {
       switch (type) {
         case 'chat':
         case 'text':
-        case 'tts':
-        case 'stt':
-        case 'embedding':
-        case 'music':
-        case 'classification':
           return ModelTypes.text;
         case 'image':
           return ModelTypes.image;
         case 'video':
           return ModelTypes.video;
+        case 'tts':
+        case 'stt':
+        case 'embedding':
+        case 'music':
+        case 'classification':
+          return type;
         default:
           return ModelTypes.unknown;
       }

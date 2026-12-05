@@ -126,7 +126,15 @@ class ProviderCatalogService extends ChangeNotifier {
   /// include_providers/include_capabilities. Кэш, записанный до этого
   /// изменения, содержит пустые `modalities` у всех записей Polza и
   /// инвалидируется: модальности перечитываются из свежего каталога.
-  static const int _cacheSchemaVersion = 4;
+  ///
+  /// R-CAT-1-catalog: 4 -> 5 — парсер каталога RouterAI теперь читает
+  /// architecture.input_modalities/output_modalities (тип, Vision),
+  /// max_image_references (CatalogEntry.maxReferenceImages) и сохраняет
+  /// сырые блоки цен (pricing_raw/pricing_units/image_pricing_raw/
+  /// video_pricing_raw). Кэш, записанный до этого изменения, содержит
+  /// у ВСЕХ записей RouterAI пустые type/modalities/maxReferenceImages
+  /// и инвалидируется: записи перечитываются из свежего каталога.
+  static const int _cacheSchemaVersion = 5;
 
   // Ключ карты — исходный id модели. Это сохраняет разные исходные id,
   // которые нормализатор мог бы привести к одному значению.

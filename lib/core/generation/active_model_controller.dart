@@ -68,6 +68,10 @@ import 'user_param_override_store.dart';
 /// Лист «Свои параметры модели» и панель строят чипсы и «Сбросить к
 /// значениям каталога» по чистому каталогу, а не по слитому набору,
 /// урезанному до сохранённого override.
+///
+/// R-CAT-1-catalog: строгий каталожный режим медиа-моделей распространён
+/// с Polza на RouterAI (isStrictCatalogMedia): чипы панели ТОЛЬКО из
+/// каталога подключения — никаких curatedParams и выдуманных дефолтов.
 class ActiveModelController extends ChangeNotifier {
   /// [SearchCapabilityResolver] пробрасывается снаружи (main.dart /
   /// место создания контроллера); по умолчанию — статический резолвер.
@@ -907,7 +911,11 @@ class ActiveModelController extends ChangeNotifier {
 
     final (kind, kindSource) = _kindWithCatalog(entry, typeOverride);
 
-    final isPolzaMedia = cid == 'polza' &&
+    // R-CAT-1-catalog: строгий каталожный режим для медиа-моделей Polza
+    // и RouterAI. Для таких моделей чипы панели собираются ТОЛЬКО из
+    // каталога подключения: никаких curatedParams, ModelPresets и
+    // выдуманных дефолтов медиа-параметров.
+    final isStrictCatalogMedia = (cid == 'polza' || cid == 'routerai') &&
         (kind == ActiveModelKind.image || kind == ActiveModelKind.video);
 
     // ---- Параметры генерации (Stage 2b (c): merge по каждому полю) ----
@@ -930,7 +938,7 @@ class ActiveModelController extends ChangeNotifier {
     }
 
     ModelParameters? curatedParams;
-    if (!isPolzaMedia) {
+    if (!isStrictCatalogMedia) {
       curatedParams = await _loadCuratedParams(modelId, norm);
       if (token != _resolveToken) return;
     }
@@ -948,11 +956,16 @@ class ActiveModelController extends ChangeNotifier {
     if (token != _resolveToken) return;
 
     if (kind == ActiveModelKind.video || kind == ActiveModelKind.image) {
+      // RouterAI: выдуманные дефолты медиа-параметров (пропорции,
+      // разрешения, длительности) не применяются — панель показывает
+      // только то, что реально сообщил каталог RouterAI. Для остальных
+      // подключений (включая Polza) поведение прежнее.
+      final allowFallbackMediaDefaults = cid != 'routerai';
       if (params == null ||
           !params.hasAny ||
           (kind == ActiveModelKind.video &&
               (params.durations == null || params.durations!.isEmpty))) {
-        final catalogFallback = isPolzaMedia
+        final catalogFallback = isStrictCatalogMedia
             ? null
             : await _lookupCatalogParams(modelId, norm);
         if (catalogFallback != null &&
@@ -968,15 +981,19 @@ class ActiveModelController extends ChangeNotifier {
               ) ??
               catalogFallback;
         }
-        if (params == null ||
-            !params.hasAny ||
-            (kind == ActiveModelKind.video &&
-                (params.durations == null || params.durations!.isEmpty)) ||
-            (kind == ActiveModelKind.video && params.resolutions.isEmpty)) {
+        if (allowFallbackMediaDefaults &&
+            (params == null ||
+                !params.hasAny ||
+                (kind == ActiveModelKind.video &&
+                    (params.durations == null ||
+                        params.durations!.isEmpty)) ||
+                (kind == ActiveModelKind.video &&
+                    params.resolutions.isEmpty))) {
           params = defaultMediaParams(kind, norm, params);
           paramsSource = 'дефолт медиа';
         }
-      } else if (kind == ActiveModelKind.video &&
+      } else if (allowFallbackMediaDefaults &&
+          kind == ActiveModelKind.video &&
           params.resolutions.isEmpty) {
         params = defaultMediaParams(kind, norm, params);
       }
@@ -986,15 +1003,15 @@ class ActiveModelController extends ChangeNotifier {
     // Тот же путь слияния, что у merged, но БЕЗ пользовательского
     // override (user: null). Источник правды для чипсов листа «Свои
     // параметры модели», кнопки «Сбросить к значениям каталога» и
-    // панельных чипсов при одиночном override-значении. Для не-Polza
-    // медиа при пустом каталоге применяются дефолты медиа (как у merged).
+    // панельных чипсов при одиночном override-значении. Для строгого
+    // каталожного режима (Polza/RouterAI медиа) дефолты не подмешиваются.
     var pureCatalogParams = _mergeFieldLevel(
       user: null,
       fromCatalog: dynamicParams,
       curated: curatedParams,
     );
     if ((kind == ActiveModelKind.video || kind == ActiveModelKind.image) &&
-        !isPolzaMedia &&
+        !isStrictCatalogMedia &&
         (pureCatalogParams == null || !pureCatalogParams.hasAny)) {
       pureCatalogParams = defaultMediaParams(kind, norm, pureCatalogParams);
     }
@@ -1162,8 +1179,9 @@ class ActiveModelController extends ChangeNotifier {
     _activeReasoningNorm = norm;
     _activeReasoningNoneAllowed = reasoningNoneAllowed;
     _activeReasoningDefault = reasoningDefault;
-    // G2-media-references: лимит референсов из каталога Polza
-    // (parameters.images.max) — единственный источник правды.
+    // G2-media-references: лимит референсов из каталога — единственный
+    // источник правды. R-CAT-1-catalog: для RouterAI лимит читается и из
+    // mediaParams['max_image_references'] (формат RouterAI).
     final maxRefs = _maxReferenceImagesFromCatalog(entry);
     _current = ActiveModelCapabilities(
       modelId: modelId,
@@ -1274,12 +1292,16 @@ class ActiveModelController extends ChangeNotifier {
   /// Максимум референсных изображений медиа-модели (G2-media-references):
   /// параметры.images.max каталога Polza («Входные изображения
   /// (image-to-video)», например 7 у grok-imagine-video-1-5). null —
-  /// каталог не сообщил лимит: скрепка референсов скрыта. Запасной
-  /// путь — карта `images` в mediaParams (max/maxImages).
+  /// каталог не сообщил лимит: скрепка референсов скрыта. Запасные
+  /// пути — карта `images` в mediaParams (max/maxImages) и
+  /// mediaParams['max_image_references'] (формат RouterAI,
+  /// R-CAT-1-catalog).
   static int? _maxReferenceImagesFromCatalog(CatalogEntry? e) {
     final en = e;
     if (en == null) return null;
     if (en.maxReferenceImages != null) return en.maxReferenceImages;
+    final directRefs = _intFromCatalog(en.mediaParams['max_image_references']);
+    if (directRefs != null) return directRefs;
     final raw = en.mediaParams['images'];
     if (raw is Map) {
       final max = raw['max'] ?? raw['maxImages'] ?? raw['maximum'];

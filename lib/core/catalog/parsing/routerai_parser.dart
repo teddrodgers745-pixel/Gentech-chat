@@ -8,7 +8,10 @@ import 'reasoning_levels.dart';
 /// Терпимый парсер каталога моделей RouterAI (GET {baseUrl}/models).
 ///
 /// Разбирает известные поля формата RouterAI:
-///  - type, context_length, max_completion_tokens;
+///  - type (если есть), architecture.input_modalities /
+///    architecture.output_modalities (основной источник типа и
+///    модальностей — в живом каталоге RouterAI поля 'type' нет),
+///    context_length, max_completion_tokens;
 ///  - reasoning (словарь supported_efforts/default_effort/mandatory
 ///    либо флаг true), плоские списки уровней (supported_efforts,
 ///    supported_reasoning_efforts, reasoning_efforts) и
@@ -18,25 +21,44 @@ import 'reasoning_levels.dart';
 ///    supported_aspect_ratios, supported_image_sizes/supported_resolutions,
 ///    supported_durations (строки вида '4' приводятся к int),
 ///    supported_qualities;
+///  - max_image_references;
 ///  - цены за миллион токенов (prompt_per_million,
-///    completion_per_million ...) либо объект pricing.
+///    completion_per_million ...) либо объект pricing. Валюта каталога
+///    RouterAI — рубли (поля currency нет, дефолт 'RUB'); масштабирование
+///    цены за один токен x1 000 000 — только при единице 'token' из
+///    pricing_units (либо когда pricing_units не задан);
+///  - image_pricing / video_pricing / pricing_units — сырые блоки
+///    сохраняются в mediaParams, чтобы условия тиров и единицы не терялись.
 ///
 /// Куда кладутся данные:
-///  - прямые поля CatalogEntry: aspectRatios (supported_aspect_ratios /
-///    parameters.aspect_ratio.values), resolutions (supported_image_sizes /
-///    supported_resolutions / parameters.resolution.values), durations
+///  - прямые поля CatalogEntry: type и typeSource=catalog (из поля type
+///    либо выведенный из architecture.output_modalities: video -> image ->
+///    image+text -> speech -> transcription -> embeddings -> text),
+///    modalities (architecture.input_modalities — работает Vision),
+///    maxReferenceImages (max_image_references), aspectRatios
+///    (supported_aspect_ratios / parameters.aspect_ratio.values),
+///    resolutions (supported_image_sizes / supported_resolutions /
+///    parameters.resolution.values), durations
 ///    (supported_durations / parameters.duration.values), qualities
 ///    (supported_qualities / parameters.quality.values);
 ///  - mediaParams (Stage 2c-1; ТОЛЬКО ненулевые значения — если поле
 ///    отсутствует либо null, ключ в карту НЕ добавляется):
-///    'pricing_variants' (Map<String, double> из image_pricing),
+///    'pricing_variants' (Map<String, double> из image_pricing; базовый
+///    вариант variant==null хранится под ключом 'default'),
 ///    'output_formats' (List<String> из supported_output_formats),
 ///    'backgrounds' (List<String> из supported_backgrounds),
 ///    'max_image_count' (int из max_image_count),
 ///    'max_image_references' (int из max_image_references),
 ///    'supports_image_references' (bool из supported_image_references),
 ///    'image_seed' (bool из image_seed),
-///    'supports_negative_prompt' (bool из supports_negative_prompt).
+///    'supports_negative_prompt' (bool из supports_negative_prompt),
+///    'input_modalities' / 'output_modalities' (сырые списки architecture),
+///    'chat_image_output' (bool: тип 'chat' выведен из выходных
+///    модальностей ['image','text'] — диалоговая модель с выходом
+///    изображений),
+///    'pricing_raw' / 'pricing_units' / 'image_pricing_raw' /
+///    'video_pricing_raw' (сырые блоки цен — источник правды для
+///    оценщика стоимости).
 ///
 /// Уровни размышлений извлекаются из всех доступных источников; если
 /// провайдер их не перечислил, парсер возвращает unknown=true, чтобы не
@@ -104,8 +126,25 @@ abstract final class RouterAiParser {
     final name = (asStr(m['name']) ?? '').trim();
     final topProvider = asMap(m['top_provider']);
 
-    final typeRaw = (asStr(m['type']) ?? '').toLowerCase();
-    final type = knownTypes.contains(typeRaw) ? typeRaw : '';
+    // R-CAT-1-catalog: модальности и тип — из architecture. В живом
+    // каталоге RouterAI поля 'type' НЕТ ни у одной модели; источник
+    // правды — architecture.input_modalities / output_modalities.
+    final arch = asMap(m['architecture']);
+    final inputModalities =
+        arch == null ? const <String>[] : asStrList(arch['input_modalities']);
+    final outputModalities =
+        arch == null ? const <String>[] : asStrList(arch['output_modalities']);
+
+    final typeRaw = (asStr(m['type']) ?? '').toLowerCase().trim();
+    var type = knownTypes.contains(typeRaw) ? typeRaw : '';
+    var typeFromArchitecture = false;
+    if (type.isEmpty && outputModalities.isNotEmpty) {
+      final derived = typeFromOutputModalities(outputModalities);
+      if (knownTypes.contains(derived)) {
+        type = derived;
+        typeFromArchitecture = true;
+      }
+    }
 
     final contextLength = asInt(pick(m, const <String>[
       'context_length', 'contextLength', 'context_window',
@@ -153,11 +192,50 @@ abstract final class RouterAiParser {
       if (negativePrompt is bool) 'supports_negative_prompt': negativePrompt,
     };
 
+    // R-CAT-1-catalog: сырые данные architecture и цен сохраняются в
+    // mediaParams, чтобы переживать дисковый кэш и быть доступными
+    // потребителям (Vision, оценщик стоимости, панель).
+    if (inputModalities.isNotEmpty) {
+      mediaParams['input_modalities'] = inputModalities;
+    }
+    if (outputModalities.isNotEmpty) {
+      mediaParams['output_modalities'] = outputModalities;
+    }
+    if (typeFromArchitecture && type == 'chat') {
+      // Диалоговая модель с выходом-изображением: output_modalities
+      // содержит и 'image', и 'text' (например gemini-2.5-flash-image).
+      if (outputModalities.any((e) => e.toLowerCase() == 'image')) {
+        mediaParams['chat_image_output'] = true;
+      }
+    }
+    final pricingRaw = m['pricing'];
+    if (pricingRaw != null) mediaParams['pricing_raw'] = pricingRaw;
+    final pricingUnitsRaw = m['pricing_units'];
+    if (pricingUnitsRaw != null) {
+      mediaParams['pricing_units'] = pricingUnitsRaw;
+    }
+    final imagePricingRaw = m['image_pricing'];
+    if (imagePricingRaw != null) {
+      mediaParams['image_pricing_raw'] = imagePricingRaw;
+    }
+    final videoPricingRaw = m['video_pricing'];
+    if (videoPricingRaw != null) {
+      mediaParams['video_pricing_raw'] = videoPricingRaw;
+    }
+
     return CatalogEntry(
       connectionId: connectionId,
       id: id,
       name: name,
       type: type,
+      // Тип, выведенный из architecture, — тоже каталожный факт; rawType
+      // совпадает с type, чтобы сериализация дискового кэша (fromJson)
+      // не сбрасывала typeSource=catalog из-за пустой исходной строки.
+      rawType: typeFromArchitecture ? type : typeRaw,
+      typeSource: type.isNotEmpty
+          ? CatalogTypeSources.catalog
+          : CatalogTypeSources.unknown,
+      modalities: inputModalities,
       contextLength: contextLength,
       maxCompletionTokens: maxOut,
       reasoning: reasoning,
@@ -168,6 +246,7 @@ abstract final class RouterAiParser {
       resolutions: media.resolutions,
       durations: media.durations,
       qualities: media.qualities,
+      maxReferenceImages: maxImageRefs,
       mediaParams: mediaParams,
       priceIn: priceIn,
       priceOut: priceOut,
@@ -177,6 +256,28 @@ abstract final class RouterAiParser {
           ? CatalogSources.connection
           : null,
     );
+  }
+
+  /// Тип модели по списку architecture.output_modalities (RouterAI).
+  /// Приоритет правил: video -> image (без text) -> image+text (chat) ->
+  /// speech (tts) -> transcription (stt) -> embeddings -> text (chat).
+  /// Неизвестная комбинация (например 'decisions') даёт '' — тип не
+  /// выдумывается.
+  static String typeFromOutputModalities(List<String> outputModalities) {
+    final lower = outputModalities
+        .map((e) => e.toLowerCase().trim())
+        .where((e) => e.isNotEmpty)
+        .toSet();
+    if (lower.contains('video')) return 'video';
+    if (lower.contains('image') && !lower.contains('text')) return 'image';
+    if (lower.contains('image') && lower.contains('text')) return 'chat';
+    if (lower.contains('speech')) return 'tts';
+    if (lower.contains('transcription')) return 'stt';
+    if (lower.contains('embeddings') || lower.contains('embedding')) {
+      return 'embedding';
+    }
+    if (lower.contains('text')) return 'chat';
+    return '';
   }
 
   /// Reasoning: m['reasoning'] / top_provider['reasoning'] (словарь либо
@@ -321,9 +422,31 @@ abstract final class RouterAiParser {
   }
 
   /// Цены ТОЛЬКО в известных формах. Возвращает (in, out, currency).
+  ///
+  /// R-CAT-1-catalog: в каталоге RouterAI поля currency нет — все цены
+  /// в рублях, поэтому дефолт валюты 'RUB'. Масштабирование цены за один
+  /// токен x1 000 000 — только когда единица цены 'token' по
+  /// pricing_units (либо pricing_units не задан вовсе); иначе
+  /// ('image_output': 'image', 'seconds': 'second' ...) цена уже за
+  /// единицу медиа и не масштабируется.
   static (double?, double?, String?) parsePrice(Map<String, dynamic> m) {
-    // 1) Явные цены за миллион токенов.
     final pricing = asMap(m['pricing']);
+    final units = asMap(m['pricing_units']) ??
+        (pricing == null ? null : asMap(pricing['units']));
+    final promptUnit = units == null ? null : asStr(units['prompt']);
+    double? scale(double? v) {
+      if (v == null) return null;
+      final isPerToken = units == null || promptUnit == 'token';
+      return (isPerToken && v < 0.01) ? v * 1000000 : v;
+    }
+
+    String? currencyOf() =>
+        asStr(pick(m, const <String>['currency'])) ??
+        (pricing == null ? null : asStr(pricing['currency'])) ??
+        // Каталог RouterAI не сообщает валюту: все цены в рублях.
+        'RUB';
+
+    // 1) Явные цены за миллион токенов.
     final inM = asDouble(pick(m, const <String>[
       'prompt_per_million', 'input_per_million',
       'prompt_per_1m', 'input_per_1m',
@@ -345,19 +468,15 @@ abstract final class RouterAiParser {
                 'completion_per_1m', 'output_per_1m',
               ])));
     if (inM != null || outM != null) {
-      final cur = asStr(pick(m, const <String>['currency'])) ??
-          (pricing == null ? null : asStr(pricing['currency']));
-      return (inM, outM, cur);
+      return (inM, outM, currencyOf());
     }
-    // 2) Цены за один токен — переводятся в цену за миллион.
+    // 2) Цены за один токен — переводятся в цену за миллион ТОЛЬКО при
+    // единице 'token' (или когда pricing_units не задан).
     if (pricing != null) {
       final inTok = asDouble(pricing['prompt'] ?? pricing['input']);
       final outTok = asDouble(pricing['completion'] ?? pricing['output']);
       if (inTok != null || outTok != null) {
-        double? scale(double? v) =>
-            v == null ? null : (v < 0.01 ? v * 1000000 : v);
-        return (scale(inTok), scale(outTok),
-            asStr(pricing['currency']) ?? 'USD');
+        return (scale(inTok), scale(outTok), currencyOf());
       }
     }
     return (null, null, null);
@@ -365,6 +484,8 @@ abstract final class RouterAiParser {
 
   /// Цены по вариантам изображения из m['image_pricing']:
   /// [{"unit": "image", "variant": "1k", "price": 0.02}] -> {'1k': 0.02}.
+  /// R-CAT-1-catalog: базовый вариант с variant == null (например
+  /// recraft-v4-pro) сохраняется под ключом 'default', а не отбрасывается.
   /// Пустая карта — поля нет либо не разобрались.
   static Map<String, double> parseImagePricing(Map<String, dynamic> m) {
     final out = <String, double>{};
@@ -373,9 +494,10 @@ abstract final class RouterAiParser {
     for (final e in raw) {
       if (e is! Map) continue;
       final price = asDouble(e['price']);
-      final variant = asStr(e['variant']) ?? '';
-      if (price == null || variant.isEmpty) continue;
-      if (!out.containsKey(variant)) out[variant] = price;
+      if (price == null) continue;
+      final variant = (asStr(e['variant']) ?? '').trim();
+      final key = variant.isEmpty ? 'default' : variant;
+      if (!out.containsKey(key)) out[key] = price;
     }
     return out;
   }
