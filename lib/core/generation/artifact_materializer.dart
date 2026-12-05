@@ -24,6 +24,10 @@ import 'artifact_repository.dart';
 /// Content-Type, таймаут или ошибка записи. Теперь каждая причина
 /// пишется в debugPrint; поведение для вызывающего кода НЕ изменилось
 /// (null -> fallback на удалённый URL).
+///
+/// R-MEDIA-1: materializeVideo принимает [headers] — готовое видео
+/// RouterAI (GET /api/v1/videos/{id}/content) требует
+/// Authorization: Bearer, без него routerai.ru отвечает 401.
 abstract final class ArtifactMaterializer {
   static const Duration _timeout = Duration(seconds: 90);
 
@@ -226,12 +230,17 @@ abstract final class ArtifactMaterializer {
   /// таймаут, ошибка записи. Поведение для вызывающего кода не
   /// изменилось: null -> вызывающий код продолжает работать с
   /// исходной удалённой ссылкой.
+  ///
+  /// R-MEDIA-1: [headers] передаются в GET (Authorization для
+  /// content-эндпоинта RouterAI); null — запрос без заголовков,
+  /// прежний контракт.
   static Future<String?> materializeVideo(
     String url, {
     http.Client? client,
     String prompt = '',
     String modelId = '',
     double? cost,
+    Map<String, String>? headers,
   }) async {
     final trimmed = url.trim();
     if (trimmed.startsWith('data:')) {
@@ -247,7 +256,7 @@ abstract final class ArtifactMaterializer {
     final own = client == null;
     final c = client ?? http.Client();
     try {
-      final resp = await c.get(u).timeout(_videoTimeout);
+      final resp = await c.get(u, headers: headers).timeout(_videoTimeout);
       final ct = (resp.headers['content-type'] ?? '').toLowerCase();
       if (resp.statusCode < 200 || resp.statusCode >= 300) {
         debugPrint(

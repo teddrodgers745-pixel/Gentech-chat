@@ -578,6 +578,152 @@ abstract final class ParameterTranslator {
     return out;
   }
 
+  // ---------- RouterAI (R-MEDIA-1-three-routes) ----------
+
+  /// Плоское тело синхронной генерации изображения RouterAI
+  /// (POST {base}/images; ответ синхронный: data[0].b64_json + usage.cost,
+  /// задач и поллинга нет).
+  ///
+  /// R-MEDIA-1: у RouterAI параметры ПЛОСКИЕ в корне тела — обёртки
+  /// `input` (как у Polza) нет. Референсы — `input_references` в корне
+  /// тела: [{"type": "image_url", "image_url": {"url": ...}}]
+  /// (у Polza — `input.images` в виде MediaFileDto; формат сверён с
+  /// живым каталогом RouterAI: supported_parameters включает
+  /// `input_references`). seed передаётся строго int; строки '4'
+  /// нормализуются. `output_format`/`background` добавляются только
+  /// если модель их объявила в translated.
+  static Map<String, dynamic> toRouterAiImageBody(
+    String model,
+    String prompt,
+    Map<String, dynamic> translated, {
+    int? maxReferenceImages,
+  }) {
+    final out = <String, dynamic>{
+      'model': model,
+      'prompt': prompt,
+      'n': 1,
+    };
+    final ratio = UniversalParams._aspectRatio(
+      translated[ParamKeys.aspectRatio] ?? translated['aspect_ratio'],
+    );
+    if (ratio != null) out['aspect_ratio'] = ratio;
+
+    final resolution = UniversalParams._string(
+      translated['image_resolution'] ?? translated[ParamKeys.resolution],
+    );
+    if (resolution != null) out['resolution'] = resolution;
+
+    final size = UniversalParams._string(translated[ParamKeys.size]);
+    if (size != null) out['size'] = size;
+
+    final quality = UniversalParams._string(translated[ParamKeys.quality]);
+    if (quality != null) out['quality'] = quality;
+
+    final seed = UniversalParams._int(
+      translated[ParamKeys.seed] ?? translated['seed'],
+    );
+    if (seed != null) out['seed'] = seed;
+
+    final outputFormat = UniversalParams._string(translated['output_format']);
+    if (outputFormat != null) out['output_format'] = outputFormat;
+
+    final background = UniversalParams._string(translated['background']);
+    if (background != null) out['background'] = background;
+
+    final refs =
+        _referenceImagesFrom(translated['images'], maxReferenceImages);
+    if (refs != null) {
+      out['input_references'] = <Map<String, dynamic>>[
+        for (final s in refs)
+          <String, dynamic>{
+            'type': 'image_url',
+            'image_url': <String, dynamic>{'url': s},
+          },
+      ];
+    }
+    return out;
+  }
+
+  /// Плоское тело асинхронной видео-задачи RouterAI (POST {base}/videos).
+  ///
+  /// Отличия от Polza (R-MEDIA-1, сверено с
+  /// routerai.ru/docs/guides/overview/multimodal/video-generation):
+  ///  * параметры ПЛОСКИЕ в корне тела — обёртки `input` нет;
+  ///  * `duration` — СТРОГО int (Polza передаёт строкой);
+  ///  * `async: true` НЕ добавляется: ответ создания — 202 Accepted
+  ///    с id/status/polling_url;
+  ///  * референсы — `input_references` либо `frame_images` (с
+  ///    `frame_type`), НИКОГДА оба одновременно: у Seedance 2.x
+  ///    смешивание даёт HTTP 400. `frame_images` используется только
+  ///    когда translated содержит явный 'frame_type' (image-to-video),
+  ///    иначе — reference-to-video через `input_references`.
+  static Map<String, dynamic> toRouterAiVideoBody(
+    String model,
+    String prompt,
+    Map<String, dynamic> translated, {
+    int? maxReferenceImages,
+  }) {
+    final out = <String, dynamic>{'model': model, 'prompt': prompt};
+
+    final duration = UniversalParams._int(
+      translated[ParamKeys.duration] ??
+          translated['seconds'] ??
+          translated['duration_seconds'],
+    );
+    if (duration != null) out['duration'] = duration;
+
+    final resolution = UniversalParams._string(
+      translated[ParamKeys.resolution],
+    );
+    if (resolution != null) out['resolution'] = resolution;
+
+    final ratio = UniversalParams._aspectRatio(
+      translated[ParamKeys.aspectRatio] ?? translated['aspect_ratio'],
+    );
+    if (ratio != null) out['aspect_ratio'] = ratio;
+
+    final size = UniversalParams._string(translated[ParamKeys.size]);
+    if (size != null) out['size'] = size;
+
+    final seed = UniversalParams._int(
+      translated[ParamKeys.seed] ?? translated['seed'],
+    );
+    if (seed != null) out['seed'] = seed;
+
+    final generateAudio = translated['generate_audio'];
+    if (generateAudio is bool) out['generate_audio'] = generateAudio;
+
+    final negativePrompt = UniversalParams._string(
+      translated['negative_prompt'],
+    );
+    if (negativePrompt != null) out['negative_prompt'] = negativePrompt;
+
+    final refs =
+        _referenceImagesFrom(translated['images'], maxReferenceImages);
+    if (refs != null) {
+      final frameType = UniversalParams._string(translated['frame_type']);
+      if (frameType != null) {
+        out['frame_images'] = <Map<String, dynamic>>[
+          for (final s in refs)
+            <String, dynamic>{
+              'type': 'image_url',
+              'image_url': <String, dynamic>{'url': s},
+              'frame_type': frameType,
+            },
+        ];
+      } else {
+        out['input_references'] = <Map<String, dynamic>>[
+          for (final s in refs)
+            <String, dynamic>{
+              'type': 'image_url',
+              'image_url': <String, dynamic>{'url': s},
+            },
+        ];
+      }
+    }
+    return out;
+  }
+
   /// Список референсных изображений из параметров запроса в промежуточном
   /// (строковом) формате: непустые URL либо base64/data-URI строки, не
   /// более [max] элементов при заданном лимите. null — референсов нет.

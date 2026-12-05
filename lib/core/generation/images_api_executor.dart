@@ -57,7 +57,10 @@ class _ImagePollState {
 /// Исполнитель генерации изображений (HTTP через dio).
 ///
 /// Для Polza используется только POST {baseUrl}/media и опрос
-/// GET {baseUrl}/media/{id}. Другие диалекты сохраняют прежние маршруты.
+/// GET {baseUrl}/media/{id}. Для RouterAI — строго один СИНХРОННЫЙ
+/// POST {baseUrl}/images (R-MEDIA-1): ответ содержит data[0].b64_json
+/// и usage.cost, задач и поллинга нет. Другие диалекты сохраняют
+/// прежние маршруты.
 /// Опрос выполняется общим каркасом [MediaStatusPoller] (единый с видео);
 /// HTTP-коды сводятся к общей типизированной функции
 /// GenErrorMapper.fromStatusCode (расхождение 403/402 устранено).
@@ -623,7 +626,7 @@ class ImagesApiExecutor extends GenerationExecutor {
   }
 
   /// Один запрос картинки с учётом диалекта.
-  /// Для Polza 404/405 возвращается вызывающему коду без fallback.
+  /// Для Polza 404/405 возвращаются вызывающему коду без fallback.
   Future<Response<String>> _requestImage(
     Dio dio,
     CancelToken token,
@@ -650,6 +653,27 @@ class ImagesApiExecutor extends GenerationExecutor {
       rawParams: rawParams,
       fallback: () => ParameterTranslator.translate(rawParams, info),
     );
+    // R-MEDIA-1: RouterAI проверяется ПЕРЕД isPolza: старый fallback-слой
+    // ModelCatalogAdapter.providerIdFromBaseUrl отвечает 'polza' и для
+    // routerai.ru (см. комментарий к ChatService._isPolza), поэтому
+    // «Polza-классификация по адаптеру» здесь недостаточна — RouterAI
+    // определяется строго по адресу.
+    if (base.toLowerCase().contains('routerai.ru')) {
+      // Синхронный POST {base}/images (БЕЗ /generations): ответ —
+      // data[0].b64_json + usage.cost; задачи и поллинга нет.
+      // Fallback-перебор путей отключён: неизвестный путь даёт честную
+      // ошибку вместо двойного списания на другом эндпоинте.
+      return dio.post<String>(
+        '$base/images',
+        data: ParameterTranslator.toRouterAiImageBody(
+          request.model,
+          prompt,
+          translated,
+        ),
+        options: Options(headers: headers),
+        cancelToken: token,
+      );
+    }
     final isPolza = providerId == 'polza' ||
         base.toLowerCase().contains('polza.ai');
     if (isPolza) {
@@ -886,7 +910,7 @@ class ImagesApiExecutor extends GenerationExecutor {
 
   /// Текст ошибки задачи из тела ответа (A5-3-T-ERROR-RAW).
   ///
-  /// Помимо русскloго `error.message` Polza отдаёт причину апстрима в
+  /// Помимо русского `error.message` Polza отдаёт причину апстрима в
   /// `error.metadata.raw` (MediaErrorPresenter, api-reference/media/status.md)
   /// — она включается в карточку ошибки, если не дублирует сообщение:
   /// «Ошибка генерации медиа контента (content policy violation)».

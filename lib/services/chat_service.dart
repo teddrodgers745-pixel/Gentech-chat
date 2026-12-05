@@ -10,13 +10,17 @@ import 'package:http/http.dart' as http;
 import '../app_state.dart';
 import '../core/auth/polza_auth_service.dart';
 import '../core/auth/routerai_auth_service.dart';
+import '../core/generation/active_model_controller.dart';
+import '../core/generation/artifact_materializer.dart';
 import '../core/generation/search_capability_resolver.dart';
 // ignore: unused_import
 import '../core/models/message_part.dart';
 import '../core/models/model_id_normalizer.dart';
+import '../core/models/model_info.dart' show Modality;
 import '../core/models/tool_media.dart';
 import '../core/providers/heuristic_rules.dart';
 import '../core/providers/model_catalog_adapter.dart';
+import '../core/providers/model_info_resolver.dart';
 import '../core/search/search_controller.dart';
 import '../core/search/search_strategy.dart';
 // ignore: unused_import
@@ -698,6 +702,57 @@ class ChatService {
     return true;
   }
 
+  /// R-MEDIA-1-chat-image: признак «диалоговая модель умеет отдавать
+  /// картинки в ответе /chat/completions» — catalog
+  /// mediaParams['chat_image_output'] (ставится парсером каталога
+  /// RouterAI, R-CAT-1). Подменяется тестами; null — работает фоллбэк
+  /// [_chatImageOutputEnabled].
+  static bool Function(String model)? chatImageOutputProbe;
+
+  /// R-MEDIA-1-chat-image: решает, нужно ли для модели RouterAI
+  /// добавить в тело /chat/completions modalities ["image","text"].
+  /// Источники признака по убыванию приоритета:
+  ///  1) probe каталога (mediaParams['chat_image_output']);
+  ///  2) output_modalities/isImageGenerator активной модели через слой
+  ///     резолвера;
+  ///  3) консервативный паттерн идентификатора ('...-image',
+  ///     'gpt-image-...') — 'grok-imagine' НЕ совпадает ('image' как
+  ///     самостоятельный токен пути/суффикса), ложных срабатываний на
+  ///     текстовых моделях нет.
+  static bool _chatImageOutputEnabled(String baseUrl, String model) {
+    try {
+      final probe = chatImageOutputProbe;
+      if (probe != null) return probe.call(model);
+    } catch (_) {}
+    try {
+      final providerId =
+          ModelCatalogAdapter.providerIdFromBaseUrl(baseUrl) ?? '';
+      final info = ModelInfoResolver.resolveModel(providerId, model);
+      if (info.outputModalities.contains(Modality.image) ||
+          info.isImageGenerator) {
+        return true;
+      }
+    } catch (_) {}
+    return _chatImageModelIdPattern.hasMatch(model.trim().toLowerCase());
+  }
+
+  static final RegExp _chatImageModelIdPattern =
+      RegExp(r'(?:^|[/_-])image(?:$|[/_-])', caseSensitive: false);
+
+  static String? _plainString(Object? v) {
+    if (v == null) return null;
+    final t = v.toString().trim();
+    return t.isEmpty ? null : t;
+  }
+
+  static String? _normalizeAspectRatio(Object? v) {
+    final s = _plainString(v);
+    if (s == null) return null;
+    final m = RegExp(r'^(\d+)\s*[:/]\s*(\d+)$').firstMatch(s);
+    if (m != null) return '${m.group(1)}:${m.group(2)}';
+    return s;
+  }
+
   /// Эффективный режим поиска Polza с учётом возможностей модели:
   /// «нативный» у модели БЕЗ нативного поиска переводится в «провайдер» —
   /// серверный инструмент polza:web_search даёт реальные источники и не
@@ -1246,6 +1301,27 @@ class ChatService {
         } catch (_) {}
       }
 
+      // ---- R-MEDIA-1-chat-image: диалоговые image-модели RouterAI
+      // (catalog mediaParams['chat_image_output'], например
+      // google/gemini-2.5-flash-image) генерируют картинки прямо в
+      // /chat/completions: тело должно нести modalities ["image","text"],
+      // иначе картинка не вернётся вовсе. Ответные картинки
+      // (message.images / delta.images при content: null) материализуются
+      // ниже, в _materializeChatImage. Проверка RouterAI — по адресу
+      // (isRouterAiConn): старый адаптер отвечает 'polza' и для
+      // routerai.ru, поэтому полагаться на него нельзя.
+      if (isRouterAiConn && _chatImageOutputEnabled(base, model)) {
+        bodyMap['modalities'] = <String>['image', 'text'];
+        final cfg = <String, dynamic>{};
+        final ratio =
+            _normalizeAspectRatio(ActiveModelController.selectedAspectRatio);
+        if (ratio != null) cfg['aspect_ratio'] = ratio;
+        final imageSize =
+            _plainString(ActiveModelController.selectedResolution);
+        if (imageSize != null) cfg['image_size'] = imageSize;
+        if (cfg.isNotEmpty) bodyMap['image_config'] = cfg;
+      }
+
       final cleanKey = apiKey
           .trim()
           .replaceFirst(RegExp(r'^Bearer\s+', caseSensitive: false), '');
@@ -1287,6 +1363,7 @@ class ChatService {
         List<_ToolCall> calls = const <_ToolCall>[];
         Map<String, dynamic>? usage;
         final sources = <String>[];
+        final msgImages = <String>[];
         var finishReason = '';
         var incompleteReason = '';
         try {
@@ -1310,6 +1387,9 @@ class ChatService {
             }
             reasoning = rc.isNotEmpty ? rc : rs;
             calls = _parseToolCalls(msg?['tool_calls'] as List?);
+            // R-MEDIA-1-chat-image: картинки диалоговой image-модели
+            // приходят в message.images — часто при content: null.
+            msgImages.addAll(_imagesFromList(msg?['images']));
             // Источники Polza: citations/annotations на верхнем уровне
             // ответа и в message (OpenAI/Perplexity-совместимо).
             // RouterAI возвращает sources там же: annotations[]
@@ -1330,6 +1410,15 @@ class ChatService {
             finishReason: finishReason,
           );
         }
+        // R-MEDIA-1-chat-image: материализация картинок message.images
+        // в локальные файлы (галерея + история) и markdown-часть
+        // в content — рендер в чате идёт через обычный markdown-конвейер
+        // (тот же путь, что у ImagesApiExecutor).
+        for (final src in msgImages) {
+          final md = await _materializeChatImage(src, model);
+          if (md.isEmpty) continue;
+          content = content.isEmpty ? md : '$content\n\n$md';
+        }
         holder.result = _RoundResult(
           content,
           reasoning,
@@ -1348,6 +1437,8 @@ class ChatService {
       Map<String, dynamic>? usage;
       final sources = <String>[];
       final builders = <int, _ToolCallBuilder>{};
+      // R-MEDIA-1-chat-image: картинки из delta.images.
+      final deltaImages = <String>[];
       var sawDone = false;
       var finishReason = '';
       await for (final line in lines) {
@@ -1384,6 +1475,14 @@ class ChatService {
           if (delta['citations'] != null || delta['annotations'] != null) {
             sources.addAll(_sourcesFrom(delta['citations']));
             sources.addAll(_sourcesFrom(delta['annotations']));
+          }
+
+          // R-MEDIA-1-chat-image: картинки в delta.images
+          // (OpenRouter-совместимый формат) копятся и материализуются
+          // после завершения потока.
+          final rawImages = delta['images'];
+          if (rawImages is List) {
+            deltaImages.addAll(_imagesFromList(rawImages));
           }
 
           final c = (delta['content'] as String?) ?? '';
@@ -1426,6 +1525,16 @@ class ChatService {
           // по [DONE]/finish_reason после цикла — оборванный поток
           // не выглядит успешным.
         }
+      }
+      // R-MEDIA-1-chat-image: материализация картинок delta.images
+      // после [DONE]/finish_reason — markdown-часть доходит до чата
+      // отдельным чанком и попадает в итоговый _RoundResult.
+      for (final src in deltaImages) {
+        final md = await _materializeChatImage(src, model);
+        if (md.isEmpty) continue;
+        final piece = content.isEmpty ? md : '\n\n$md';
+        content += piece;
+        yield StreamChunk(piece, '');
       }
       final incompleteReason = incompleteReasonOf(
         sawDone: sawDone,
@@ -1744,6 +1853,68 @@ class ChatService {
       if (!out.contains(t)) out.add(t);
     }
     return out;
+  }
+
+  // ---------- R-MEDIA-1-chat-image: картинки в ответе чата ----------
+
+  /// Список URL/data-URI картинок из message.images / delta.images
+  /// (OpenRouter-совместимый формат: {"type": "image_url",
+  /// "image_url": {"url": "data:image/...;base64,..."}}).
+  static List<String> _imagesFromList(Object? raw) {
+    final out = <String>[];
+    if (raw is! List) return out;
+    for (final item in raw) {
+      if (item is! Map) continue;
+      final iu = item['image_url'];
+      String? url;
+      if (iu is Map) {
+        final u = iu['url'];
+        if (u is String) url = u;
+      } else if (iu is String) {
+        url = iu;
+      } else {
+        final u = item['url'];
+        if (u is String) url = u;
+      }
+      final t = url?.trim() ?? '';
+      if (t.isNotEmpty) out.add(t);
+    }
+    return out;
+  }
+
+  /// Материализация картинки из ответа чата: data-URL или HTTPS-URL
+  /// сохраняется через [ArtifactMaterializer] (галерея + история),
+  /// markdown-часть рендерится обычным конвейером чата (тот же путь,
+  /// что у ImagesApiExecutor: '![изображение](file://...)' или data-URL).
+  /// Если материализация недоступна (нет сети/хранилища) — markdown
+  /// с исходным source: картинка всё равно отображается, данные не
+  /// теряются молча.
+  static Future<String> _materializeChatImage(String source, String modelId) async {
+    final s = source.trim();
+    if (s.isEmpty) return '';
+    String? local;
+    try {
+      if (s.startsWith('data:')) {
+        local = await ArtifactMaterializer.materializeDataUrl(
+          s,
+          modelId: modelId,
+        );
+      } else if (s.startsWith('http://') || s.startsWith('https://')) {
+        local = await ArtifactMaterializer.materialize(
+          s,
+          modelId: modelId,
+        );
+      } else {
+        local = await ArtifactMaterializer.materializeDataUrl(
+          'data:image/png;base64,$s',
+          modelId: modelId,
+        );
+      }
+    } catch (_) {
+      local = null;
+    }
+    final target = (local != null && local.isNotEmpty) ? 'file://$local' : s;
+    return '![изображение]($target)';
   }
 
   String _scalar(Object? v) => v?.toString() ?? '';

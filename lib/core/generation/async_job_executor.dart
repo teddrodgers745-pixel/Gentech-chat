@@ -89,6 +89,20 @@ class _CreateResult {
 ///  3. Иначе опрашиваем GET {baseUrl}/media/{id} каждые 5 секунд.
 /// Для Polza запасные REST-эндпоинты не используются.
 ///
+/// R-MEDIA-1-routerai-video: у RouterAI свой контракт (сверён с доками
+/// routerai.ru/docs/guides/overview/multimodal/video-generation):
+///  1. создание — строго один POST {base}/videos с ПЛОСКИМ телом
+///     (model, prompt, duration int, resolution, aspect_ratio, size,
+///     seed int, generate_audio, negative_prompt; без async: true и
+///     без обёртки input); ответ 202 Accepted с id/status/polling_url;
+///  2. опрос — строго GET {base}/videos/{id} (либо polling_url);
+///  3. если в ответе статуса нет прямой ссылки, готовый ролик берётся
+///     через GET {base}/videos/{id}/content, и скачивание выполняется
+///     с Authorization: Bearer ([_materializeVideoHeaders], R-MEDIA-1),
+///     иначе routerai.ru отвечает 401.
+/// Перезебор путей /media, /videos/generations и т.д. для RouterAI
+/// исключён: это лишние 404/405 и риск двойного списания.
+///
 /// Циклы опроса (внутренний [_watch] и публичный [pollMediaJob]) выполняются
 /// общим каркасом [MediaStatusPoller] — единым с исполнителем изображений
 /// (R6-audio-robustness-3, п.8); HTTP-коды сводятся к общей типизированной
@@ -208,6 +222,14 @@ class AsyncJobExecutor extends GenerationExecutor {
   bool _cancelled = false;
   String _jobId = '';
 
+  /// R-MEDIA-1: polling_url из ответа создания RouterAI (202 Accepted);
+  /// абсолютный HTTPS-URL — приоритетный адрес опроса текущего процесса.
+  /// '' — опрос по каноническому GET {base}/videos/{jobId} (в том числе
+  /// после перезапуска приложения: polling_url не сохраняется в
+  /// AsyncJobRecord и не теряет работоспособности — канонический
+  /// адрес опроса документирован).
+  String _pollingUrl = '';
+
   /// Путь к JSONL-файлу диагностики текущей задачи
   /// (Documents/GenTech/debug/video_<timestamp>.log); null — недоступен.
   String? debugLogPath;
@@ -260,6 +282,7 @@ class AsyncJobExecutor extends GenerationExecutor {
   @override
   Stream<GenerationEvent> run(GenerationRequest request) async* {
     _cancelled = false;
+    _pollingUrl = '';
     final prompt = _promptFrom(request);
     if (prompt.isEmpty) {
       yield const GenerationFailure(
@@ -296,6 +319,7 @@ class AsyncJobExecutor extends GenerationExecutor {
           prompt: prompt,
           modelId: request.model,
           jobId: 'direct',
+          apiKey: request.apiKey,
         );
         if (_cancelled) return;
         if (local != null && local.isNotEmpty) {
@@ -385,6 +409,10 @@ class AsyncJobExecutor extends GenerationExecutor {
   /// Продолжает ранее созданную задачу после перезапуска приложения.
   Stream<GenerationEvent> resume(AsyncJobRecord record) async* {
     _cancelled = false;
+    // R-MEDIA-1: polling_url после перезапуска недоступен (не
+    // сохраняется) — RouterAI-задача опрашивается каноническим
+    // GET {base}/videos/{jobId}.
+    _pollingUrl = '';
     _jobId = record.jobId;
     _active[_jobId] = this;
     await _initDebugLog();
@@ -490,6 +518,7 @@ class AsyncJobExecutor extends GenerationExecutor {
             prompt: record.prompt,
             modelId: record.model,
             jobId: record.jobId,
+            apiKey: record.apiKey,
           );
           if (_cancelled) return;
           if (local != null && local.isNotEmpty) {
@@ -561,6 +590,7 @@ class AsyncJobExecutor extends GenerationExecutor {
     String prompt = '',
     String modelId = '',
     String jobId = '',
+    String apiKey = '',
   }) async {
     try {
       return await ArtifactMaterializer.materializeVideo(
@@ -568,6 +598,7 @@ class AsyncJobExecutor extends GenerationExecutor {
         client: client,
         prompt: prompt,
         modelId: modelId,
+        headers: _materializeVideoHeaders(url, apiKey),
       );
     } catch (e, st) {
       await _logJson(<String, dynamic>{
@@ -578,6 +609,21 @@ class AsyncJobExecutor extends GenerationExecutor {
       });
       return null;
     }
+  }
+
+  /// R-MEDIA-1: заголовки скачивания готового видео. Ссылки на
+  /// routerai.ru (в том числе content-эндпоинт
+  /// {base}/videos/{id}/content) требуют Authorization: Bearer —
+  /// без него скачивание падает с 401.
+  static Map<String, String> _materializeVideoHeaders(String url, String apiKey) {
+    if (!url.toLowerCase().contains('routerai.ru')) {
+      return const <String, String>{};
+    }
+    final cleanKey = apiKey
+        .trim()
+        .replaceFirst(RegExp(r'^Bearer\s+', caseSensitive: false), '');
+    if (cleanKey.isEmpty) return const <String, String>{};
+    return <String, String>{'Authorization': 'Bearer $cleanKey'};
   }
 
   /// Плавная оценка прогресса, когда провайдер его не сообщает.
@@ -605,6 +651,18 @@ class AsyncJobExecutor extends GenerationExecutor {
       rawParams: rawParams,
       fallback: () => ParameterTranslator.translate(rawParams, info),
     );
+    // R-MEDIA-1: RouterAI проверяется ПЕРЕД isPolza — старый
+    // fallback-слой отвечает 'polza' и для routerai.ru.
+    if (base.toLowerCase().contains('routerai.ru')) {
+      return _createRouterAiJob(
+        client,
+        base,
+        request,
+        prompt,
+        translated,
+        headers,
+      );
+    }
     final isVideoModel = info.outputModalities.contains(Modality.video) ||
         info.route == GenerationRoute.asyncJob;
     final isPolza = providerId == 'polza' ||
@@ -719,6 +777,117 @@ class AsyncJobExecutor extends GenerationExecutor {
     );
   }
 
+  /// R-MEDIA-1: создание видео-задачи RouterAI — строго один
+  /// POST {base}/videos (доки RouterAI: routerai.ru/docs/guides/
+  /// overview/multimodal/video-generation). Ответ 202 Accepted:
+  /// {"id", "status": "pending", "polling_url"}.
+  Future<_CreateResult> _createRouterAiJob(
+    http.Client client,
+    String base,
+    GenerationRequest request,
+    String prompt,
+    Map<String, dynamic> translated,
+    Map<String, String> headers,
+  ) async {
+    final bodyMap = ParameterTranslator.toRouterAiVideoBody(
+      request.model,
+      prompt,
+      translated,
+    );
+    final body = jsonEncode(bodyMap);
+    debugPrint('[PolzaVideo] create: RouterAI POST $base/videos');
+    final uri = Uri.tryParse('$base/videos');
+    if (uri == null) {
+      throw const NetworkError(details: 'Некорректный адрес создания задачи.');
+    }
+    final http.Response resp;
+    try {
+      resp = await client
+          .post(uri, headers: headers, body: body)
+          .timeout(_requestTimeout);
+    } on TimeoutException {
+      throw const NetworkError(
+        details: 'Провайдер не ответил при создании задачи.',
+      );
+    } catch (e) {
+      if (e is GenError) rethrow;
+      throw NetworkError(details: 'Ошибка соединения: $e');
+    }
+    final String rawCreate = resp.body;
+    rawCreateBody = rawCreate;
+    debugPrint(
+      'AsyncJobExecutor CREATE $base/videos -> ${resp.statusCode}: '
+      '${_debugBody(rawCreate)}',
+    );
+    await _logCreate('$base/videos', resp.statusCode, rawCreate);
+    final code = resp.statusCode;
+    if (code < 200 || code >= 300) {
+      throw GenErrorMapper.fromStatusCode(code, rawCreate);
+    }
+    Object? json;
+    try {
+      json = jsonDecode(rawCreate);
+    } catch (_) {}
+    // A5-media-warnings: предупреждения провайдера не теряются молча.
+    _handleWarnings(json, phase: 'create');
+    // J1-media-cost: usage в ответе создания (мгновенная генерация).
+    final createCost = MessageCost.fromUsage(MessageCost.findUsageIn(json));
+    final status = (_findStatus(json, 0) ?? '').trim().toLowerCase();
+    if (_failedStatuses.contains(status)) {
+      throw UnknownGenError(details: _pollErrorText(json));
+    }
+    // polling_url — абсолютный HTTPS-URL из ответа создания
+    // (доки RouterAI); относительные значения опросом по
+    // {base}/videos/{jobId} игнорируются, чтобы не склеить дублирующиеся
+    // префиксы пути.
+    _pollingUrl = _normalizePollingUrl(json);
+    final direct = _extractCompletedUrl(json) ??
+        (_doneStatuses.contains(status) ? _findAnyMediaUrl(json, 0) : null) ??
+        _urlFromMessage(json);
+    final id = _findJobId(json, 0);
+    if (direct != null &&
+        direct.isNotEmpty &&
+        (id == null || id.isEmpty || _doneStatuses.contains(status))) {
+      _addSnippet('create: ${_excerpt(rawCreateBody)}');
+      _pollingUrl = '';
+      return _CreateResult(directUrl: direct, cost: createCost);
+    }
+    if (id == null || id.isEmpty) {
+      final fallbackDirect = _findVideoUrl(json, 0);
+      if (fallbackDirect != null && fallbackDirect.isNotEmpty) {
+        _addSnippet('create: ${_excerpt(rawCreateBody)}');
+        _pollingUrl = '';
+        return _CreateResult(directUrl: fallbackDirect, cost: createCost);
+      }
+      // RouterAI не перебирает пути: других эндпоинтов создания нет.
+      throw const UnknownGenError(
+        details: 'Провайдер не создал задачу: идентификатор не найден.',
+      );
+    }
+    _addSnippet('create: ${_excerpt(rawCreateBody)}');
+    return _CreateResult(
+      record: AsyncJobRecord(
+        jobId: id,
+        baseUrl: base,
+        apiKey: request.apiKey,
+        model: request.model,
+        prompt: prompt,
+      ),
+    );
+  }
+
+  /// R-MEDIA-1: нормализует polling_url из ответа создания RouterAI.
+  /// Только абсолютный http(s)-URL; иначе '' — опрос по
+  /// {base}/videos/{jobId} (документированный адрес статуса).
+  static String _normalizePollingUrl(Object? json) {
+    if (json is! Map) return '';
+    final p = json['polling_url'];
+    if (p is! String) return '';
+    final t = p.trim();
+    if (t.startsWith('http://') || t.startsWith('https://')) return t;
+    return '';
+  }
+
   Future<_PollResult> _pollOnce(
     http.Client client,
     String base,
@@ -728,11 +897,19 @@ class AsyncJobExecutor extends GenerationExecutor {
     int attempt,
   ) async {
     var notFound = 0;
-    final prefixes = base.toLowerCase().contains('polza.ai')
-        ? const <String>['/media/']
-        : _pollPrefixes;
+    // R-MEDIA-1: RouterAI — строго один адрес опроса
+    // {base}/videos/{jobId} (либо polling_url); перебор /media/... для
+    // него не выполняется.
+    final isRouterAi = base.toLowerCase().contains('routerai.ru');
+    final prefixes = isRouterAi
+        ? const <String>['/videos/']
+        : base.toLowerCase().contains('polza.ai')
+            ? const <String>['/media/']
+            : _pollPrefixes;
     for (final prefix in prefixes) {
-      final queryUrl = '$base$prefix$jobId';
+      final queryUrl = isRouterAi && _pollingUrl.isNotEmpty
+          ? _pollingUrl
+          : '$base$prefix$jobId';
       final uri = Uri.tryParse(queryUrl);
       if (uri == null) continue;
       final http.Response resp;
@@ -778,7 +955,16 @@ class AsyncJobExecutor extends GenerationExecutor {
         continue;
       }
       if (code >= 200 && code < 300) {
-        return _parsePollBody(resp.body, createdAt, attempt);
+        // R-MEDIA-1: RouterAI может завершить задачу без прямой ссылки
+        // в JSON — тогда ролик берётся content-эндпоинтом
+        // {base}/videos/{jobId}/content (см. _parsePollBody).
+        return _parsePollBody(
+          resp.body,
+          createdAt,
+          attempt,
+          fallbackContentUrl:
+              isRouterAi ? '$base/videos/$jobId/content' : '',
+        );
       }
       if (code == 429 || code == 408 || code >= 500) {
         // V7-video-lifecycle: 429/408/5xx при опросе УЖЕ созданной задачи —
@@ -809,8 +995,9 @@ class AsyncJobExecutor extends GenerationExecutor {
   _PollResult _parsePollBody(
     String body,
     DateTime createdAt,
-    int attempt,
-  ) {
+    int attempt, {
+    String fallbackContentUrl = '',
+  }) {
     Object? json;
     try {
       json = jsonDecode(body);
@@ -854,6 +1041,19 @@ class AsyncJobExecutor extends GenerationExecutor {
     if (_doneStatuses.contains(status)) {
       if (url.isNotEmpty) {
         return _PollResult(videoUrl: url, percent: 100, cost: usageCost);
+      }
+      // R-MEDIA-1: RouterAI завершает задачу без прямой ссылки в JSON:
+      // готовый ролик отдаёт content-эндпоинт GET {base}/videos/{id}/content
+      // (сверено с доками RouterAI; по той же схеме работает /3d/{id}/content).
+      // Адрес отдаётся как videoUrl — скачивание выполнит
+      // ArtifactMaterializer с Authorization: Bearer
+      // (_materializeVideoHeaders), иначе routerai.ru отвечает 401.
+      if (fallbackContentUrl.isNotEmpty) {
+        return _PollResult(
+          videoUrl: fallbackContentUrl,
+          percent: 100,
+          cost: usageCost,
+        );
       }
       return const _PollResult(
         fatal: UnknownGenError(
