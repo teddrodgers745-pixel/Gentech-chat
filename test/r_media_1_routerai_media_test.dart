@@ -29,6 +29,19 @@
 //     только у add/set). Сигнатура приведена к интерфейсу.
 //  2) override_on_non_overriding_member: у dart:io HttpHeaders нет
 //     геттера 'map' — геттер удалён вместе с @override (нигде не читался).
+//
+// R-MEDIA-1-three-routes-heal2 (лог CI run 47562034641, шаг 10 Run tests,
+// единственное падение R-MEDIA-1-T-CHAT-IMAGE на 430:5 — «Expected:
+// contains '![изображение](' / Actual: ''» — нестримовый text1 прошёл,
+// упал потоковый text2). Причина — в САМОЙ фикстуре SSE, не в приложении:
+// первая дельта была разрезана \n ВНУТРИ JSON ('"content":null,\n
+// "images":...'). LineSplitter делит SSE-поток построчно: первая строка —
+// оборванный JSON (FormatException, проглатывается штатным catch (_) в
+// _roundOnce), вторая — без префикса 'data:' (не парсится вовсе), поэтому
+// delta.images никогда не разбирался и итоговый контент оставался пустым.
+// Реальные провайдеры (в том числе OpenRouter-совместимый RouterAI) отдают
+// каждый событийный JSON ОДНОЙ строкой data: — фикстура приведена к этому
+// формату. Поведение приложения не менялось.
 
 import 'dart:async';
 import 'dart:convert';
@@ -370,7 +383,12 @@ void main() {
     _handler = (req) async {
       final body = jsonDecode(req.body) as Map<String, dynamic>;
       if (body['stream'] == true) {
-        final sse = 'data: {"choices":[{"index":0,"delta":{"content":null,\n'
+        // R-MEDIA-1-three-routes-heal2: каждый событийный JSON — ОДНОЙ
+        // строкой data: (как у реальных провайдеров). Прежняя фикстура
+        // разрезала дельту \n внутри JSON — LineSplitter отдавал две
+        // строки (обрыв JSON + остаток без 'data:'), delta.images не
+        // разбирался, контент оставался пустым.
+        final sse = 'data: {"choices":[{"index":0,"delta":{"content":null,'
                 '"images":[{"type":"image_url","image_url":{"url":"$_pngDataUrl"}}]}}]\n\n'
                 'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],'
                 '"usage":{"cost":1.5}}\n\n'
