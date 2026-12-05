@@ -64,6 +64,20 @@ class _PriceTier {
 ///   (например `["image_resolution=1K"]`, `["resolution=720p"]`,
 ///   `["has_video=true"]`).
 ///
+/// Понимает схему каталога RouterAI (R-COST-1):
+/// - массивы `image_pricing_raw` / `video_pricing_raw` из mediaParams:
+///   записи вида `{"unit": "image", "variant": null|"<вариант>", "price": N}`
+///   без поля `currency` — валюта по умолчанию 'RUB' (все цены RouterAI
+///   в рублях). `variant: null` — базовый тариф (дефолтное разрешение 1K),
+///   строковый вариант ("2k", "4k", "720p", "1080p") сопоставляется
+///   с выбранным разрешением регистронезависимо;
+/// - плоские медиа-ключи `pricing.image_output` / `pricing.seconds`
+///   используются ТОЛЬКО при подтверждённой единице из `pricing_units`:
+///   `image_output == "image"` — фиксированная цена картинки;
+///   `"token"` / `"megapixel"` — заранее вычислимой суммы нет, оценка
+///   честно неизвестна; `seconds == "second"` — минимальная цена секунды,
+///   умножается на длительность («от ≈ X ₽ за запрос»).
+///
 /// При наличии одновременно model- и top-provider цен приоритет у
 /// top_provider: в каталоге Polza `top_provider.pricing` — основной
 /// источник цены `PublicModelPresenter`, поэтому используется
@@ -91,6 +105,16 @@ abstract final class CostEstimator {
       return CostEstimate.unknown;
     }
 
+    // R-COST-1: медиа-цены RouterAI (image_pricing_raw / video_pricing_raw
+    // из mediaParams) — приоритетный источник для медиа-моделей.
+    final mediaEstimate = _estimateRouterAiMedia(
+      media,
+      resolution: resolution,
+      durationSeconds: durationSeconds,
+      hasVideo: hasVideo,
+    );
+    if (mediaEstimate != null) return mediaEstimate;
+
     final modelPrices = modelPricingRaw ?? media?['model_pricing_raw'];
     final providerPrices =
         providerPricingRaw ?? media?['top_provider_pricing_raw'];
@@ -98,7 +122,26 @@ abstract final class CostEstimator {
     // наличии обоих блоков (catalog_parsing сохраняет и model_pricing_raw,
     // и top_provider_pricing_raw) оценка всегда падала в unknown.
     final raw = providerPrices ?? modelPrices;
-    if (raw == null) return CostEstimate.unknown;
+    if (raw == null) {
+      // R-COST-1(в): RouterAI хранит плоские медиа-ключи
+      // (image_output, seconds) в mediaParams['pricing_raw'] —
+      // используются только при подтверждённой единице pricing_units.
+      final flatFromMedia = _estimateFlatMediaPrice(
+        media?['pricing_raw'],
+        media?['pricing_units'],
+        durationSeconds: durationSeconds,
+      );
+      return flatFromMedia ?? CostEstimate.unknown;
+    }
+
+    // R-COST-1(в): плоские медиа-ключи pricing используются только
+    // при подтверждённой единице из pricing_units.
+    final flat = _estimateFlatMediaPrice(
+      raw,
+      media?['pricing_units'],
+      durationSeconds: durationSeconds,
+    );
+    if (flat != null) return flat;
 
     final tiers = <_PriceTier>[];
     if (!_collectTiers(raw, tiers) || tiers.isEmpty) {
@@ -106,7 +149,7 @@ abstract final class CostEstimator {
     }
 
     // Каталог-дефолт разрешения: когда пользователь не задал явное
-    // значение, фактический тариф определяется дефолтом каталога
+    // значение,  фактический тариф определяется дефолтом каталога
     // (catalog_parsing сохраняет его как `resolution_default`).
     final selectedResolution = _nonEmptyString(resolution) ??
         _nonEmptyString(media?['resolution_default']);
@@ -173,6 +216,242 @@ abstract final class CostEstimator {
       unitLabel: label,
       isKnown: true,
       formatted: '≈ ${_formatMoney(total, currency)} $label',
+      currency: currency,
+    );
+  }
+
+  /// R-COST-1: оценка по медиа-ценам RouterAI из mediaParams
+  /// (`image_pricing_raw` / `video_pricing_raw`). Возвращает null, если
+  /// этих источников в mediaParams нет либо все их тиры непонятны
+  /// (например, цена за токен без количества токенов) — тогда путь
+  /// переходит к остальным источникам цен.
+  static CostEstimate? _estimateRouterAiMedia(
+    Map<String, dynamic>? media, {
+    required String? resolution,
+    required int? durationSeconds,
+    required bool? hasVideo,
+  }) {
+    if (media == null) return null;
+    final imageRaw = media['image_pricing_raw'];
+    final videoRaw = media['video_pricing_raw'];
+    if (imageRaw is! List && videoRaw is! List) return null;
+
+    final imageTiers = <_PriceTier>[];
+    if (imageRaw is List) {
+      for (final item in imageRaw) {
+        final tier = _parseMediaPriceTier(item, defaultUnit: 'image');
+        if (tier != null) imageTiers.add(tier);
+      }
+    }
+    final videoTiers = <_PriceTier>[];
+    if (videoRaw is List) {
+      // Массив video_pricing без явной единицы НЕ трактуется как цена
+      // за секунду: у части видеомоделей цена за токен — ложная
+      // оценка «за секунду» недопустима.
+      for (final item in videoRaw) {
+        final tier = _parseMediaPriceTier(item, defaultUnit: null);
+        if (tier != null) videoTiers.add(tier);
+      }
+    }
+
+    var tiers = <_PriceTier>[...imageTiers, ...videoTiers];
+    if (tiers.isEmpty) return null;
+
+    // Тип генерации известен — не смешиваем тарифы image/second.
+    if (hasVideo == true && videoTiers.isNotEmpty) {
+      tiers = videoTiers;
+    } else if (hasVideo == false && imageTiers.isNotEmpty) {
+      tiers = imageTiers;
+    }
+
+    final selected = _nonEmptyString(resolution) ??
+        _nonEmptyString(media?['resolution_default']);
+    final tier = _selectVariantTier(tiers, selected);
+    if (tier == null) return CostEstimate.unknown;
+
+    final amount = tier.amount;
+    final unit = tier.unit;
+    final currency = tier.currency ?? 'RUB';
+    if (amount == null || !amount.isFinite || amount < 0) {
+      return CostEstimate.unknown;
+    }
+
+    switch (unit) {
+      case 'image':
+        return CostEstimate(
+          estimatedUsd: amount,
+          unitLabel: 'за изображение',
+          isKnown: true,
+          formatted: '≈ ${_formatMoney(amount, currency)} за изображение',
+          currency: currency,
+        );
+      case 'second':
+        if (durationSeconds == null || durationSeconds <= 0) {
+          return CostEstimate.unknown;
+        }
+        final total = amount * durationSeconds;
+        if (!total.isFinite) return CostEstimate.unknown;
+        return CostEstimate(
+          estimatedUsd: total,
+          unitLabel: 'за запрос',
+          isKnown: true,
+          formatted: '≈ ${_formatMoney(total, currency)} за запрос',
+          currency: currency,
+        );
+      default:
+        return CostEstimate.unknown;
+    }
+  }
+
+  /// Разбор одной записи массива image_pricing/video_pricing RouterAI:
+  /// `{"unit": "image"|"second", "variant": null|"2k"|..., "price": N}`.
+  ///
+  /// Незнакомая единица ('token', 'megapixel' и прочее) — тир
+  /// не используется: цена за такую единицу заранее не вычислима.
+  /// [defaultUnit] применяется только когда поле `unit` отсутствует;
+  /// null — отсутствие единицы делает тир непригодным.
+  static _PriceTier? _parseMediaPriceTier(
+    Object? item, {
+    required String? defaultUnit,
+  }) {
+    final map = _asMap(item);
+    if (map == null) return null;
+    final price = _number(map['price']);
+    if (price == null) return null;
+
+    final unitRaw = map['unit'];
+    final String unit;
+    if (unitRaw == null) {
+      if (defaultUnit == null) return null;
+      unit = defaultUnit;
+    } else {
+      final parsedUnit = _unit(unitRaw);
+      if (parsedUnit == null) return null;
+      unit = parsedUnit;
+    }
+
+    final rawVariant = map['variant'];
+    String? variant;
+    if (rawVariant is String) {
+      final v = rawVariant.trim();
+      variant = v.isEmpty ? null : v;
+    } else if (rawVariant != null) {
+      return null;
+    }
+
+    return _PriceTier(
+      amount: price,
+      currency: _currency(map['currency']),
+      unit: unit,
+      resolution: variant,
+      hasVideo: null,
+      valid: true,
+    );
+  }
+
+  /// Выбор тира по варианту ([selected] — выбранное разрешение):
+  /// - точное совпадение строкового варианта (регистронезависимо);
+  /// - `variant: null` — базовый тариф: совпадает при отсутствии выбора
+  ///   и при дефолтном разрешении 1K;
+  /// - иначе (несколько кандидатов / ни одного) — null: оценка честно
+  ///   неизвестна.
+  static _PriceTier? _selectVariantTier(
+    List<_PriceTier> tiers,
+    String? selected,
+  ) {
+    final selectedLower = selected?.toLowerCase();
+    if (selectedLower == null) {
+      final base =
+          tiers.where((t) => t.resolution == null).toList(growable: false);
+      return base.length == 1 ? base.single : null;
+    }
+    final exact = tiers
+        .where((t) =>
+            t.resolution != null &&
+            t.resolution!.toLowerCase() == selectedLower)
+        .toList(growable: false);
+    if (exact.length == 1) return exact.single;
+    if (exact.isEmpty && selectedLower == '1k') {
+      final base =
+          tiers.where((t) => t.resolution == null).toList(growable: false);
+      if (base.length == 1) return base.single;
+    }
+    return null;
+  }
+
+  /// R-COST-1(в): плоские медиа-ключи pricing с проверкой pricing_units.
+  ///
+  /// `pricing.image_output` — фиксированная цена картинки ТОЛЬКО при
+  /// `pricing_units['image_output'] == 'image'`; единицы 'token'
+  /// и 'megapixel' (как у google/gemini-2.5-flash-image и
+  /// openai/gpt-image-2) не дают заранее вычислимой суммы — оценка
+  /// честно неизвестна. `pricing.seconds` при
+  /// `pricing_units['seconds'] == 'second'` — минимальная цена секунды,
+  /// умножается на длительность: «от ≈ X ₽ за запрос».
+  ///
+  /// Возвращает null, если медиа-ключей в карте нет либо pricing_units
+  /// не передан вовсе — тогда работают прежние тиры (поведение
+  /// до R-COST-1 сохранено).
+  static CostEstimate? _estimateFlatMediaPrice(
+    Object? raw,
+    Object? unitsRaw, {
+    required int? durationSeconds,
+  }) {
+    final map = _asMap(raw);
+    if (map == null) return null;
+    final hasImageOutput = map.containsKey('image_output');
+    final hasSeconds = map.containsKey('seconds');
+    if (!hasImageOutput && !hasSeconds) return null;
+
+    final units = _asMap(unitsRaw);
+    if (units == null) {
+      // Единицы не сообщены — прежний путь (тиры), чтобы не менять
+      // поведение источников без pricing_units.
+      return null;
+    }
+
+    // Текстовые и медиа-цены в одном объекте: сумма разных единиц
+    // не складывается — честно неизвестно.
+    const textKeys = <String>{
+      'prompt', 'completion', 'input', 'output', 'text',
+    };
+    if (map.keys.any(textKeys.contains)) return CostEstimate.unknown;
+    if (hasImageOutput && hasSeconds) return CostEstimate.unknown;
+
+    final currency = _currency(map['currency']) ?? 'RUB';
+
+    if (hasImageOutput) {
+      final unit = _nonEmptyString(units['image_output'])?.toLowerCase();
+      if (unit != 'image') return CostEstimate.unknown;
+      final amount = _number(map['image_output']);
+      if (amount == null || !amount.isFinite || amount < 0) {
+        return CostEstimate.unknown;
+      }
+      return CostEstimate(
+        estimatedUsd: amount,
+        unitLabel: 'за изображение',
+        isKnown: true,
+        formatted: '≈ ${_formatMoney(amount, currency)} за изображение',
+        currency: currency,
+      );
+    }
+
+    final unit = _nonEmptyString(units['seconds'])?.toLowerCase();
+    if (unit != 'second') return CostEstimate.unknown;
+    final perSecond = _number(map['seconds']);
+    if (perSecond == null || !perSecond.isFinite || perSecond < 0) {
+      return CostEstimate.unknown;
+    }
+    if (durationSeconds == null || durationSeconds <= 0) {
+      return CostEstimate.unknown;
+    }
+    final total = perSecond * durationSeconds;
+    if (!total.isFinite) return CostEstimate.unknown;
+    return CostEstimate(
+      estimatedUsd: total,
+      unitLabel: 'за запрос',
+      isKnown: true,
+      formatted: 'от ≈ ${_formatMoney(total, currency)} за запрос',
       currency: currency,
     );
   }
@@ -294,6 +573,9 @@ abstract final class CostEstimator {
       'resolution',
       'image_resolution',
       'has_video',
+      // R-COST-1(б): RouterAI помечает тариф вариантами ('2k', '4k',
+      // '720p', '1080p'); variant == null — базовый тариф.
+      'variant',
     };
     var valid = map.keys.every(allowed.contains);
     if (map.containsKey('conditions') && map.containsKey('when')) {
@@ -348,6 +630,16 @@ abstract final class CostEstimator {
       } else {
         resolutionValues.add(parsed);
       }
+    }
+    // R-COST-1(б): вариант тарифа RouterAI трактуется как разрешение:
+    // строка ('2k', '4k', '720p', '1080p') сопоставляется с выбранным
+    // разрешением регистронезависимо, null — базовый тариф без условия.
+    final rawVariant = map['variant'];
+    if (rawVariant is String) {
+      final v = rawVariant.trim();
+      if (v.isNotEmpty) resolutionValues.add(v);
+    } else if (rawVariant != null) {
+      valid = false;
     }
     if (resolutionValues.isNotEmpty &&
         resolutionValues.any(
@@ -541,6 +833,13 @@ abstract final class CostEstimator {
     String text;
     if ((value != 0 && value.abs() < 0.00000001) || value.abs() >= 1e21) {
       text = value.toString();
+    } else if (value.abs() >= 0.01) {
+      // Оценка — ориентировочная сумма: отображаем с точностью до
+      // копеек (фактическая стоимость сохраняет полную точность
+      // отдельно, в MessageCost.formatted).
+      text = value.toStringAsFixed(2);
+      text = text.replaceFirst(RegExp(r'0+$'), '');
+      text = text.replaceFirst(RegExp(r'\.$'), '');
     } else {
       text = value.toStringAsFixed(8);
       text = text.replaceFirst(RegExp(r'0+$'), '');

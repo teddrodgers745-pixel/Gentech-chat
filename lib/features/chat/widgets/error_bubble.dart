@@ -20,6 +20,13 @@ enum _ErrorAction { retry, changeModel, settings }
 /// R4-контракт (честная ошибка 402): карточка InsufficientFunds НЕ
 /// утверждает о балансе — 402 может означать и лимит ключа. Заголовок —
 /// «Ошибка оплаты или лимита», причина провайдера показывается как есть.
+///
+/// R-COST-1: детализированная причина из GenError.details показывается
+/// как есть (тело карточки), а к типовым причинам RouterAI добавляется
+/// подсказка-_hint: 400 (дублирование провайдера, несовместимые
+/// параметры изображения), 402 (исчерпание лимита OAuth-ключа RouterAI),
+/// 403 (запрет веб-поиска политиками команды), 404 (отсеяны провайдеры
+/// фильтрами only/ignore) и 503 (недоступен flex или клонирование голоса).
 class ErrorBubble extends StatelessWidget {
   final GenError error;
 
@@ -88,6 +95,61 @@ class ErrorBubble extends StatelessWidget {
         _ErrorAction.settings => 'Настройки',
       };
 
+  /// Подсказка-уточнение по типовым причинам RouterAI (R-COST-1).
+  /// null — подсказки нет, показывается только причина провайдера.
+  String? get _hint {
+    final d = GenErrorMapper.detailsOf(error).toLowerCase();
+    switch (error) {
+      case InsufficientFunds():
+        // 402: баланс либо лимит ключа; для OAuth-ключа RouterAI лимит
+        // может исчерпаться раньше баланса.
+        return 'Проверьте баланс и лимиты ключа. Для OAuth-ключа RouterAI '
+            'возможно исчерпание лимита — переподключите аккаунт или '
+            'используйте другой ключ.';
+      case AuthError():
+        if (d.contains('search') || d.contains('поиск')) {
+          return 'Веб-поиск может быть запрещён политиками команды '
+              '(403).';
+        }
+        return null;
+      case ModelNotFoundError():
+        return 'Возможно, модель отсеяна фильтрами подключения '
+            '(only/ignore/order) либо недоступна для вашего ключа.';
+      case BadRequestError():
+        if (d.contains('@')) {
+          return 'Похоже, провайдер продублирован в имени модели: схема '
+              '@провайдер/модель допустима не для всех типов запросов '
+              '(400).';
+        }
+        if (d.contains('background') ||
+            d.contains('jpeg') ||
+            d.contains('transparent')) {
+          return 'Фон «transparent» несовместим с форматом JPEG — '
+              'выберите PNG (400).';
+        }
+        if (d.contains('reference') ||
+            d.contains('референс') ||
+            d.contains('мп') ||
+            d.contains('mp')) {
+          return 'Проверьте референсы: не более 40 Мп суммарно; у '
+              'Seedance не смешивайте frame_images и input_references '
+              '(400).';
+        }
+        return null;
+      case ServerError():
+        if (d.contains('flex') ||
+            d.contains('clone') ||
+            d.contains('голос') ||
+            d.contains('voice')) {
+          return 'Гибкий режим (flex) либо клонирование голоса могут '
+              'быть временно недоступны (503).';
+        }
+        return null;
+      default:
+        return null;
+    }
+  }
+
   void _run(BuildContext context) {
     switch (_action) {
       case _ErrorAction.retry:
@@ -119,9 +181,13 @@ class ErrorBubble extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
+    final hint = _hint;
     final details = GenErrorMapper.detailsOf(error);
-    final bodyText =
-        details.trim().isEmpty ? 'Не удалось получить ответ от модели.' : details;
+    final bodyText = details.trim().isNotEmpty
+        ? details
+        : error.message.trim().isNotEmpty
+            ? error.message
+            : 'Не удалось получить ответ от модели.';
     return Container(
       width: double.infinity,
       margin: const EdgeInsets.symmetric(vertical: 6),
@@ -166,6 +232,17 @@ class ErrorBubble extends StatelessWidget {
                         color: cs.onSurfaceVariant,
                       ),
                     ),
+                    if (hint != null) ...[
+                      const SizedBox(height: 6),
+                      Text(
+                        hint,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          height: 1.35,
+                          fontStyle: FontStyle.italic,
+                          color: cs.onSurfaceVariant.withValues(alpha: 0.9),
+                        ),
+                      ),
+                    ],
                   ],
                 ),
               ),

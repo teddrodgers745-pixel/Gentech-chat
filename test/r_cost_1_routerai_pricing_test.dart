@@ -1,0 +1,226 @@
+// Тест задачи R-COST-1-pricing: оценка стоимости по image_pricing /
+// video_pricing с учётом pricing_units и чтение фактической цены
+// в рублях (usage.cost + /api/v1/generation).
+//
+// Фикстуры цен — из живого каталога RouterAI (GET /api/v1/models,
+// сверено 2026-12): sourceful/riverflow-v2.5-pro image_pricing —
+// variant null -> 14.0909158, "2k" -> 16.258749, "4k" -> 18.4265822
+// (рубли, поля currency нет); recraft/recraft-v4-vector —
+// pricing.image_output 8.6713328 с pricing_units.image_output == "image";
+// kwaivgi/kling-v4.0 — «Секунда видео: от 17 ₽» (сайт каталога).
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import '../lib/core/models/cost_estimate.dart';
+import '../lib/core/models/gen_error.dart';
+import '../lib/core/models/message_part.dart';
+import '../lib/features/chat/widgets/error_bubble.dart';
+
+void main() {
+  group('R-COST-1-T-TIERS: тиры image_pricing RouterAI', () {
+    const media = <String, dynamic>{
+      'image_pricing_raw': <Object?>[
+        <String, dynamic>{'unit': 'image', 'variant': null, 'price': 14.0909158},
+        <String, dynamic>{'unit': 'image', 'variant': '2k', 'price': 16.258749},
+        <String, dynamic>{'unit': 'image', 'variant': '4k', 'price': 18.4265822},
+      ],
+    };
+
+    test('1K (базовый вариант) — «≈ 14,09 ₽ за изображение»', () {
+      final e = CostEstimator.estimate(
+        modelId: 'sourceful/riverflow-v2.5-pro',
+        mediaParams: media,
+        resolution: '1K',
+      );
+      expect(e.isKnown, isTrue, reason: e.formatted);
+      expect(e.currency, 'RUB');
+      expect(e.formatted, '≈ 14,09 ₽ за изображение');
+    });
+
+    test('2K — «≈ 16,26 ₽ за изображение»', () {
+      final e = CostEstimator.estimate(
+        modelId: 'sourceful/riverflow-v2.5-pro',
+        mediaParams: media,
+        resolution: '2K',
+      );
+      expect(e.isKnown, isTrue, reason: e.formatted);
+      expect(e.currency, 'RUB');
+      expect(e.formatted, '≈ 16,26 ₽ за изображение');
+    });
+
+    test('4K — «≈ 18,43 ₽ за изображение»', () {
+      final e = CostEstimator.estimate(
+        modelId: 'sourceful/riverflow-v2.5-pro',
+        mediaParams: media,
+        resolution: '4K',
+      );
+      expect(e.isKnown, isTrue, reason: e.formatted);
+      expect(e.currency, 'RUB');
+      expect(e.formatted, '≈ 18,43 ₽ за изображение');
+    });
+
+    test('без выбранного разрешения — базовый тариф каталога', () {
+      final e = CostEstimator.estimate(
+        modelId: 'sourceful/riverflow-v2.5-pro',
+        mediaParams: media,
+      );
+      expect(e.isKnown, isTrue, reason: e.formatted);
+      expect(e.formatted, '≈ 14,09 ₽ за изображение');
+    });
+
+    test('неподдерживаемое разрешение — оценка честно неизвестна', () {
+      final e = CostEstimator.estimate(
+        modelId: 'sourceful/riverflow-v2.5-pro',
+        mediaParams: media,
+        resolution: '8K',
+      );
+      expect(e.isKnown, isFalse);
+    });
+  });
+
+  group('R-COST-1-T-TOKEN-UNIT: pricing_units = image_output: token', () {
+    // Живой каталог: цена за ВЫХОДНОЙ ТОКЕН (не за картинку) —
+    // 0.0032517498 ₽/токен при pricing_units.image_output == "token"
+    // (то же значение у google/gemini-2.5-flash-image, подтверждено).
+    const tokenMedia = <String, dynamic>{
+      'pricing_raw': <String, dynamic>{'image_output': 0.0032517498},
+      'pricing_units': <String, dynamic>{'image_output': 'token'},
+    };
+
+    test('до запроса НЕ показывается ложная оценка «за изображение»', () {
+      final e = CostEstimator.estimate(
+        modelId: 'openai/gpt-image-2',
+        mediaParams: tokenMedia,
+      );
+      expect(e.isKnown, isFalse);
+    });
+
+    test('google/gemini-2.5-flash-image (token) — тоже без ложной оценки',
+        () {
+      final e = CostEstimator.estimate(
+        modelId: 'google/gemini-2.5-flash-image',
+        mediaParams: tokenMedia,
+      );
+      expect(e.isKnown, isFalse);
+    });
+
+    test('pricing_units image_output == "image" — фиксированная цена '
+        'картинки допустима (recraft/recraft-v4-vector, живой каталог)',
+        () {
+      final e = CostEstimator.estimate(
+        modelId: 'recraft/recraft-v4-vector',
+        mediaParams: const <String, dynamic>{
+          'pricing_raw': <String, dynamic>{'image_output': 8.6713328},
+          'pricing_units': <String, dynamic>{'image_output': 'image'},
+        },
+      );
+      expect(e.isKnown, isTrue, reason: e.formatted);
+      expect(e.currency, 'RUB');
+      expect(e.formatted, '≈ 8,67 ₽ за изображение');
+    });
+
+    test('фактическая стоимость из usage — «3,4 ₽» (RUB, без курса)',
+        () {
+      final c = MessageCost.fromUsage(
+        const {'cost': 3.4},
+        providerCurrency: 'RUB',
+      );
+      expect(c, isNotNull);
+      expect(c!.cost, 3.4);
+      expect(c.currency, 'RUB');
+      expect(c.formatted, '3,4 ₽');
+    });
+
+    test('пустая валюта НЕ считается долларом (рендер без символа $)',
+        () {
+      final c = MessageCost.fromUsage(const {'cost': 3.4});
+      expect(c, isNotNull);
+      expect(c!.currency, '');
+      expect(c.symbol, '');
+      expect(c.formatted, '3,4');
+      expect(c.formatted.contains(r'$'), isFalse);
+    });
+  });
+
+  group('R-COST-1-T-VIDEO: pricing.seconds × durationSeconds', () {
+    // Живой каталог: kwaivgi/kling-v4.0 — «Секунда видео: от 17 ₽»
+    // (минимальная цена секунды => пометка «от»).
+    const videoMedia = <String, dynamic>{
+      'pricing_raw': <String, dynamic>{'seconds': 17.0},
+      'pricing_units': <String, dynamic>{'seconds': 'second'},
+    };
+
+    test('5 секунд — «от ≈ 85 ₽ за запрос»', () {
+      final e = CostEstimator.estimate(
+        modelId: 'kwaivgi/kling-v4.0',
+        mediaParams: videoMedia,
+        durationSeconds: 5,
+        hasVideo: true,
+      );
+      expect(e.isKnown, isTrue, reason: e.formatted);
+      expect(e.currency, 'RUB');
+      expect(e.formatted, 'от ≈ 85 ₽ за запрос');
+    });
+
+    test('без длительности оценка неизвестна (не выдаётся цена секунды)',
+        () {
+      final e = CostEstimator.estimate(
+        modelId: 'kwaivgi/kling-v4.0',
+        mediaParams: videoMedia,
+        hasVideo: true,
+      );
+      expect(e.isKnown, isFalse);
+    });
+  });
+
+  group('R-COST-1-T-HINT: подсказки ErrorBubble (детализированная причина)',
+      () {
+    testWidgets('402 — причина провайдера и подсказка про лимит '
+        'OAuth-ключа RouterAI', (tester) async {
+      await tester.pumpWidget(const MaterialApp(
+        home: Scaffold(
+          body: ErrorBubble(
+            error: InsufficientFunds(details: 'Лимит запросов ключа исчерпан'),
+          ),
+        ),
+      ));
+      // Причина провайдера — как есть.
+      expect(
+        find.textContaining('Лимит запросов ключа исчерпан'),
+        findsOneWidget,
+      );
+      // Детализированная подсказка.
+      expect(find.textContaining('OAuth'), findsOneWidget);
+    });
+
+    testWidgets('404 — подсказка про фильтры only/ignore', (tester) async {
+      await tester.pumpWidget(const MaterialApp(
+        home: Scaffold(
+          body: ErrorBubble(
+            error: ModelNotFoundError(
+              modelId: 'sourceful/riverflow-v2.5-pro',
+              details: 'Нет доступных провайдеров',
+            ),
+          ),
+        ),
+      ));
+      expect(find.textContaining('Нет доступных провайдеров'),
+          findsOneWidget);
+      expect(find.textContaining('only/ignore'), findsOneWidget);
+    });
+
+    testWidgets('403 — подсказка про запрет веб-поиска политиками команды',
+        (tester) async {
+      await tester.pumpWidget(const MaterialApp(
+        home: Scaffold(
+          body: ErrorBubble(
+            error:
+                AuthError(details: 'web search is disabled by team policy'),
+          ),
+        ),
+      ));
+      expect(find.textContaining('web search is disabled'), findsOneWidget);
+      expect(find.textContaining('Веб-поиск'), findsOneWidget);
+    });
+  });
+}

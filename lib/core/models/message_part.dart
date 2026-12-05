@@ -96,12 +96,20 @@ class MessageCost {
   /// валюта остаётся пустой. Для ответов без cost_rub прежний порядок
   /// разбора сохранён.
   ///
+  /// R-COST-1: параметр [providerCurrency] фиксирует валюту провайдера,
+  /// когда ответ не сообщает её сам. Ответы routerai.ru считают
+  /// в рублях, но поле currency в usage не передают — слой, знающий
+  /// подключение, передаёт 'RUB'. Подстановка применяется ТОЛЬКО когда
+  /// ни cost_rub, ни currency в usage нет: явно указанная провайдером
+  /// валюта всегда приоритетна. Пустой/незаданный параметр — прежнее
+  /// поведение (валюта остаётся пустой и НЕ считается долларом).
+  ///
   /// J1-media-cost: медиа-ответы (GET /v1/media/{id}) сообщают токены
   /// ключами input_tokens/output_tokens (MediaUsagePresenter), а не
   /// prompt_tokens/completion_tokens. Эти ключи читаются как запасные:
   /// для текстовых ответов ничего не меняется, для медиа счётчики
   /// токенов перестают молча теряться.
-  static MessageCost? fromUsage(Map? usage) {
+  static MessageCost? fromUsage(Map? usage, {String? providerCurrency}) {
     final u = usage;
     if (u == null) return null;
     final costRub = _num(u['cost_rub']);
@@ -115,7 +123,12 @@ class MessageCost {
     final rawCurrency = u['currency'] is String
         ? (u['currency'] as String).trim()
         : '';
-    final currency = costRub != null ? 'RUB' : rawCurrency;
+    final providerCur = (providerCurrency ?? '').trim().toUpperCase();
+    final currency = costRub != null
+        ? 'RUB'
+        : rawCurrency.isNotEmpty
+            ? rawCurrency
+            : providerCur;
     return MessageCost(
       cost: cost,
       currency: currency,
