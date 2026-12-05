@@ -10,6 +10,25 @@
 //     -> ActiveModelController._catalogConnectionId() (каталог 'routerai')
 //     -> ChatService._round (401 -> routerAiAuth.logout())
 //     -> состояние сессии (unauthenticated, ключ очищен).
+//
+// R-AUTH-1-switch-heal1 (лог CI run 47546420095, шаг 9 Analyze Code):
+// фейковый HTTP-слой приведён к интерфейсу SDK (Flutter 3.35.7) —
+// 4 ошибки и 1 warning анализатора, все в этом файле:
+//  1) :65 invalid_override — HttpClient.maxConnectionsPerHost в SDK
+//     объявлен как int?: поле фейка стало `int?` (неявный сеттер —
+//     void Function(int?), как требует интерфейс);
+//  2) :222 non_abstract_class_inherits_abstract_member — у фейка
+//     ответа не было метода `redirect` интерфейса HttpClientResponse;
+//     неперечисленные члены покрыты `noSuchMethod` — тем же паттерном,
+//     что у соседних фейков HttpClient/HttpClientRequest/HttpHeaders
+//     этого файла;
+//  3) :249 override_on_non_overriding_member — интерфейс
+//     HttpClientResponse этого SDK не объявляет `shouldFollowRedirect`:
+//     геттер (вместе с @override) удалён;
+//  4) :252 non_type_as_type_argument (x2) — тип `RedirectRecord` не
+//     экспортируется dart:io: геттер `redirects` удалён, член
+//     покрывается noSameMethod (см. п.2).
+// Логика самих тестов не менялась.
 
 import 'dart:async';
 import 'dart:convert';
@@ -61,8 +80,10 @@ class _FakeHttpClient implements HttpClient {
   @override
   Duration idleTimeout = const Duration(seconds: 30);
 
+  // R-AUTH-1-switch-heal1: в SDK это `int?` — неявный сеттер обязан
+  // принимать int? (invalid_override на `int`).
   @override
-  int maxConnectionsPerHost = 0;
+  int? maxConnectionsPerHost = 0;
 
   @override
   String? userAgent;
@@ -246,12 +267,6 @@ class _FakeHttpClientResponse extends Stream<List<int>>
   bool get persistentConnection => false;
 
   @override
-  bool get shouldFollowRedirect => true;
-
-  @override
-  List<RedirectRecord> get redirects => const <RedirectRecord>[];
-
-  @override
   List<Cookie> get cookies => const <Cookie>[];
 
   @override
@@ -283,6 +298,15 @@ class _FakeHttpClientResponse extends Stream<List<int>>
       cancelOnError: cancelOnError ?? false,
     );
   }
+
+  // R-AUTH-1-switch-heal1: метод `redirect` интерфейса HttpClientResponse
+  // (и прочие неперечисленные члены) покрывается noSuchMethod — тот же
+  // паттерн, что у соседних фейков этого файла. Геттеры
+  // shouldFollowRedirect/redirects удалены: интерфейс HttpClientResponse
+  // этого SDK первый не объявляет, а второй ссылается на тип
+  // RedirectRecord, который dart:io не экспортирует (см. шапку файла).
+  @override
+  dynamic noSuchMethod(Invocation invocation) => null;
 }
 
 /// Инициализация изолированного состояния теста: чистый SharedPreferences,
