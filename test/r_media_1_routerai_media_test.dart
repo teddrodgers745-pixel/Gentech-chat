@@ -42,6 +42,19 @@
 // Реальные провайдеры (в том числе OpenRouter-совместимый RouterAI) отдают
 // каждый событийный JSON ОДНОЙ строкой data: — фикстура приведена к этому
 // формату. Поведение приложения не менялось.
+//
+// R-MEDIA-1-fix-runtests (лог CI run 47562404137, шаг 10 Run tests,
+// единственное падение — снова R-MEDIA-1-T-CHAT-IMAGE, но УЖЕ на 448:5 —
+// потоковая часть text2, «Expected: contains '![изображение](' /
+// Actual: ''»). Причина — в САМОЙ фикстуре SSE, не в приложении:
+// в первой дельте не хватало ЗАКРЫВАЮЩЕЙ СКОБКИ корневого JSON-объекта
+// (после url шли '}}]}}]' — image_url, элемент images, массив images,
+// delta, choice, choices — а корневой '{' оставался открытым).
+// jsonDecode бросал FormatException, штатно глотавшийся catch (_) в
+// _roundOnce, строка дельты пропускалась целиком: delta.images не
+// разбирался, контент оставался пустым — тот же симптом, что и в heal2,
+// но с другой причиной. Реальные провайдеры отдают ВАЛИДНЫЙ JSON одной
+// строкой data: — скобка добавлена. Поведение приложения не менялось.
 
 import 'dart:async';
 import 'dart:convert';
@@ -388,8 +401,15 @@ void main() {
         // разрезала дельту \n внутри JSON — LineSplitter отдавал две
         // строки (обрыв JSON + остаток без 'data:'), delta.images не
         // разбирался, контент оставался пустым.
+        //
+        // R-MEDIA-1-fix-runtests: heal2-строка сама была битым JSON —
+        // не хватало закрывающей скобки корневого объекта ('}}]}}]'
+        // вместо '}}]}}]}'), jsonDecode падал с FormatException,
+        // проглатывавшимся catch (_) в _roundOnce, и delta.images
+        // снова не разбирался. Каждая строка ниже — ВАЛИДНЫЙ JSON
+        // (скобки сходятся), как у реальных провайдеров.
         final sse = 'data: {"choices":[{"index":0,"delta":{"content":null,'
-                '"images":[{"type":"image_url","image_url":{"url":"$_pngDataUrl"}}]}}]\n\n'
+                '"images":[{"type":"image_url","image_url":{"url":"$_pngDataUrl"}}]}}]}\n\n'
                 'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],'
                 '"usage":{"cost":1.5}}\n\n'
                 'data: [DONE]\n\n';
