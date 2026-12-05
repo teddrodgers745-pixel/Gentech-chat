@@ -17,9 +17,19 @@
 //  2) Пока файл не парсился, семантические ошибки в нём не показывались.
 //     `c` имеет тип MessageCost? (fromUsage возвращает nullable), а
 //     обращения c.currency / c.symbol / c.formatted шли без `!` —
-//     оператор `!` НЕ продвигает переменную, обращение было бы ошибкой
-//     «nullable receiver». К каждому обращению добавлен `!`; проверки
-//     не изменены.
+//     обращения по nullable-приёмнику были бы ошибкой. К каждому
+//     обращению добавлен `!`; проверки не изменены.
+//
+// R-COST-1-pricing-heal2 (лог CI run 47574518509, шаг Analyze Code,
+// 5 фатальных warning'а unnecessary_non_null_assertion на 142:15,
+// 143:15, 151:15, 152:15, 153:15): вывод heal1 «оператор `!` НЕ
+// продвигает переменную» оказался неверен — flow analysis Dart
+// моделирует `c!` как проверку null с throw и ПОСЛЕ первого `c!`
+// продвигает локальную переменную c к не-nullable. Повторные `!`
+// на уже продвинутом `c` дают warning «'!' will have no effect»,
+// фатальный в analyze --no-fatal-infos. Лишние `!` сняты: оставлены
+// только ПЕРВЫЕ `c!` в каждом тесте (`c!.cost` и `c!.currency`),
+// которые и продвигают переменную; проверки не изменены.
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -138,19 +148,23 @@ void main() {
         providerCurrency: 'RUB',
       );
       expect(c, isNotNull);
+      // Первое `c!` продвигает c к не-nullable (см. шапку, heal2) —
+      // дальнейшие обращения идут без `!`.
       expect(c!.cost, 3.4);
-      expect(c!.currency, 'RUB');
-      expect(c!.formatted, '3,4 ₽');
+      expect(c.currency, 'RUB');
+      expect(c.formatted, '3,4 ₽');
     });
 
     test('пустая валюта НЕ считается долларом (рендер без символа \$)',
         () {
       final c = MessageCost.fromUsage(const {'cost': 3.4});
       expect(c, isNotNull);
+      // Первое `c!` продвигает c к не-nullable (см. шапку, heal2) —
+      // дальнейшие обращения идут без `!`.
       expect(c!.currency, '');
-      expect(c!.symbol, '');
-      expect(c!.formatted, '3,4');
-      expect(c!.formatted.contains(r'$'), isFalse);
+      expect(c.symbol, '');
+      expect(c.formatted, '3,4');
+      expect(c.formatted.contains(r'$'), isFalse);
     });
   });
 
