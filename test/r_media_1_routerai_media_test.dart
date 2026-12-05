@@ -20,6 +20,15 @@
 //  - bytedance/seedance-2.0 — видео-модель ("video" в output_modalities);
 //  - google/gemini-2.5-flash-image — диалоговая image-модель
 //    (mediaParams['chat_image_output'], R-CAT-1).
+//
+// R-MEDIA-1-three-routes-heal1 (лог CI run 47561810596, шаг 9 Analyze
+// Code, ошибки только в ЭТОМ файле, тесты не исполнялись):
+//  1) invalid_override: '_StubHttpHeaders.remove' не соответствует
+//     сигнатуре dart:io HttpHeaders.remove('String name, Object value') —
+//     у HttpHeaders.remove НЕТ именованного preserveHeaderCase (он есть
+//     только у add/set). Сигнатура приведена к интерфейсу.
+//  2) override_on_non_overriding_member: у dart:io HttpHeaders нет
+//     геттера 'map' — геттер удалён вместе с @override (нигде не читался).
 
 import 'dart:async';
 import 'dart:convert';
@@ -106,7 +115,7 @@ class _StubHttpHeaders implements HttpHeaders {
   }
 
   @override
-  void remove(String name, String value, {bool preserveHeaderCase = false}) {
+  void remove(String name, Object value) {
     final k = name.toLowerCase();
     if (values[k] == value) values.remove(k);
   }
@@ -115,10 +124,6 @@ class _StubHttpHeaders implements HttpHeaders {
   void forEach(void Function(String name, List<String> values) action) {
     values.forEach((k, v) => action(k, <String>[v]));
   }
-
-  @override
-  Map<String, List<String>> get map =>
-      <String, List<String>>{for (final e in values.entries) e.key: <String>[e.value]};
 
   @override
   dynamic noSuchMethod(Invocation invocation) => null;
