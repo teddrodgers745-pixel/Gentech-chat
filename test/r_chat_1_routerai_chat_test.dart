@@ -30,6 +30,24 @@
 //  4) Глобальный _responder объявлен _Responder? и не проходил по типу
 //     в _StubHttpOverrides(_responder) — добавлен `!` в обеих точках
 //     (значение там всегда установлено строкой выше).
+//
+// R-CHAT-1-provider-search-heal2 (лог CI run 47559218771, шаг 10 Run
+// tests, ЕДИНСТВЕННОЕ падение — R-CHAT-1-T-SEARCH, строка 548:
+// «Expected: contains 'https://www.cbr.ru/' / Actual: []»): причина
+// в ЗАГЛУШКЕ этого файла, а не в продакшене. Заглушка резала
+// JSON-объект аннотации на ТРИ отдельных `data:`-строки SSE, каждая
+// из которых — НЕВАЛИДНЫЙ JSON. Разбор потока в ChatService._roundOnce
+// декодирует КАЖДУЮ `data:`-строку отдельным jsonDecode, а битые строки
+// потока намеренно пропускает try/catch («Битая строка потока:
+// пропускаем») — аннотации никогда не разбирались, sources оставался
+// пустым списком. Формат SSE / OpenAI-совместимого стрима: каждый
+// `data:` несёт ЗАВЕРШЁННЫЙ JSON-объект события — разрыв одного JSON
+// на несколько `data:`-строк протоколом не предусмотрен. Живой RouterAI
+// шлёт delta.annotations завершённым JSON в одном event; тот же парсер
+// SearchSourceParser.extractFromMap доказанно разбирает такие
+// аннотации (зелёные поисковые тесты Polza). Исправлена ТОЛЬКО
+// заглушка T-SEARCH: аннотации url_citation приходят одним валидным
+// `data:`-событием. Проверки теста и продакшен-код не менялись.
 // ignore_for_file: avoid_relative_lib_imports
 
 import 'dart:async';
@@ -482,15 +500,22 @@ void main() {
 
     test('R-CHAT-1-T-SEARCH: routerai:web_search в tools + url_citation в '
         'sources', () async {
+      // heal2: каждое `data:` SSE — ЗАВЕРШЁННЫЙ JSON-объект события.
+      // Прежняя заглушка резала JSON аннотации на три `data:`-строки:
+      // jsonDecode каждой падал, битая строка молча пропускалась
+      // try/catch разбора потока, sources оставались пустыми.
       _responder = (req) => _StubResult(
             200,
             [
               'data: {"choices":[{"delta":{"content":"Курс доллара: 92,5 '
                   'руб."}}]}',
-              'data: {"choices":[{"delta":{"annotations":[',
-              '{"type":"url_citation","url_citation":{"url":'
-                  '"https://www.cbr.ru/","title":"ЦБ РФ",',
-              '"content":"Официальный курс"}}]}}]}',
+              // Аннотации url_citation одним валидным `data:`-событием —
+              // так их шлёт живой RouterAI (OpenAI-совместимый SSE):
+              // delta.annotations -> SearchSourceParser.extractFromMap.
+              'data: {"choices":[{"delta":{"annotations":['
+                  '{"type":"url_citation","url_citation":{"url":'
+                  '"https://www.cbr.ru/","title":"ЦБ РФ",'
+                  '"content":"Официальный курс"}}]}}]}',
               'data: [DONE]',
               '',
             ].join('\n'),
