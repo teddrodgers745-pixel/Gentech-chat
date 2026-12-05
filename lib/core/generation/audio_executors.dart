@@ -243,7 +243,12 @@ class AudioSpeechExecutor extends GenerationExecutor {
       final contentType =
           (resp.headers['content-type'] ?? '').toLowerCase();
       final asPcm = format == 'pcm' || contentType.contains('pcm');
-      var data = bytes;
+      // R-AUDIO-1-fix-analyze (CI run 47569970964, Analyze Code):
+      // `var data = bytes;` выводил тип Uint8List (bytes — результат
+      // resp.stream.toBytes()), а присвоение List<int> от
+      // wrapPcmInWav падало с invalid_assignment. Явный тип List<int>:
+      // и Uint8List, и WAV-контейнер — List<int>.
+      List<int> data = bytes;
       var ext = 'mp3';
       if (asPcm) {
         data = ArtifactMaterializer.wrapPcmInWav(

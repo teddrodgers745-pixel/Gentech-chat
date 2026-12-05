@@ -3,6 +3,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
@@ -461,6 +462,11 @@ abstract final class ArtifactMaterializer {
   /// google/gemini-*-tts отдают только pcm 24 кГц, heygen-voice-1* —
   /// 44.1 кГц (доки RouterAI «Форматы вывода»). Без WAV-заголовка
   /// сырой байтовый поток не проигрывается плеером.
+  ///
+  /// R-AUDIO-1-fix-analyze (CI run 47569970964, Analyze Code):
+  /// BytesBuilder теперь импортируется ЯВНО из dart:typed_data —
+  /// неявное использование через dart:io deprecated
+  /// («The ability to import 'BytesBuilder' indirectly is deprecated»).
   static List<int> wrapPcmInWav(
     List<int> pcm, {
     int sampleRate = 24000,
