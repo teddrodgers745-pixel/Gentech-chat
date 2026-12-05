@@ -27,29 +27,36 @@
 //     геттер (вместе с @override) удалён;
 //  4) :252 non_type_as_type_argument (x2) — тип `RedirectRecord` не
 //     экспортируется dart:io: геттер `redirects` удалён, член
-//     покрывается noSuchMethod (см. п.2; heal2 вернул его как
-//     List<RedirectInfo> — см. ниже).
+//     покрывается noSuchMethod (см. п.2).
 // Логика самих тестов не менялась.
 //
-// R-AUTH-1-switch-heal2 (лог CI run 47546796263, шаг Run tests: оба
-// теста файла пали «Expected: true / Actual: <false>» на isAuthenticated
-// сразу после polzaAuth.load()/routerAiAuth.load(); Analyze зелёный):
-//  1) тестовые токены записывались в хранилище БЕЗ валидного префикса.
-//     RouterAiTokenStore.readAccessToken принимает ТОЛЬКО форму 'sk-...'
-//     («Ключ валиден только в форме sk-...: прочее содержимое
-//     стирается») — токен 'sk_...' стирался прямо при чтении, сессия
-//     не восстанавливалась (T-ROTATE). Симметричный валидатор формы
-//     'pza-...' у SecureTokenStore Polza-сервиса стирал 'pza_...'
-//     (T-SWITCH). Префиксы приведены к каноническим 'pza-...' / 'sk-...'
-//     в обоих тестах; ключи хранилища и логика тестов не менялись;
-//  2) у фейка ответа восстановлен ТИПИРОВАННЫЙ геттер `redirects`
-//     (`List<RedirectInfo>` — RedirectInfo экспортируется dart:io, в
-//     отличие от внутреннего RedirectRecord): package:http
-//     (IOClient.send) читает `response.redirects` безусловно, и после
-//     heal1 это чтение уходило в noSuchMethod -> null -> TypeError
-//     «type 'Null' is not a subtype of List<RedirectInfo>» на первом
-//     же HTTP-обмене фейка. Тот же рабочий паттерн, что у фейка в
-//     test/a6_oauth_live_refresh_test.dart (зелёный в этом же прогоне).
+// R-AUTH-1-switch-heal2 (лог CI run 47546796263): у фейка ответа
+// возвращён ТИПИРОВАННЫЙ геттер `redirects` (`List<RedirectInfo>` —
+// RedirectInfo экспортируется dart:io): package:http (IOClient.send)
+// читает `response.redirects` безусловно, и чтение через noSuchMethod
+// роняло каждый HTTP-обмен фейка TypeError «type 'Null' is not a
+// subtype of List<RedirectInfo>». Этот фикс корректен и сохранён.
+//
+// R-AUTH-1-fix-runtests (лог CI run 47547435485, HEAD 7b82117, шаг
+// Run tests: оба теста падали «Expected: true / Actual: <false>» на
+// ПЕРВОМ isAuthenticated сразу после polzaAuth.load()/routerAiAuth
+// .load() — точка :391 T-SWITCH и :451 T-ROTATE). Настоящая причина
+// (проверена по фактическому коду lib/core/storage.dart и
+// lib/core/auth/polza_auth_service.dart @ 7b82117), НЕ префиксы:
+//  1) harness НЕ вызывал storage.init(): Storage держит
+//     `SharedPreferences? _prefs`, присваиваемый ТОЛЬКО в init().
+//     Без init() _prefs == null — storage.setString молча возвращал
+//     false (ничего не записывал), storage.getString возвращал null.
+//     Токены не попадали в хранилище, оба OAuth-сервиса не
+//     восстанавливали сессию -> isAuthenticated == false в ОБОИХ
+//     тестах детерминированно. В проде init() вызывает стартер
+//     приложения — бага продакшена нет, правка только в harness;
+//  2) каноническая форма токена Polza — 'pza_...' (ПОДЧЁРКИВАНИЕ):
+//     SecureTokenStore.readAccessToken стирает токены без
+//     startsWith('pza_'). Heal2 записывал 'pza-...' (дефис) — такой
+//     токен стирался ещё на чтении. RouterAI-токен обязан иметь форму
+//     'sk-...' (дефис) — это уже было верно. Токены приведены к
+//     каноническим формам обоих хранилищ.
 
 import 'dart:async';
 import 'dart:convert';
@@ -212,7 +219,7 @@ class _FakeHttpClientRequest implements HttpClientRequest {
   Future<HttpClientResponse> close() => handler(method, _uri, _buffer);
 
   @override
-  Future<HttpClientResponse> get done => close();
+  Future<HttpClientRequest> get done => close();
 
   @override
   Future<void> flush() async {}
@@ -326,12 +333,11 @@ class _FakeHttpClientResponse extends Stream<List<int>>
   // shouldFollowRedirect удалён: интерфейс HttpClientResponse этого SDK
   // его не объявляет.
   //
-  // R-AUTH-1-switch-heal2: геттер `redirects` вернулся ТИПИРОВАННЫМ —
-  // `List<RedirectInfo>` (RedirectInfo экспортируется dart:io, в отличие
-  // от внутреннего RedirectRecord, см. шапку). package:http
-  // (IOClient.send) безусловно читает `response.redirects`: после heal1
-  // чтение уходило в noSuchMethod и возвращало null — TypeError ронял
-  // каждый HTTP-обмен фейка. Паттерн test/a6_oauth_live_refresh_test.dart.
+  // R-AUTH-1-switch-heal2: геттер `redirects` ТИПИРОВАННЫЙ —
+  // `List<RedirectInfo>` (RedirectInfo экспортируется dart:io).
+  // package:http (IOClient.send) безусловно читает `response.redirects`:
+  // чтение через noSuchMethod возвращало null — TypeError ронял каждый
+  // HTTP-обмен фейка. Паттерн test/a6_oauth_live_refresh_test.dart.
   @override
   List<RedirectInfo> get redirects => const <RedirectInfo>[];
 
@@ -356,6 +362,12 @@ Future<void> _resetState() async {
     'presets': '[]',
     'activePresetId': '',
   });
+  // R-AUTH-1-fix-runtests: обязательно связываем глобальный Storage с
+  // SharedPreferences — _prefs присваивается ТОЛЬКО в init(). Без этого
+  // storage.setString молча ничего не пишет (возвращает false), а
+  // storage.getString всегда возвращает null: токены не попадают в
+  // хранилище и OAuth-сессии не восстанавливаются ни в одном тесте.
+  await storage.init();
   await settings.load();
   await presets.load();
 }
@@ -377,12 +389,13 @@ void main() {
     await _resetState();
 
     // Given: пользователь авторизован одновременно и в Polza AI, и в
-    // RouterAI; раздельное хранение ключей (pza-... / sk-...). Форма
-    // токена валидируется хранилищем при чтении (heal2): токены обязаны
-    // начинаться с канонического префикса ('pza-' у Polza, 'sk-' у
-    // RouterAI), иначе хранилище стирает значение при чтении.
+    // RouterAI; раздельное хранение ключей (pza_... / sk-...). Форма
+    // токена валидируется хранилищем при чтении: Polza обязывает
+    // канонический префикс 'pza_' (ПОДЧЁРКИВАНИЕ, SecureTokenStore),
+    // RouterAI — 'sk-' (RouterAiTokenStore). Токены без канонического
+    // префикса хранилище стирает ещё на этапе чтения.
     await storage.setString(
-        'polza_secure_access_token_v1', 'pza-r_auth_1_switch_token_0001');
+        'polza_secure_access_token_v1', 'pza_r_auth_1_switch_token_0001');
     await storage.setString(
         'routerai_secure_access_token_v1', 'sk-r_auth_1_switch_token_0001');
     await polzaAuth.load();
@@ -443,7 +456,7 @@ void main() {
     // Given: ключ RouterAI перевыпущен в личном кабинете — старый sk-...
     // мгновенно мёртв (проверка через публичный /models невозможна: он
     // всегда отвечает 200, поэтому живость подтверждается реактивно по 401).
-    // Форма 'sk-...' обязательна (heal2): хранилище стирает токены без
+    // Форма 'sk-...' обязательна: хранилище стирает токены без
     // канонического префикса ещё на этапе чтения.
     await storage.setString(
         'routerai_secure_access_token_v1', 'sk-rotated_dead_token_0001');
