@@ -13,6 +13,23 @@
 // направляет запрос на https://routerai.ru/api/v1/chat/completions,
 // HTTP перехватывается заглушкой поверх HttpOverrides (как в a6/r_auth_1
 // тестах), ответ отдаётся в формате SSE/JSON RouterAI.
+//
+// R-CHAT-1-provider-search-heal1 (лог CI run 47558967904, шаг 9
+// Analyze Code — единственный упавший шаг, ошибки только в ЭТОМ файле):
+//  1) _StubResponse не реализовал redirect/connectionInfo интерфейса
+//     HttpClientResponse — добавлен noSuchMethod по образцу остальных
+//     заглушек файла (_StubHttpClientRequest/_StubHttpClient).
+//  2) Поле _headers в _StubHttpClientRequest было типизировано
+//     HttpHeaders, поэтому расширение _FlatHeaders на нём не
+//     применялось (undefined_method '_flat'), а после смены точки
+//     вызова становился неиспользуемым (unused_element). Поле
+//     типизировано _StubHttpHeaders, метод _flat перенесён в класс —
+//     расширение удалено.
+//  3) const-конструктор _StubHttpOverrides вызывал не-const super
+//     (HttpOverrides) — const убран.
+//  4) Глобальный _responder объявлен _Responder? и не проходил по типу
+//     в _StubHttpOverrides(_responder) — добавлен `!` в обеих точках
+//     (значение там всегда установлено строкой выше).
 // ignore_for_file: avoid_relative_lib_imports
 
 import 'dart:async';
@@ -92,6 +109,13 @@ class _StubHttpHeaders implements HttpHeaders {
   @override
   set contentType(ContentType? value) {}
 
+  /// Плоское представление для фиксации запроса (heal1: метод перенесён
+  /// из расширения в класс — поле _headers в запросе типизировано этим
+  /// классом, и именно через него заголовки попадают в _CapturedRequest).
+  Map<String, String> flat() => <String, String>{
+        for (final e in _values.entries) e.key: e.value.join(', '),
+      };
+
   /// Прочие члены интерфейса HttpHeaders (chunkedTransferEncoding,
   /// contentLength, host, port, даты, noFolding, clear) заглушкой не
   /// используются потребителями ответа — заглушки достаточно.
@@ -157,6 +181,12 @@ class _StubResponse extends Stream<List<int>> implements HttpClientResponse {
       cancelOnError: cancelOnError ?? false,
     );
   }
+
+  /// heal1: redirect/connectionInfo интерфейса HttpClientResponse
+  /// потребителями ответа не вызываются — заглушки достаточно
+  /// (тот же паттерн, что у _StubHttpClientRequest/_StubHttpClient).
+  @override
+  dynamic noSuchMethod(Invocation invocation) => null;
 }
 
 class _StubHttpClientRequest implements HttpClientRequest {
@@ -165,7 +195,10 @@ class _StubHttpClientRequest implements HttpClientRequest {
   final Uri _uri;
   final _Responder _responder;
   final List<int> _buffer = <int>[];
-  final HttpHeaders _headers = _StubHttpHeaders();
+
+  /// heal1: конкретный тип вместо HttpHeaders — метод flat() доступен
+  /// без приведения, расширение больше не нужно.
+  final _StubHttpHeaders _headers = _StubHttpHeaders();
   final Completer<HttpClientResponse> _done = Completer<HttpClientResponse>();
 
   @override
@@ -198,7 +231,7 @@ class _StubHttpClientRequest implements HttpClientRequest {
   Future<HttpClientResponse> close() {
     final captured = _CapturedRequest(
       _uri,
-      Map<String, String>.of(_headers._flat()),
+      _headers.flat(),
       utf8.decode(_buffer),
     );
     _lastRequest = captured;
@@ -274,20 +307,13 @@ class _StubHttpClient implements HttpClient {
 }
 
 class _StubHttpOverrides extends HttpOverrides {
-  const _StubHttpOverrides(this.responder);
+  _StubHttpOverrides(this.responder);
 
   final _Responder responder;
 
   @override
   HttpClient createHttpClient(SecurityContext? context) =>
       _StubHttpClient(responder);
-}
-
-// Раскрытие приватных значений заглушки заголовков для фиксации запроса.
-extension _FlatHeaders on _StubHttpHeaders {
-  Map<String, String> _flat() => <String, String>{
-        for (final e in _values.entries) e.key: e.value.join(', '),
-      };
 }
 
 void main() {
@@ -411,7 +437,7 @@ void main() {
               'usage': {'total_tokens': 10},
             }),
           );
-      HttpOverrides.global = _StubHttpOverrides(_responder);
+      HttpOverrides.global = _StubHttpOverrides(_responder!);
 
       final service = ChatService();
       final result = await service.sendMessageResult(
@@ -469,7 +495,7 @@ void main() {
               '',
             ].join('\n'),
           );
-      HttpOverrides.global = _StubHttpOverrides(_responder);
+      HttpOverrides.global = _StubHttpOverrides(_responder!);
 
       // Дано: активно подключение RouterAI, включён поиск в режиме
       // «Провайдер».
