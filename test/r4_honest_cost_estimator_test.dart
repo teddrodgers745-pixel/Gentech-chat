@@ -5,7 +5,7 @@ import 'package:gentech_chat/core/models/cost_estimate.dart';
 import 'package:gentech_chat/core/models/message_part.dart';
 
 Map<String, dynamic> prices(List<Map<String, dynamic>> tiers) =>
-    <String, dynamic>{'model_pricing_raw': tiers};
+    {'model_pricing_raw': tiers};
 
 void main() {
   group('R4 — оценка по каталогу', () {
@@ -25,11 +25,11 @@ void main() {
         modelId: 'example/flux-klein',
         resolution: '2K',
         mediaParams: prices(<Map<String, dynamic>>[
-          <String, dynamic>{
+          {
             'price': 1.875,
             'currency': 'RUB',
             'unit': 'image',
-            'conditions': <String, dynamic>{'resolution': '2K'},
+            'conditions': {'resolution': '2K'},
           },
         ]),
       );
@@ -37,7 +37,13 @@ void main() {
       expect(estimate.isKnown, isTrue);
       expect(estimate.currency, 'RUB');
       expect(estimate.estimatedUsd, closeTo(1.875, 0.0000001));
-      expect(estimate.formatted, contains('1,875'));
+      // R-COST-1-fix-runtests (CI run 47574712749): с R-COST-1 отображение
+      // ОЦЕНКИ округляется до копеек (_formatMoney: суммы >= 0,01 —
+      // toStringAsFixed(2)), т.к. приёмка R-COST-1-T-TIERS требует
+      // «≈ 14,09 ₽» из живых 14.0909158. Точность самого выбранного тира
+      // по-прежнему сохраняется в estimatedUsd (см. expect выше) —
+      // строковое contains('1,875') было устаревшим контрактом R4.
+      expect(estimate.formatted, contains('1,88'));
     });
 
     test('T2-UNIT-COST-UNKNOWN-DURATION: неизвестная длительность не равна 1',
@@ -45,7 +51,7 @@ void main() {
       final estimate = CostEstimator.estimate(
         modelId: 'example/video',
         mediaParams: prices(<Map<String, dynamic>>[
-          <String, dynamic>{
+          {
             'price': 2.565,
             'currency': 'RUB',
             'unit': 'second',
@@ -63,7 +69,7 @@ void main() {
         modelId: 'example/video',
         durationSeconds: 5,
         mediaParams: prices(<Map<String, dynamic>>[
-          <String, dynamic>{
+          {
             'price': 2.565,
             'currency': 'RUB',
             'unit': 'second',
@@ -83,20 +89,20 @@ void main() {
         resolution: '720p',
         durationSeconds: 5,
         mediaParams: prices(<Map<String, dynamic>>[
-          <String, dynamic>{
+          {
             'price': 1.0,
             'currency': 'RUB',
             'unit': 'second',
-            'conditions': <String, dynamic>{
+            'conditions': {
               'resolution': '720p',
               'has_video': false,
             },
           },
-          <String, dynamic>{
+          {
             'price': 2.0,
             'currency': 'RUB',
             'unit': 'second',
-            'conditions': <String, dynamic>{
+            'conditions': {
               'resolution': '720p',
               'has_video': true,
             },
@@ -113,11 +119,11 @@ void main() {
       final estimate = CostEstimator.estimate(
         modelId: 'example/image',
         mediaParams: prices(<Map<String, dynamic>>[
-          <String, dynamic>{
+          {
             'price': 1.0,
             'currency': 'RUB',
             'unit': 'image',
-            'conditions': <String, dynamic>{'quality': 'high'},
+            'conditions': {'quality': 'high'},
           },
         ]),
       );
@@ -131,12 +137,12 @@ void main() {
       final estimate = CostEstimator.estimate(
         modelId: 'example/image',
         mediaParams: prices(<Map<String, dynamic>>[
-          <String, dynamic>{
+          {
             'price': 1.0,
             'currency': 'RUB',
             'unit': 'image',
           },
-          <String, dynamic>{
+          {
             'price': 2.0,
             'currency': 'RUB',
             'unit': 'image',
@@ -152,7 +158,7 @@ void main() {
       final estimate = CostEstimator.estimate(
         modelId: 'example/image',
         mediaParams: prices(<Map<String, dynamic>>[
-          <String, dynamic>{'price': 1.0, 'unit': 'image'},
+          {'price': 1.0, 'unit': 'image'},
         ]),
       );
 
