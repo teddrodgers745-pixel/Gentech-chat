@@ -48,6 +48,21 @@
 // аннотации (зелёные поисковые тесты Polza). Исправлена ТОЛЬКО
 // заглушка T-SEARCH: аннотации url_citation приходят одним валидным
 // `data:`-событием. Проверки теста и продакшен-код не менялись.
+//
+// L2-routerai-cost-reasoning (2026-12-06): по докам RouterAI usage
+// ответа чата содержит только токены, а фактическая стоимость — через
+// GET /api/v1/generation?id=<X-Generation-Id> (поле total_cost, рубли;
+// заголовок X-Generation-Id в ответе чата). Новая группа «L2»:
+//  - L2-T-COST-STREAM: стрим — usage дооборудуется total_cost + RUB
+//    (сумма ровно как у провайдера, без пересчёта по курсу), а текст
+//    reasoning из delta.reasoning_content доходит до чата;
+//  - L2-T-COST-NONSTREAM: не-стрим — message.reasoning_content и
+//    total_cost доходят до результата;
+//  - L2-T-REASONING-STREAM-FIELD: альтернативные формы reasoning
+//    (delta.reasoning строкой, message.reasoning map-ом) разбираются;
+//  - L2-T-NO-COST-HONEST: без X-Generation-Id (или при сбое /generation)
+//    стоимость НЕ выдумывается — usage остаётся токенами, а
+//    MessageCost.formatted даёт честное «Стоимость неизвестна».
 // ignore_for_file: avoid_relative_lib_imports
 
 import 'dart:async';
@@ -58,6 +73,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../lib/app_state.dart';
+import '../lib/core/models/message_part.dart';
 import '../lib/core/search/search_strategy.dart';
 import '../lib/services/chat_service.dart';
 
@@ -68,24 +84,29 @@ import '../lib/services/chat_service.dart';
 // ---------------------------------------------------------------------------
 
 class _CapturedRequest {
+  final String method;
   final Uri uri;
   final Map<String, String> headers;
   final String body;
 
-  const _CapturedRequest(this.uri, this.headers, this.body);
+  const _CapturedRequest(this.method, this.uri, this.headers, this.body);
 }
 
 class _StubResult {
   final int statusCode;
   final String body;
 
-  const _StubResult(this.statusCode, this.body);
+  /// Заголовки ответа (L2: X-Generation-Id для запроса стоимости).
+  final Map<String, String>? headers;
+
+  const _StubResult(this.statusCode, this.body, {this.headers});
 }
 
 typedef _Responder = _StubResult Function(_CapturedRequest request);
 
 _Responder? _responder;
 _CapturedRequest? _lastRequest;
+final List<_CapturedRequest> _requests = <_CapturedRequest>[];
 
 class _StubHttpHeaders implements HttpHeaders {
   final Map<String, List<String>> _values = <String, List<String>>{};
@@ -142,11 +163,14 @@ class _StubHttpHeaders implements HttpHeaders {
 }
 
 class _StubResponse extends Stream<List<int>> implements HttpClientResponse {
-  _StubResponse(this._statusCode, this._body);
+  _StubResponse(this._statusCode, this._body, [Map<String, String>? headers])
+      : _headers = _StubHttpHeaders() {
+    headers?.forEach((name, value) => _headers.set(name, value));
+  }
 
   final int _statusCode;
   final String _body;
-  final HttpHeaders _headers = _StubHttpHeaders();
+  final HttpHeaders _headers;
 
   @override
   int get statusCode => _statusCode;
@@ -208,8 +232,9 @@ class _StubResponse extends Stream<List<int>> implements HttpClientResponse {
 }
 
 class _StubHttpClientRequest implements HttpClientRequest {
-  _StubHttpClientRequest(this._uri, this._responder);
+  _StubHttpClientRequest(this._method, this._uri, this._responder);
 
+  final String _method;
   final Uri _uri;
   final _Responder _responder;
   final List<int> _buffer = <int>[];
@@ -248,13 +273,15 @@ class _StubHttpClientRequest implements HttpClientRequest {
   @override
   Future<HttpClientResponse> close() {
     final captured = _CapturedRequest(
+      _method,
       _uri,
       _headers.flat(),
       utf8.decode(_buffer),
     );
     _lastRequest = captured;
+    _requests.add(captured);
     final result = _responder(captured);
-    final response = _StubResponse(result.statusCode, result.body);
+    final response = _StubResponse(result.statusCode, result.body, result.headers);
     if (!_done.isCompleted) _done.complete(response);
     return Future<HttpClientResponse>.value(response);
   }
@@ -312,7 +339,7 @@ class _StubHttpClient implements HttpClient {
   @override
   Future<HttpClientRequest> openUrl(String method, Uri url) =>
       Future<HttpClientRequest>.value(
-        _StubHttpClientRequest(url, _responder),
+        _StubHttpClientRequest(method, url, _responder),
       );
 
   @override
@@ -352,6 +379,7 @@ void main() {
     ChatService.nativeSearchProbe = null;
     _responder = null;
     _lastRequest = null;
+    _requests.clear();
     HttpOverrides.global = null;
   });
 
@@ -576,6 +604,317 @@ void main() {
         reason: 'аннотации url_citation RouterAI разбираются тем же '
             'SearchSourceParser.extractFromMap',
       );
+    });
+  });
+
+  group('L2-routerai-cost-reasoning: стоимость и reasoning RouterAI', () {
+    const messages = <Map<String, dynamic>>[
+      {'role': 'user', 'content': 'Сравни монолит и микросервисы'},
+    ];
+
+    test('L2-T-COST-STREAM: usage дооборудуется total_cost (GET /generation), '
+        'reasoning_content доходит до чата', () async {
+      const sse = <String>[
+        'data: {"choices":[{"delta":{"reasoning_content":"Сначала сравню "}}]}',
+        'data: {"choices":[{"delta":{"reasoning_content":"варианты."}}]}',
+        'data: {"choices":[{"delta":{"content":"Ответ: монолит"}}]}',
+        'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}',
+        'data: {"choices":[],"usage":{"prompt_tokens":12,'
+            '"completion_tokens":34,"total_tokens":46}}',
+        'data: [DONE]',
+      ];
+      _responder = (req) {
+        // Документированный запрос стоимости RouterAI:
+        // GET /api/v1/generation?id=<X-Generation-Id> -> total_cost (RUB).
+        if (req.method == 'GET' && req.uri.path.endsWith('/generation')) {
+          return _StubResult(
+            200,
+            jsonEncode(<String, dynamic>{
+              'id': 'gen-l2-1',
+              'total_cost': 4.35,
+            }),
+          );
+        }
+        return _StubResult(
+          200,
+          sse.join('\n'),
+          headers: <String, String>{'X-Generation-Id': 'gen-l2-1'},
+        );
+      };
+      HttpOverrides.global = _StubHttpOverrides(_responder!);
+
+      final service = ChatService();
+      final chunks = <StreamChunk>[];
+      await for (final c in service.sendMessage(
+        baseUrl: 'https://routerai.ru/api/v1',
+        apiKey: 'sk-routerai-test-key',
+        model: 'openai/gpt-4o',
+        messages: messages,
+        stream: true,
+        reasoningEffort: null,
+      )) {
+        chunks.add(c);
+      }
+
+      // Два запроса: чат (POST) + документированный запрос стоимости.
+      expect(_requests.length, 2);
+      final genReqs =
+          _requests.where((r) => r.method == 'GET').toList();
+      expect(genReqs, hasLength(1));
+      expect(genReqs.single.uri.host, 'routerai.ru');
+      expect(genReqs.single.uri.path, endsWith('/generation'));
+      expect(
+        genReqs.single.uri.queryParameters['id'],
+        'gen-l2-1',
+        reason: 'идентификатор — из заголовка ответа X-Generation-Id',
+      );
+
+      // Usage доходит одним чанком, уже с фактической суммой.
+      final usageChunks = chunks.where((c) => c.usage != null).toList();
+      expect(usageChunks, hasLength(1));
+      final usage = usageChunks.single.usage!;
+      expect(usage['total_cost'], 4.35);
+      expect(usage['currency'], 'RUB');
+
+      // Сумма ровно как у провайдера — без пересчёта по курсу доллара.
+      final cost = MessageCost.fromUsage(usage);
+      expect(cost, isNotNull);
+      expect(cost!.cost, 4.35);
+      expect(cost.currency, 'RUB');
+      expect(cost.formatted, '4,35 ₽');
+      expect(cost.formatted.contains(r'$'), isFalse);
+
+      // Текст размышлений из delta.reasoning_content дошёл до чата.
+      final reasoning = chunks.map((c) => c.reasoning).join();
+      expect(reasoning, 'Сначала сравню варианты.');
+    });
+
+    test('L2-T-COST-NONSTREAM: не-стрим — reasoning_content и total_cost '
+        'доходят до результата', () async {
+      _responder = (req) {
+        if (req.method == 'GET' && req.uri.path.endsWith('/generation')) {
+          return _StubResult(
+            200,
+            jsonEncode(<String, dynamic>{
+              'id': 'gen-l2-2',
+              'total_cost': 2.52,
+            }),
+          );
+        }
+        return _StubResult(
+          200,
+          jsonEncode(<String, dynamic>{
+            'choices': [
+              {
+                'message': {
+                  'content': 'Итог: минусы перевешивают.',
+                  'reasoning_content': 'Взвешиваю плюсы и минусы.',
+                },
+                'finish_reason': 'stop',
+              }
+            ],
+            'usage': {
+              'prompt_tokens': 12,
+              'completion_tokens': 34,
+            },
+          }),
+          headers: <String, String>{'X-Generation-Id': 'gen-l2-2'},
+        );
+      };
+      HttpOverrides.global = _StubHttpOverrides(_responder!);
+
+      final service = ChatService();
+      final chunks = <StreamChunk>[];
+      await for (final c in service.sendMessage(
+        baseUrl: 'https://routerai.ru/api/v1',
+        apiKey: 'sk-routerai-test-key',
+        model: 'openai/gpt-4o',
+        messages: messages,
+        stream: false,
+        reasoningEffort: null,
+      )) {
+        chunks.add(c);
+      }
+
+      expect(_requests.length, 2);
+
+      // Reasoning из message.reasoning_content в не-стриме.
+      final finalChunk = chunks.last;
+      expect(finalChunk.reasoning, contains('Взвешиваю плюсы'));
+
+      // Usage с фактической суммой (без курса) доходит до результата.
+      final usage = finalChunk.usage!;
+      expect(usage['total_cost'], 2.52);
+      expect(usage['currency'], 'RUB');
+      final cost = MessageCost.fromUsage(usage);
+      expect(cost, isNotNull);
+      expect(cost!.cost, 2.52);
+      expect(cost.currency, 'RUB');
+      expect(cost.formatted, '2,52 ₽');
+    });
+
+    test('L2-T-REASONING-STREAM-FIELD: delta.reasoning (строка) и '
+        'message.reasoning (map) разбираются', () async {
+      // Стрим: reasoning передаётся полем delta.reasoning строкой.
+      const sse = <String>[
+        'data: {"choices":[{"delta":{"reasoning":"План: сравнить "}}]}',
+        'data: {"choices":[{"delta":{"reasoning":"и выбрать."}}]}',
+        'data: {"choices":[{"delta":{"content":"Монолит."}}]}',
+        'data: [DONE]',
+      ];
+      _responder = (req) => _StubResult(200, sse.join('\n'));
+      HttpOverrides.global = _StubHttpOverrides(_responder!);
+
+      final service = ChatService();
+      final streamChunks = <StreamChunk>[];
+      await for (final c in service.sendMessage(
+        baseUrl: 'https://routerai.ru/api/v1',
+        apiKey: 'sk-routerai-test-key',
+        model: 'openai/gpt-4o',
+        messages: messages,
+        stream: true,
+        reasoningEffort: null,
+      )) {
+        streamChunks.add(c);
+      }
+      expect(
+        streamChunks.map((c) => c.reasoning).join(),
+        'План: сравнить и выбрать.',
+      );
+
+      // Не-стрим: reasoning как map {text: ...} — тоже доходит.
+      _responder = (req) => _StubResult(
+            200,
+            jsonEncode(<String, dynamic>{
+              'choices': [
+                {
+                  'message': {
+                    'content': 'Монолит.',
+                    'reasoning': {
+                      'text': 'План: сравнить и выбрать.',
+                    },
+                  },
+                  'finish_reason': 'stop',
+                }
+              ],
+            }),
+          );
+      HttpOverrides.global = _StubHttpOverrides(_responder!);
+
+      final nonStreamChunks = <StreamChunk>[];
+      await for (final c in service.sendMessage(
+        baseUrl: 'https://routerai.ru/api/v1',
+        apiKey: 'sk-routerai-test-key',
+        model: 'openai/gpt-4o',
+        messages: messages,
+        stream: false,
+        reasoningEffort: null,
+      )) {
+        nonStreamChunks.add(c);
+      }
+      expect(nonStreamChunks.last.reasoning, 'План: сравнить и выбрать.');
+    });
+
+    test('L2-T-NO-COST-HONEST: без X-Generation-Id стоимость не выдумывается',
+        () async {
+      _responder = (req) => _StubResult(
+            200,
+            jsonEncode(<String, dynamic>{
+              'choices': [
+                {
+                  'message': {'content': 'Готово'},
+                  'finish_reason': 'stop',
+                }
+              ],
+              'usage': {
+                'prompt_tokens': 10,
+                'completion_tokens': 5,
+              },
+            }),
+          );
+      HttpOverrides.global = _StubHttpOverrides(_responder!);
+
+      final service = ChatService();
+      final chunks = <StreamChunk>[];
+      await for (final c in service.sendMessage(
+        baseUrl: 'https://routerai.ru/api/v1',
+        apiKey: 'sk-routerai-test-key',
+        model: 'openai/gpt-4o',
+        messages: messages,
+        stream: false,
+        reasoningEffort: null,
+      )) {
+        chunks.add(c);
+      }
+
+      // Только запрос чата: без X-Generation-Id стоимость не запрашивается.
+      expect(_requests.length, 1);
+      expect(_requests.single.method, 'POST');
+
+      // Usage остался токенами: никакой суммы не придумано.
+      final usage = chunks.last.usage!;
+      expect(usage.containsKey('cost'), isFalse);
+      expect(usage.containsKey('total_cost'), isFalse);
+      final cost = MessageCost.fromUsage(usage, providerCurrency: 'RUB');
+      expect(cost, isNotNull);
+      expect(cost!.cost, isNull);
+      expect(cost.promptTokens, 10);
+      expect(cost.completionTokens, 5);
+      // Честное состояние: неизвестная сумма не подменяется нулём.
+      expect(cost.formatted, 'Стоимость неизвестна');
+    });
+
+    test('L2-T-NO-COST-HONEST-2: сбой /generation не подменяет стоимость',
+        () async {
+      _responder = (req) {
+        if (req.method == 'GET' && req.uri.path.endsWith('/generation')) {
+          return _StubResult(500, '{"error":{"message":"boom"}}');
+        }
+        return _StubResult(
+          200,
+          jsonEncode(<String, dynamic>{
+            'choices': [
+              {
+                'message': {'content': 'Готово'},
+                'finish_reason': 'stop',
+              }
+            ],
+            'usage': {
+              'prompt_tokens': 10,
+              'completion_tokens': 5,
+            },
+          }),
+          headers: <String, String>{'X-Generation-Id': 'gen-l2-404'},
+        );
+      };
+      HttpOverrides.global = _StubHttpOverrides(_responder!);
+
+      final service = ChatService();
+      final chunks = <StreamChunk>[];
+      await for (final c in service.sendMessage(
+        baseUrl: 'https://routerai.ru/api/v1',
+        apiKey: 'sk-routerai-test-key',
+        model: 'openai/gpt-4o',
+        messages: messages,
+        stream: false,
+        reasoningEffort: null,
+      )) {
+        chunks.add(c);
+      }
+
+      // Запрос стоимости выполнялся, но провайдер ответил 500.
+      expect(_requests.length, 2);
+
+      // Usage не изменён: сумму нельзя выдумать, валюту — тоже.
+      final usage = chunks.last.usage!;
+      expect(usage.containsKey('total_cost'), isFalse);
+      expect(usage['currency'], isNull);
+      final cost = MessageCost.fromUsage(usage, providerCurrency: 'RUB');
+      expect(cost, isNotNull);
+      expect(cost!.cost, isNull);
+      expect(cost.promptTokens, 10);
+      expect(cost.completionTokens, 5);
+      expect(cost.formatted, 'Стоимость неизвестна');
     });
   });
 }

@@ -30,6 +30,15 @@
 // фатальный в analyze --no-fatal-infos. Лишние `!` сняты: оставлены
 // только ПЕРВЫЕ `c!` в каждом тесте (`c!.cost` и `c!.currency`),
 // которые и продвигают переменную; проверки не изменены.
+//
+// L2-routerai-cost-reasoning (2026-12-06): группа L2-T-NO-COST-HONEST —
+// документированное поведение RouterAI (usage ответа чата содержит
+// только токены; сумма приходит через GET /api/v1/generation?id= ->
+// total_cost, рубли). Когда суммой usage не прислал (или запрос
+// стоимости не удался), MessageCost.fromUsage обязан вернуть
+// cost == null и отформатировать честное «Стоимость неизвестна» —
+// ноль и пересчёт по курсу недопустимы. Поле total_cost читается
+// из usage как документированная сумма RouterAI.
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -196,6 +205,49 @@ void main() {
         hasVideo: true,
       );
       expect(e.isKnown, isFalse);
+    });
+  });
+
+  group('L2-T-NO-COST-HONEST: usage RouterAI-чата без суммы', () {
+    test('total_cost из GET /generation (рубли) читается из usage', () {
+      // L2: ChatService дооборудует usage значением total_cost
+      // (документированное поле ответа GET /api/v1/generation?id=)
+      // и currency 'RUB' (документированная валюта RouterAI),
+      // когда провайдер сам валюту не прислал.
+      final c = MessageCost.fromUsage(const {
+        'total_cost': 2.52,
+        'currency': 'RUB',
+        'prompt_tokens': 12,
+        'completion_tokens': 34,
+      });
+      expect(c, isNotNull);
+      expect(c!.cost, 2.52);
+      expect(c.currency, 'RUB');
+      expect(c.formatted, '2,52 ₽');
+      expect(c.totalTokens, 46);
+    });
+
+    test('токены без суммы — cost null и «Стоимость неизвестна»', () {
+      // Usage RouterAI-чата без стоимости (запрос /generation не удался,
+      // либо X-Generation-Id отсутствовал): сумма не выдумывается,
+      // ноль не подставляется, валюта не считается долларом.
+      final c = MessageCost.fromUsage(
+        const {'prompt_tokens': 10, 'completion_tokens': 5},
+        providerCurrency: 'RUB',
+      );
+      expect(c, isNotNull);
+      expect(c!.cost, isNull);
+      expect(c.promptTokens, 10);
+      expect(c.completionTokens, 5);
+      expect(c.currency, 'RUB');
+      expect(c.formatted, 'Стоимость неизвестна');
+      expect(c.formatted.contains('₽'), isFalse);
+      expect(c.formatted.contains(r'$'), isFalse);
+    });
+
+    test('usage без токенов и без суммы — стоимость не изобретается', () {
+      final c = MessageCost.fromUsage(const {'total_tokens': 46});
+      expect(c, isNull, reason: 'ни суммы, ни счётчиков — стоимости нет');
     });
   });
 

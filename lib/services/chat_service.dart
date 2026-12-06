@@ -1369,6 +1369,10 @@ class ChatService {
         ..headers.addAll(requestHeaders);
       firstReq.body = jsonEncode(bodyMap);
       final resp = await client.send(firstReq).timeout(_apiTimeout);
+      // L2-routerai-cost-reasoning: идентификатор генерации для
+      // документированного запроса стоимости RouterAI
+      // (GET /api/v1/generation?id=<X-Generation-Id> -> total_cost).
+      final generationId = _headerValue(resp.headers, 'x-generation-id');
       if (resp.statusCode != 200) {
         // Тело ошибки (в том числе 402) сохраняется в сообщении
         // исключения — терять его нельзя.
@@ -1454,6 +1458,17 @@ class ChatService {
           if (md.isEmpty) continue;
           content = content.isEmpty ? md : '$content\n\n$md';
         }
+        // L2-routerai-cost-reasoning: usage ответа чата RouterAI
+        // содержит только токены; фактическая сумма приходит через
+        // GET /api/v1/generation?id=<X-Generation-Id> (total_cost, RUB).
+        if (isRouterAiConn) {
+          usage = await _routerAiCostAugmentedUsage(
+            baseUrl: base,
+            apiKey: cleanKey,
+            generationId: generationId,
+            usage: usage,
+          );
+        }
         holder.result = _RoundResult(
           content,
           reasoning,
@@ -1489,7 +1504,14 @@ class ChatService {
           final rawUsage = json['usage'];
           if (rawUsage is Map) {
             usage = _usageOf(rawUsage);
-            yield StreamChunk('', '', usage: usage);
+            if (!isRouterAiConn) {
+              // L2-routerai-cost-reasoning: у RouterAI usage-чанк
+              // буферизуется до конца потока — фактическая стоимость
+              // (GET /generation?id=) доходит к чату одним чанком
+              // после завершения ответа. У прочих провайдеров
+              // поведение прежнее (чанк сразу).
+              yield StreamChunk('', '', usage: usage);
+            }
           }
           if (json['citations'] != null || json['annotations'] != null) {
             sources.addAll(_sourcesFrom(json['citations']));
@@ -1570,6 +1592,21 @@ class ChatService {
         final piece = content.isEmpty ? md : '\n\n$md';
         content += piece;
         yield StreamChunk(piece, '');
+      }
+      // L2-routerai-cost-reasoning: usage чата RouterAI дооборудуется
+      // фактической стоимостью (GET /api/v1/generation?id=<X-Generation-Id>,
+      // total_cost, рубли) и отдаётся одним чанком ПОСЛЕ дооборудования —
+      // чтобы потребители (chat_screen -> TextPart.cost -> UI) получили
+      // уже готовую сумму «≈ X ₽», а не токены без стоимости. У прочих
+      // провайдеров usage-чанки уходят сразу (поведение прежнее).
+      if (isRouterAiConn) {
+        usage = await _routerAiCostAugmentedUsage(
+          baseUrl: base,
+          apiKey: cleanKey,
+          generationId: generationId,
+          usage: usage,
+        );
+        if (usage != null) yield StreamChunk('', '', usage: usage);
       }
       final incompleteReason = incompleteReasonOf(
         sawDone: sawDone,
@@ -1656,7 +1693,7 @@ class ChatService {
         <String, dynamic>{
           'role': 'user',
           'content': 'Выполни поиск в интернете по запросу «$query» '
-              'и кратко изложи самое важное со ссылками на источники.',
+              'и кратко изложите самое важное со ссылками на источники.',
         },
       ],
       'stream': false,
@@ -1708,10 +1745,22 @@ class ChatService {
       }
       sources.addAll(_sourcesFrom(j['citations']));
       sources.addAll(_sourcesFrom(j['annotations']));
+      // L2-routerai-cost-reasoning: у предзапроса поиска к RouterAI
+      // usage тоже содержит только токены — стоимость дооборудуется
+      // тем же документированным запросом GET /generation?id=.
+      final usage = _usageOf(j['usage']);
+      final augmentedUsage = isRouterAiConn
+          ? await _routerAiCostAugmentedUsage(
+              baseUrl: normalized,
+              apiKey: cleanKey,
+              generationId: _headerValue(resp.headers, 'x-generation-id'),
+              usage: usage,
+            )
+          : usage;
       return _SearchModelResult(
         text: text,
         sources: _dedupSources(sources),
-        usage: _usageOf(j['usage']),
+        usage: augmentedUsage,
       );
     } on TimeoutException {
       return const _SearchModelResult(
@@ -1760,6 +1809,129 @@ class ChatService {
     } catch (_) {
       return null;
     }
+  }
+
+  // ---------- L2-routerai-cost-reasoning: фактическая стоимость ----------
+
+  /// Документированный способ RouterAI получить фактическую стоимость
+  /// ответа чата. По докам RouterAI usage ответа содержит только токены
+  /// («В ответе поле usage содержит только токены»), а сумма приходит
+  /// постфактум: `GET /api/v1/generation?id=<X-Generation-Id>` — поле
+  /// `total_cost` в рублях; идентификатор генерации — в заголовке ответа
+  /// `X-Generation-Id` (тот же документированный механизм, что R-AUDIO-1
+  /// использует для аудио: usage.cost у STT — рубли, «та же стоимость
+  /// доступна и постфактум через GET /api/v1/generation»).
+  ///
+  /// В usage дооборудуется `total_cost` (ровно та сумма, что вернул
+  /// провайдер — БЕЗ пересчёта по курсу доллара) и `currency: 'RUB'`
+  /// (документированная валюта тарификации RouterAI), причём валюта
+  /// ставится ТОЛЬКО если провайдер её сам не прислал. Если usage в
+  /// ответе не было вовсе, при наличии идентификатора создаётся usage
+  /// только со стоимостью: токены остаются неизвестными, сумму
+  /// показываем честно. Любая ошибка запроса/разбора оставляет usage
+  /// без изменений — стоимость НЕ выдумывается и не подменяется нулём.
+  static Future<Map<String, dynamic>?> _routerAiCostAugmentedUsage({
+    required String baseUrl,
+    required String apiKey,
+    required String? generationId,
+    required Map<String, dynamic>? usage,
+  }) async {
+    final id = (generationId ?? '').trim();
+    if (usage != null &&
+        (usage['cost'] != null ||
+            usage['total_cost'] != null ||
+            usage['cost_rub'] != null)) {
+      // Провайдер сам сообщил сумму — ничего не дооборудуем.
+      return usage;
+    }
+    if (id.isEmpty) return usage;
+    final total = await _fetchRouterAiTotalCost(
+      baseUrl: baseUrl,
+      apiKey: apiKey,
+      generationId: id,
+    );
+    if (total == null || total < 0) return usage;
+    if (usage == null) {
+      return <String, dynamic>{'total_cost': total, 'currency': 'RUB'};
+    }
+    usage['total_cost'] = total;
+    final cur = usage['currency'];
+    if (cur is! String || cur.trim().isEmpty) usage['currency'] = 'RUB';
+    return usage;
+  }
+
+  /// GET {base}/generation?id=<id> -> total_cost (рубли).
+  /// null — запрос/разбор не удался: стоимость неизвестна, не выдумывается.
+  static Future<double?> _fetchRouterAiTotalCost({
+    required String baseUrl,
+    required String apiKey,
+    required String generationId,
+  }) async {
+    final client = http.Client();
+    try {
+      final baseUri = Uri.parse(
+        '${baseUrl.trim().replaceAll(RegExp(r'/+$'), '')}/generation',
+      );
+      final uri = baseUri.replace(
+        queryParameters: <String, String>{'id': generationId},
+      );
+      final resp = await client
+          .get(
+            uri,
+            headers: <String, String>{
+              'Authorization': 'Bearer $apiKey',
+            },
+          )
+          .timeout(_toolTimeout);
+      if (resp.statusCode < 200 || resp.statusCode >= 300) return null;
+      final j = jsonDecode(resp.body);
+      return _findTotalCost(j);
+    } catch (_) {
+      return null;
+    } finally {
+      client.close();
+    }
+  }
+
+  /// Рекурсивно ищет документированное поле total_cost RouterAI
+  /// (в том числе внутри вложенных контейнеров ответа); глубина
+  /// ограничена — более глубокие структуры не считаем доверенными.
+  static double? _findTotalCost(Object? node, [int depth = 0]) {
+    if (node is Map && depth <= 6) {
+      final direct = _usageNumber(node['total_cost']);
+      if (direct != null) return direct;
+      for (final value in node.values) {
+        final found = _findTotalCost(value, depth + 1);
+        if (found != null) return found;
+      }
+    } else if (node is List && depth <= 6) {
+      for (final item in node) {
+        final found = _findTotalCost(item, depth + 1);
+        if (found != null) return found;
+      }
+    }
+    return null;
+  }
+
+  static double? _usageNumber(Object? value) {
+    if (value is num) return value.toDouble();
+    if (value is String) {
+      return double.tryParse(value.trim().replaceAll(',', '.'));
+    }
+    return null;
+  }
+
+  /// Значение заголовка ответа без чувствительности к регистру;
+  /// пустое значение трактуется как отсутствие заголовка (null).
+  static String? _headerValue(Map<String, String> headers, String name) {
+    final target = name.toLowerCase();
+    for (final entry in headers.entries) {
+      if (entry.key.toLowerCase() == target) {
+        final v = entry.value.trim();
+        return v.isEmpty ? null : v;
+      }
+    }
+    return null;
   }
 
   List<_ToolCall> _parseToolCalls(List? raw) {
