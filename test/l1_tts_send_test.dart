@@ -8,6 +8,25 @@
 // в _sendAudioSpeech/_sendAudioTranscription) и отправка через
 // GenerationService (routeHint tts/stt -> AudioSpeechExecutor /
 // AudioTranscriptionExecutor) на живой сервер-двойник.
+//
+// L1-tts-send-heal2 (лог CI run 47696867321, шаг 10 Run tests,
+// единственное падение L1-T-TTS-SEND на 156:5 — «Expected: empty /
+// Actual: [GenerationFailure(unknown)]»): причина в фикстуре теста, а
+// не в приложении. AudioSpeechExecutor (R-AUDIO-1) материализует ответ
+// POST /audio/speech в файл через
+// ArtifactMaterializer.materializeAudioBytes; фикстура создавала
+// temp-каталог, но НИКОГДА не задавала
+// ArtifactMaterializer.documentsDirOverride — материализация шла через
+// path_provider, в тест-окружении получала MissingPluginException,
+// materializeAudioBytes возвращал null, и исполнитель честно отдавал
+// последним событием UnknownGenError («Не удалось сохранить
+// синтезированное аудио», код 'unknown') — ровно
+// GenerationFailure(unknown) из лога. Тест до этого прогона никогда не
+// выполнялся: heal1 правил ошибку компиляции самого тест-файла, поэтому
+// падение проявилось впервые. Фикс — тот же паттерн, что в зелёных
+// R-AUDIO-1-тестах (test/r_audio_1_routerai_audio_test.dart, функция
+// tempDirFor): каталог аудио переопределяется на temp-каталог теста до
+// вызова GenerationService.generate. Продакшен не менялся.
 
 import 'dart:convert';
 import 'dart:io';
@@ -105,6 +124,15 @@ void main() {
     final temp = await Directory.systemTemp.createTemp('l1_tts');
     addTearDown(() => ArtifactMaterializer.documentsDirOverride = null);
     addTearDown(() => temp.delete(recursive: true));
+    // HEAL (L1-tts-send-heal2, лог CI run 47696867321): каталог аудио
+    // переопределяется на temp-каталог теста — иначе материализация mp3
+    // в AudioSpeechExecutor идёт через path_provider
+    // (MissingPluginException в тест-окружении), materializeAudioBytes
+    // возвращает null, и исполнитель отдаёт UnknownGenError
+    // («Не удалось сохранить синтезированное аудио», код 'unknown') —
+    // именно его ловил expect на GenerationFailure ниже. Тот же
+    // паттерн, что в test/r_audio_1_routerai_audio_test.dart.
+    ArtifactMaterializer.documentsDirOverride = temp.path;
     server
       ..payload = <int>[0xFF, 0xFB, 0x90, 0x00, 7, 8, 9]
       ..contentType = 'audio/mpeg'
