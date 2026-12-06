@@ -75,6 +75,17 @@
 //
 // R-MEDIA-1-T-VIDEO обновлён под новое поведение: GenCompleted с
 // localPath (а не remoteUrl content-эндпоинта) и без MediaLocalReady.
+//
+// L3-routerai-video-load-heal1 (лог CI run 47700733785, шаг 9 Analyze
+// Code, ошибки ТОЛЬКО в ЭТОМ файле — extends_non_class,
+// undefined VideoPlayerPlatform/DataSource/VideoEvent/VideoEventType):
+// классы платформенного интерфейса плеера (VideoPlayerPlatform,
+// DataSource, VideoEvent, VideoEventType) НЕ экспортируются основным
+// пакетом package:video_player/video_player.dart — они живут в
+// video_player_platform_interface (тот же источник, что в зелёном
+// g1_video_player_test). Импорт заменён на платформенный интерфейс;
+// сам тест и проверяемое поведение не изменились — все ошибки были
+// следствием неразрешённого extends.
 
 import 'dart:async';
 import 'dart:convert';
@@ -85,7 +96,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:video_player/video_player.dart';
+
+// ignore: depend_on_referenced_packages
+import 'package:video_player_platform_interface/video_player_platform_interface.dart';
 
 // ignore: avoid_relative_lib_imports
 import '../lib/core/generation/active_jobs_store.dart';
