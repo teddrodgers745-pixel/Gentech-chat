@@ -111,9 +111,14 @@ void main() {
       ..speechHeaders = <String, String>{'x-generation-id': 'gen_l1'};
 
     // Панель «Озвучка» выбрала голос и формат (R-AUDIO-1).
-    AudioSelectionStore
-      ..voice = 'eve'
-      ..responseFormat = 'mp3';
+    // HEAL (L1-tts-send-heal1, лог CI run 47696026966, Analyze Code:
+    // «The setter 'voice' isn't defined for the type 'Type'»):
+    // AudioSelectionStore — класс со СТАТИЧЕСКИМИ setter'ами voice /
+    // responseFormat (см. AudioSpeechExecutor и r_audio_1-тест);
+    // каскад `AudioSelectionStore..voice = ...` применялся к литералу
+    // типа (Type), где этих instance-setter'ов нет. Обычные присваивания.
+    AudioSelectionStore.voice = 'eve';
+    AudioSelectionStore.responseFormat = 'mp3';
 
     // Маршрут отправки: tts НЕ блокируется guard'ом R6 — та же функция,
     // которую применяет chat_screen._send() ДО guard'а.
