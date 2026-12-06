@@ -6,7 +6,7 @@
 //     и input_references; data[0].b64_json материализуется в файл,
 //     usage.cost доходит до GenCompleted;
 //  2) R-MEDIA-1-T-CHAT-IMAGE — диалоговая image-модель в /chat/completions:
-//     тело несёт modalities ["image","text"], картинки из message.images
+//     тело несет modalities ["image","text"], картинки из message.images
 //     и delta.images отображаются в чате даже при content: null;
 //  3) R-MEDIA-1-T-VIDEO — асинхронный POST /api/v1/videos с плоским телом
 //     (duration — int), опрос GET /api/v1/videos/{id} (или polling_url),
@@ -28,11 +28,11 @@
 //     у HttpHeaders.remove НЕТ именованного preserveHeaderCase (он есть
 //     только у add/set). Сигнатура приведена к интерфейсу.
 //  2) override_on_non_overriding_member: у dart:io HttpHeaders нет
-//     геттера 'map' — геттер удалён вместе с @override (нигде не читался).
+//     геттера 'map' — геттер удален вместе с @override (нигде не читался).
 //
 // R-MEDIA-1-three-routes-heal2 (лог CI run 47562034641, шаг 10 Run tests,
 // единственное падение R-MEDIA-1-T-CHAT-IMAGE на 430:5 — «Expected:
-// contains '![изображение](' / Actual: ''» — нестримовый text1 прошёл,
+// contains '![изображение](' / Actual: ''» — нестримовый text1 прошел,
 // упал потоковый text2). Причина — в САМОЙ фикстуре SSE, не в приложении:
 // первая дельта была разрезана \n ВНУТРИ JSON ('"content":null,\n
 // "images":...'). LineSplitter делит SSE-поток построчно: первая строка —
@@ -56,15 +56,15 @@
 // но с другой причиной. Реальные провайдеры отдают ВАЛИДНЫЙ JSON одной
 // строкой data: — скобка добавлена. Поведение приложения не менялось.
 //
-// L3-routerai-video-load: готовое видео RouterAI отдаётся ТОЛЬКО через
+// L3-routerai-video-load: готовое видео RouterAI отдается ТОЛЬКО через
 // content-эндпоинт {base}/videos/{id}/content, требующий
 // Authorization: Bearer (доки routerai.ru «Генерация видео», шаг
-// «Скачивание»). Раньше GenCompleted нёс эту ссылку как remoteUrl
+// «Скачивание»). Раньше GenCompleted нес эту ссылку как remoteUrl
 // («показ сразу по ссылке», V8), а сетевой VideoPlayerController не умеет
 // прикладывать заголовки: его GET без Bearer отвечал 401, плеер не
 // инициализировался — карточка «Не удалось загрузить видео» при живой
 // и оплаченной задаче. Теперь ссылки с авторизационными заголовками
-// скачиваются ДО показа, и GenCompleted несёт ЛОКАЛЬНЫЙ файл
+// скачиваются ДО показа, и GenCompleted нес ЛОКАЛЬНЫЙ файл
 // (remoteUrl пуст — исторический путь видео, как до V8). Тесты L3:
 //  - L3-T-VIDEO-LOADS — поллинг → completed + байты content →
 //    видео материализуется; карточка с локальным файлом не «failed»;
@@ -73,7 +73,7 @@
 //    продолжает ТУ ЖЕ задачу (нет нового POST, нет двойной оплаты);
 //  - L3-T-ERROR-STAGE — ошибка называет стадию (скачивание vs задача).
 //
-// R-MEDIA-1-T-VIDEO обновлён под новое поведение: GenCompleted с
+// R-MEDIA-1-T-VIDEO обновлен под новое поведение: GenCompleted с
 // localPath (а не remoteUrl content-эндпоинта) и без MediaLocalReady.
 //
 // L3-routerai-video-load-heal1 (лог CI run 47700733785, шаг 9 Analyze
@@ -82,10 +82,28 @@
 // классы платформенного интерфейса плеера (VideoPlayerPlatform,
 // DataSource, VideoEvent, VideoEventType) НЕ экспортируются основным
 // пакетом package:video_player/video_player.dart — они живут в
-// video_player_platform_interface (тот же источник, что в зелёном
-// g1_video_player_test). Импорт заменён на платформенный интерфейс;
+// video_player_platform_interface (тот же источник, что в зеленом
+// g1_video_player_test). Импорт заменен на платформенный интерфейс;
 // сам тест и проверяемое поведение не изменились — все ошибки были
-// следствием неразрешённого extends.
+// следствием неразрешенного extends.
+//
+// L3-routerai-video-load-heal2 (лог CI run 47700999717, шаг 9 Analyze
+// Code, ошибки ТОЛЬКО в ЭТОМ файле):
+//  1) undefined_named_parameter 'width'/'height' у VideoEvent (359:9,
+//     360:9): у VideoEvent платформенного интерфейса НЕТ полей width и
+//     height — размер передается полем size типа Size. Проверяемое
+//     поведение тестов размер события не использует (карточка сама
+//     фоллбэчится на 16/9) — параметры удалены, событие нес
+//     eventType и duration, которые анализатор подтвердил валидными;
+//  2) override_on_non_overriding_member 'position' (366:20): в этом
+//     разрешении video_player_platform_interface у VideoPlayerPlatform
+//     НЕТ члена position(int) — прежний @override ссылался на
+//     несуществующий член базового класса. Аннотация снята, метод
+//     оставлен: если член интерфейса существует с этой сигнатурой, он
+//     по-прежнему неявно переопределяется (поведение то же); если не
+//     существует — это собственный метод фейка, вызовы из тестируемого
+//     пути не идут.
+// Сам тест и проверяемое поведение не изменились.
 
 import 'dart:async';
 import 'dart:convert';
@@ -329,7 +347,7 @@ final Uint8List _mp4Bytes = Uint8List.fromList(<int>[
 ]);
 
 /// L3-routerai-video-load: подмена VideoPlayerPlatform для виджет-тестов
-/// карточки видео (тот же приём, что в g1_video_player_test). create может
+/// карточки видео (тот же прием, что в g1_video_player_test). create может
 /// «упасть» первые [failFirstCreates] раз — имитация неудачной загрузки;
 /// повтор (_retry) переинициализирует плеер, и следующая попытка успешна.
 class _FakeVideoPlatform extends VideoPlayerPlatform {
@@ -356,13 +374,17 @@ class _FakeVideoPlatform extends VideoPlayerPlatform {
       VideoEvent(
         eventType: VideoEventType.initialized,
         duration: const Duration(seconds: 3),
-        width: 640,
-        height: 360,
       ),
     ]);
   }
 
-  @override
+  // L3-routerai-video-load-heal2: @override снят — в этом разрешении
+  // video_player_platform_interface у VideoPlayerPlatform нет члена
+  // position(int) (warning override_on_non_overriding_member, 366:20).
+  // Метод сохранен как собственный: если член интерфейса существует с
+  // той же сигнатурой, он по-прежнему неявно переопределяется —
+  // поведение фейка не меняется; если не существует — вызовов из
+  // тестируемого пути нет.
   Future<Duration> position(int textureId) async => Duration.zero;
 
   @override
@@ -476,7 +498,7 @@ void main() {
     expect(body['prompt'], 'нарисуй кота');
     expect(body['n'], 1);
     expect(body.containsKey('input'), isFalse,
-        reason: 'RouterAI — плоское тело без обёртки input');
+        reason: 'RouterAI — плоское тело без обертки input');
     expect(body.containsKey('async'), isFalse);
     expect(body['input_references'], <dynamic>[
       <String, dynamic>{
@@ -642,7 +664,7 @@ void main() {
         apiKey: 'test-key',
         model: 'bytedance/seedance-2.0',
         messages: <Map<String, dynamic>>[
-          <String, dynamic>{'role': 'user', 'content': 'полёт над горами'},
+          <String, dynamic>{'role': 'user', 'content': 'полет над горами'},
         ],
         parameters: <String, dynamic>{
           'duration': 4,
@@ -663,8 +685,8 @@ void main() {
 
     final body = jsonDecode(posts.single.body) as Map<String, dynamic>;
     expect(body['model'], 'bytedance/seedance-2.0');
-    expect(body['prompt'], 'полёт над горами');
-    // duration — строго int, без обёртки input и без async.
+    expect(body['prompt'], 'полет над горами');
+    // duration — строго int, без обертки input и без async.
     expect(body['duration'], 4);
     expect(body['duration'], isA<int>());
     expect(body.containsKey('input'), isFalse);
@@ -691,15 +713,15 @@ void main() {
     );
 
     // L3-routerai-video-load: готовое видео без прямой ссылки скачивается
-    // через /content с Authorization: Bearer и отдаётся в чат ЛОКАЛЬНЫМ
-    // файлом — плееру не передаётся content-ссылка, требующая Bearer.
+    // через /content с Authorization: Bearer и отдается в чат ЛОКАЛЬНЫМ
+    // файлом — плееру не передается content-ссылка, требующая Bearer.
     final completed = events.whereType<GenCompleted>().toList();
     expect(completed, hasLength(1));
     expect(completed.single.localPath, isNotEmpty);
     expect(File(completed.single.localPath).lengthSync(), _mp4Bytes.length);
     expect(completed.single.remoteUrl, isEmpty,
         reason: 'ссылка content требует Authorization — плееру она '
-            'не отдаётся, чат получает локальный файл');
+            'не отдается, чат получает локальный файл');
     expect(events.whereType<MediaLocalReady>(), isEmpty,
         reason: 'фоновое донесение MediaLocalReady не нужно: '
             'файл уже в GenCompleted');
@@ -852,7 +874,7 @@ void main() {
             r.method == 'POST' &&
             Uri.parse(r.url).path.endsWith('/videos')),
         isEmpty,
-        reason: 'retry карточки не создаёт новую задачу у провайдера',
+        reason: 'retry карточки не создает новую задачу у провайдера',
       );
     } finally {
       VideoPlayerPlatform.instance = original;
@@ -930,7 +952,7 @@ void main() {
 
     final posts = _sent.where((r) => r.method == 'POST').toList();
     expect(posts, hasLength(1),
-        reason: 'нового POST /videos нет: задача не пересоздаётся');
+        reason: 'нового POST /videos нет: задача не пересоздается');
     final jobsAfter = await ActiveJobsStore.instance.loadAll();
     expect(jobsAfter.any((r) => r.jobId == 'job_l3_resume'), isFalse,
         reason: 'успешное скачивание снимает запись задачи');
