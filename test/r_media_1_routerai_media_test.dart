@@ -143,7 +143,7 @@
 //     tester.runAsync; тот же факт зафиксирован в зелёном
 //     g1_video_player_test.dart: «дисковая запись фолбэка — реальный
 //     I/O и не завершается в fake-async между окнами runAsync»).
-//     Первый await зависал навсегда, тест тайм-аутил через 10 минут,
+//     Первый await зависел навсегда, тест тайм-аутил через 10 минут,
 //     его finally никогда не выполнялся. Фикс: создание и запись файла —
 //     в окне tester.runAsync; проверяемые утверждения не менялись.
 //  2) L3-T-RETRY-NO-REPOST: UnimplementedError «init() has not been
@@ -158,6 +158,14 @@
 //     контроллер dispose'ится и таймеры контролов отменяются при ещё
 //     живом фейке. Тот же teardown добавлен в L3-T-VIDEO-LOADS (UI).
 //     Проверяемые утверждения не ослаблены.
+//
+// L3-fix-runtests-heal2 (лог CI run 47708064897, шаг Analyze Code,
+// единственный error — unchecked_use_of_nullable_value на `dir.path` в
+// L3-T-VIDEO-LOADS (UI)): tester.runAsync<T> объявлен как
+// Future<T?> — результат компилятор считает nullable. В реальном запуске
+// runAsync НЕ завершается null (колбэк завершается почти мгновенно,
+// таймаут — 10 минут), поэтому добавлен `!`. Тест и проверяемые
+// утверждения не изменились.
 
 import 'dart:async';
 import 'dart:convert';
@@ -898,7 +906,10 @@ void main() {
     final dir = await tester.runAsync(
       () => Directory.systemTemp.createTemp('l3_card'),
     );
-    final f = File('${dir.path}/vid_l3_local.mp4');
+    // L3-fix-runtests-heal2: tester.runAsync<T> возвращает Future<T?> —
+    // результат для анализатора nullable; в реальном запуске он не null
+    // (см. шапку). `dir!` — единственное изменение этого теста.
+    final f = File('${dir!.path}/vid_l3_local.mp4');
     await tester.runAsync(() => f.writeAsBytes(_mp4Bytes));
 
     final original = VideoPlayerPlatform.instance;
