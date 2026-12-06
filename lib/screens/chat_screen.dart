@@ -21,6 +21,7 @@ import '../models/tool.dart';
 import '../core/generation/active_jobs_store.dart';
 import '../core/generation/active_model_controller.dart';
 import '../core/generation/async_job_executor.dart';
+import '../core/generation/audio_send_route.dart';
 import '../core/generation/search_capability_resolver.dart';
 import '../core/generation/generation_event.dart';
 import '../core/models/gen_error.dart';
@@ -852,13 +853,18 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   /// [_modelType], затем вид из [ActiveModelController]. Ручной «текст»
   /// больше не проигрывает каталожному video/image.
   ///
-  /// R6-audio-robustness-3, п.1: служебные/аудио типы каталога (tts, stt,
-  /// music, embedding, classification и прочие не-'chat/image/video') не
+  /// R6-audio-robustness-3, п.1: служебные типы каталога (music,
+  /// embedding, classification и прочие не-'chat/image/video') не
   /// маскируются под текст — панель получает ModelTypes.unknown и может
   /// показать «неподдерживаемый тип» вместо текстового режима. Явные
   /// ручные override 'image'/'video' сохраняют приоритет (осознанный
   /// выбор пользователя), ручной 'text' — нет: маскировку под текст
   /// контроллер уже не делает, здесь тоже.
+  ///
+  /// L1-tts-send: аудио-типы tts/stt тоже приходят панелью как
+  /// ModelTypes.unknown, но панель показывает аудио-режим («Озвучка»)
+  /// по caps.kind активной модели (R-AUDIO-1), а отправка маршрутизируется
+  /// в аудио-путь ДО guard'а R6 (audioSendRouteFor).
   String get _effectiveModelType {
     if (_modelType == ModelTypes.image || _modelType == ModelTypes.video) {
       return _modelType;
@@ -877,11 +883,13 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     }
   }
 
-  /// Служебные/аудио типы каталога (tts, stt, music, embedding,
-  /// classification и прочие) не поддерживаются в чате: панель ввода
+  /// Служебные типы каталога (music, embedding, classification и прочие
+  /// не-'chat/image/video') не поддерживаются в чате: панель ввода
   /// получает ModelTypes.unknown, отправка блокируется с понятной
-  /// ошибкой (R6-audio-robustness-3, п.1). Тип берётся из того же
-  /// резолва каталога, что и маршрут отправки.
+  /// ошибкой (R6-audio-robustness-3, п.1). L1-tts-send: аудио-типы
+  /// tts/stt маршрутизируются в аудио-отправку ДО этого guard'а
+  /// (audioSendRouteFor), поэтому сюда для них уже не доходят. Тип
+  /// берётся из того же резолва каталога, что и маршрут отправки.
   static bool _unsupportedCatalogType(String rawType) {
     final t = rawType.trim().toLowerCase();
     return t.isNotEmpty &&
@@ -1407,16 +1415,29 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     }
     if (!mounted) return;
 
-    // R6-audio-robustness-3, п.1: служебные/аудио типы каталога (tts, stt,
-    // music, embedding, classification и прочие) не маскируются под текст.
+    // L1-tts-send: аудио-типы каталога (tts/stt) имеют реальные
+    // аудио-маршруты (R-AUDIO-1) и отправляются ДО guard'а R6:
+    // tts — озвучка (POST /audio/speech с голосом/форматом из панели),
+    // stt — распознавание речи (POST /audio/transcriptions).
+    final audioRoute = audioSendRouteFor(genType);
+    if (audioRoute == ModelTypes.tts) {
+      await _sendAudioSpeech(txt);
+      return;
+    }
+    if (audioRoute == ModelTypes.stt) {
+      await _sendAudioTranscription();
+      return;
+    }
+
+    // R6-audio-robustness-3, п.1: служебные типы каталога (music,
+    // embedding, classification и прочие) не маскируются под текст.
     // Без явного ручного override типа отправка блокируется с понятной
-    // ошибкой; осознанный override пользователя сохраняет прежнее поведение.
+    // ошибкой; осознанный override пользователя сохраняет прежнее
+    // поведение. L1-tts-send: tts/stt выше ушли в аудио-маршруты —
+    // guard остался только для по-настоящему неподдерживаемых типов.
     final manualTypeOverride = await _typeOverrideFor(modelId);
     if (manualTypeOverride == null && _unsupportedCatalogType(genType)) {
-      await _addGenErrorBubble(
-        'Модель типа «$genType» пока не поддерживается в чате — '
-        'аудио-режим ещё не реализован.',
-      );
+      await _addGenErrorBubble(unsupportedChatTypeMessage(genType));
       return;
     }
 
@@ -2151,6 +2172,336 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     await store.save();
   }
 
+  // ---------- L1-tts-send: аудио-отправка (tts / stt) ----------
+
+  /// Отправка озвучки (тип каталога 'tts'): текст (и при клонировании
+  /// голоса — прикреплённый аудиофайл) уходят в POST /audio/speech
+  /// через GenerationService -> AudioSpeechExecutor (R-AUDIO-1).
+  /// Голос и формат читает исполнитель из выбора панели «Озвучка»
+  /// (AudioSelectionStore). Результат — проигрываемая аудио-часть в
+  /// чате; стоимость — по X-Generation-Id.
+  Future<void> _sendAudioSpeech(String txt) async {
+    if (txt.isEmpty) {
+      _snack('Введите текст для озвучки');
+      return;
+    }
+    final chat = store.current ?? store.createChat();
+    final cfg = effectiveConfig();
+    final modelId = cfg.model.trim();
+    // Прикреплённые готовые вложения (образец клонирования голоса)
+    // кодируются buildUserContent в input_audio-части — их прочитает
+    // AudioSpeechExecutor и отправит в input_references (без поля voice).
+    final picked = <PickedFileRef>[
+      for (final a in _attachments)
+        if (a.status == AttachmentStatus.ready)
+          PickedFileRef(attachmentName(a.file.path), a.file.path),
+    ];
+    dynamic apiContent;
+    try {
+      apiContent = await ChatService.buildUserContent(txt, picked);
+    } catch (_) {
+      apiContent = txt;
+    }
+    if (!mounted) return;
+
+    final typeOverride = await _typeOverrideFor(modelId);
+    final snap = GenerationSnapshot(
+      route: ModelTypes.tts,
+      modelId: modelId,
+      connectionId: _snapshotConnectionId() ?? '',
+      connectionBaseUrl: cfg.baseUrl.trim(),
+      prompt: txt,
+      typeOverride: typeOverride,
+      parameters: const <String, dynamic>{},
+    );
+    chat.messages.add(ChatMessage(
+      id: newId(),
+      role: 'user',
+      content: txt,
+      generationSnapshot: snap,
+    ));
+    if (chat.title == 'Новый чат') {
+      chat.title = txt.length > 40 ? '${txt.substring(0, 40)}…' : txt;
+    }
+    _input.clear();
+    // Вложения (образец клонирования голоса) отправлены — расходуются.
+    _attachments.clear();
+    _atBottom = true;
+    _userScrolledUp = false;
+    if (mounted) setState(() {});
+    await _generateAudioSpeech(
+      chat: chat,
+      prompt: txt,
+      apiContent: apiContent,
+      conn: _RetryConn(
+        baseUrl: cfg.baseUrl,
+        apiKey: cfg.apiKey,
+        model: modelId,
+      ),
+      snapshot: snap,
+    );
+  }
+
+  /// Общий путь озвучки (используется и при отправке, и при повторе
+  /// из снимка): карточка «Озвучка» появляется сразу; GenCompleted
+  /// (kind 'audio', локальный файл в Documents/GenTech/audio — контракт
+  /// R-AUDIO-1) заменяет её на проигрываемую аудио-часть; стоимость
+  /// приходит по X-Generation-Id (J1-media-cost).
+  Future<void> _generateAudioSpeech({
+    required Chat chat,
+    required String prompt,
+    required dynamic apiContent,
+    required _RetryConn conn,
+    GenerationSnapshot? snapshot,
+  }) async {
+    final reply = ChatMessage(
+      id: newId(),
+      role: 'assistant',
+      parts: <MessagePart>[
+        PendingPart(
+          name: 'Озвучка',
+          jobId: snapshot?.jobId ?? '',
+          indeterminate: true,
+        ),
+      ],
+    );
+    chat.messages.add(reply);
+    setState(() => _streaming = true);
+    store.touch(chat);
+    _toEnd();
+
+    final request = GenerationRequest(
+      baseUrl: conn.baseUrl,
+      apiKey: conn.apiKey,
+      model: conn.model.trim(),
+      messages: <Map<String, dynamic>>[
+        <String, dynamic>{'role': 'user', 'content': apiContent},
+      ],
+      stream: false,
+      routeHint: ModelTypes.tts,
+    );
+    GenError? genError;
+    MessageCost? audioCost;
+    var audioPath = '';
+    var audioUrl = '';
+    try {
+      await for (final ev in _genService.generate(request)) {
+        if (ev is GenCompleted) {
+          audioPath = ev.localPath.trim();
+          audioUrl = ev.remoteUrl.trim();
+          audioCost = ev.cost;
+          // genId провайдера не становится jobId задачи: озвучка не
+          // опрашивается и не возобновляется — снимок остаётся чистым.
+          if (snapshot != null) snapshot.jobId = '';
+        } else if (ev is GenerationDelta) {
+          // Текстовый ответ вместо аудио (ошибка провайдера в тексте).
+          _clearPendingParts(reply);
+          reply.content += ev.content;
+        } else if (ev is GenProgress) {
+          _updatePending(
+            reply,
+            jobId: ev.jobId,
+            progress: ev.percent,
+            indeterminate: ev.indeterminate,
+            debugSnippets: ev.debugSnippets,
+            debugLogPath: ev.debugLogPath,
+          );
+        } else if (ev is GenerationFailure) {
+          genError = ev.error;
+        }
+        _scheduleUi();
+      }
+    } catch (e) {
+      genError = GenErrorMapper.fromException(e);
+    }
+
+    _uiTimer?.cancel();
+    _uiTimer = null;
+    if (genError != null) {
+      reply.parts.removeWhere((p) => p is PendingPart);
+      reply
+        ..errorCode = genError.code
+        ..errorText = GenErrorMapper.detailsOf(genError);
+    } else if (audioPath.isNotEmpty || audioUrl.isNotEmpty) {
+      _clearPendingParts(reply);
+      // Проигрываемая аудио-часть в чате. Отдельного AudioPart в модели
+      // частей пока нет: локальный файл (Documents/GenTech/audio,
+      // контракт R-AUDIO-1) играется медиа-плеером чата (VideoPart —
+      // video_player воспроизводит аудиофайлы mp3/wav).
+      reply.parts.add(
+        audioPath.isNotEmpty
+            ? VideoPart.fromPath(audioPath, cost: audioCost)
+            : VideoPart.fromUrl(audioUrl, cost: audioCost),
+      );
+      // J1-media-cost: фактическая стоимость озвучки (X-Generation-Id) —
+      // в части и в суммарной стоимости чата.
+      if (audioCost != null) _addKnownRub(chat, audioCost);
+    } else if (reply.content.trim().isEmpty) {
+      chat.messages.remove(reply);
+    } else {
+      reply.parts.removeWhere((p) => p is PendingPart);
+    }
+    if (!mounted) {
+      await store.save();
+      return;
+    }
+    setState(() => _streaming = false);
+    store.touch(chat);
+    await store.save();
+  }
+
+  /// Отправка распознавания речи (тип каталога 'stt'): прикреплённый
+  /// аудиофайл уходит в POST /audio/transcriptions через
+  /// GenerationService -> AudioTranscriptionExecutor (R-AUDIO-1);
+  /// текст транскрипции появляется в чате ответом модели.
+  Future<void> _sendAudioTranscription() async {
+    final ready = <AttachmentDraft>[
+      for (final a in _attachments)
+        if (a.status == AttachmentStatus.ready) a,
+    ];
+    if (ready.isEmpty) {
+      _snack('Прикрепите аудиофайл для распознавания речи');
+      return;
+    }
+    final txt = _input.text.trim();
+    final picked = <PickedFileRef>[
+      for (final a in ready)
+        PickedFileRef(attachmentName(a.file.path), a.file.path),
+    ];
+    // STT-модель принимает аудио по определению: кодируем вложения в
+    // input_audio-части независимо от состояния флага контроллера
+    // (флаг мог не установиться, если каталог был недоступен).
+    ChatService.activeModelAcceptsAudioInput = true;
+    dynamic apiContent;
+    try {
+      apiContent = await ChatService.buildUserContent(txt, picked);
+    } catch (_) {
+      apiContent = txt;
+    }
+    if (!mounted) return;
+
+    final chat = store.current ?? store.createChat();
+    final cfg = effectiveConfig();
+    final modelId = cfg.model.trim();
+    final shown = txt.isEmpty
+        ? 'Аудио: ${picked.map((f) => f.name).join(', ')}'
+        : txt;
+    final typeOverride = await _typeOverrideFor(modelId);
+    final snap = GenerationSnapshot(
+      route: ModelTypes.stt,
+      modelId: modelId,
+      connectionId: _snapshotConnectionId() ?? '',
+      connectionBaseUrl: cfg.baseUrl.trim(),
+      prompt: shown,
+      typeOverride: typeOverride,
+      parameters: const <String, dynamic>{},
+    );
+    chat.messages.add(ChatMessage(
+      id: newId(),
+      role: 'user',
+      content: shown,
+      generationSnapshot: snap,
+    ));
+    if (chat.title == 'Новый чат') {
+      chat.title = shown.length > 40 ? '${shown.substring(0, 40)}…' : shown;
+    }
+    _input.clear();
+    // Аудиовложение отправлено — расходуется.
+    _attachments.clear();
+    _atBottom = true;
+    _userScrolledUp = false;
+    if (mounted) setState(() {});
+    await _generateAudioTranscription(
+      chat: chat,
+      apiContent: apiContent,
+      conn: _RetryConn(
+        baseUrl: cfg.baseUrl,
+        apiKey: cfg.apiKey,
+        model: modelId,
+      ),
+      snapshot: snap,
+    );
+  }
+
+  /// Общий путь распознавания речи: текст транскрипции приходит
+  /// [GenerationDelta] и накапливается в контенте ответа.
+  Future<void> _generateAudioTranscription({
+    required Chat chat,
+    required dynamic apiContent,
+    required _RetryConn conn,
+    GenerationSnapshot? snapshot,
+  }) async {
+    final reply = ChatMessage(
+      id: newId(),
+      role: 'assistant',
+      parts: <MessagePart>[
+        PendingPart(
+          name: 'Распознавание речи',
+          jobId: snapshot?.jobId ?? '',
+          indeterminate: true,
+        ),
+      ],
+    );
+    chat.messages.add(reply);
+    setState(() => _streaming = true);
+    store.touch(chat);
+    _toEnd();
+
+    final request = GenerationRequest(
+      baseUrl: conn.baseUrl,
+      apiKey: conn.apiKey,
+      model: conn.model.trim(),
+      messages: <Map<String, dynamic>>[
+        <String, dynamic>{'role': 'user', 'content': apiContent},
+      ],
+      stream: false,
+      routeHint: ModelTypes.stt,
+    );
+    GenError? genError;
+    try {
+      await for (final ev in _genService.generate(request)) {
+        if (ev is GenerationDelta) {
+          // Текст транскрипции: карточка ожидания снимается.
+          _clearPendingParts(reply);
+          reply.content += ev.content;
+          if (snapshot != null) snapshot.jobId = '';
+        } else if (ev is GenProgress) {
+          _updatePending(
+            reply,
+            jobId: ev.jobId,
+            progress: ev.percent,
+            indeterminate: ev.indeterminate,
+          );
+        } else if (ev is GenerationFailure) {
+          genError = ev.error;
+        }
+        _scheduleUi();
+      }
+    } catch (e) {
+      genError = GenErrorMapper.fromException(e);
+    }
+
+    _uiTimer?.cancel();
+    _uiTimer = null;
+    if (genError != null) {
+      reply.parts.removeWhere((p) => p is PendingPart);
+      reply
+        ..errorCode = genError.code
+        ..errorText = GenErrorMapper.detailsOf(genError);
+    } else if (reply.content.trim().isEmpty) {
+      chat.messages.remove(reply);
+    } else {
+      reply.parts.removeWhere((p) => p is PendingPart);
+    }
+    if (!mounted) {
+      await store.save();
+      return;
+    }
+    setState(() => _streaming = false);
+    store.touch(chat);
+    await store.save();
+  }
+
   /// Обновляет ожидающую часть асинхронной медиа-задачи (видео либо
   /// изображение) в сообщении [reply]. Уже накопленная диагностика
   /// части сохраняется, если событие не принесло новую; indeterminate
@@ -2316,8 +2667,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
 
   /// Повтор последнего запроса. Читает снимок из user-сообщения и
   /// воспроизводит ИСХОДНЫЙ маршрут: видео -> /v1/media, картинка ->
-  /// images API, текст -> _runCompletion. Без снимка (старая история) —
-  /// ведёт себя как раньше (текстовый повтор), без падения.
+  /// images API, текст -> _runCompletion, озвучка -> /audio/speech
+  /// (L1-tts-send). Без снимка (старая история) — ведёт себя как
+  /// раньше (текстовый повтор), без падения.
   Future<void> _regenerate() async {
     final chat = store.current;
     if (chat == null || chat.messages.isEmpty || _streaming) return;
@@ -3185,7 +3537,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                     ),
                 ],
               ),
-            ],
+            ),
           ),
         ),
       ),
