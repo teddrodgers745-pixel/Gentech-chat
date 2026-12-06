@@ -104,6 +104,33 @@
 //     существует — это собственный метод фейка, вызовы из тестируемого
 //     пути не идут.
 // Сам тест и проверяемое поведение не изменились.
+//
+// L3-fix-runtests (лог CI run 47701349551, шаг 10 Run tests:
+// «10:07 +224 -2: Some tests failed» — падают виджет-тесты L3 вокруг
+// VideoPlayerCard, проверяемые expect'ы верны):
+//  1) L3-T-RETRY-NO-REPOST: а) необработанное исключение google_fonts
+//     «Exception: Failed to load font with url: https://fonts.gstatic.com/
+//     s/a/fc344...ttf» (JetBrainsMono-Regular) — выброшено и «running
+//     a test», и «after the test had completed»: подписи карточки видео
+//     рендерятся через fontStyle(settings.codeFont), google_fonts
+//     пытается ДОСТАТЬ шрифт по сети, но в ЭТОМ наборе
+//     HttpOverrides.global = _StubHttpOverrides — ЛЮБОЙ HTTP (включая
+//     fonts.gstatic.com) уходит в заглушку и получает 500;
+//     б) «A RenderFlex overflowed by 256 pixels on the bottom» — Column
+//     в lib/widgets/video_player_card.dart: фейк-платформа не сообщала
+//     Size в событии initialized, у контроллера вырожденный aspectRatio
+//     1.0 (он «валиден» и НЕ заменяется фоллбэком 16/9) — высота видео
+//     798px при доступных 598px.
+//  2) L3-T-VIDEO-LOADS (UI) — тот же виджет и та же фикстура, те же
+//     причины (второе падение счетчика «-2»).
+// Обе причины — тестовое окружение, а не продакшен: у реальной платформы
+// размер в событии initialized приходит ВСЕГДА, а вне заглушенного HTTP
+// шрифт скачивается штатно. Фикс: а) фейк отдаёт size: Size(1920, 1080)
+// в событии initialized — детерминированные 16:9, как у реальной
+// платформы; б) GoogleFonts.config.allowRuntimeFetching = false в
+// setUpAll — документированный способ тестировать google_fonts без
+// сети (шрифт тихо подменяется fallback'ом, проверки не затрагиваются).
+// Продакшен не менялся, проверяемые утверждения не ослаблены.
 
 import 'dart:async';
 import 'dart:convert';
@@ -113,6 +140,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:google_fonts/google_fonts.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 // ignore: depend_on_referenced_packages
@@ -374,6 +402,13 @@ class _FakeVideoPlatform extends VideoPlayerPlatform {
       VideoEvent(
         eventType: VideoEventType.initialized,
         duration: const Duration(seconds: 3),
+        // L3-fix-runtests: реальная платформа ВСЕГДА сообщает размер
+        // готового видео в событии initialized. Фейк без size давал
+        // вырожденный aspectRatio контроллера (1.0), который карточка
+        // не заменяет фоллбэком 16/9 — Column переполнялся на 256px
+        // (CI run 47701349551) и ронял тест ошибкой лейаута.
+        // 1920x1080 — детерминированные 16:9.
+        size: const Size(1920, 1080),
       ),
     ]);
   }
@@ -381,8 +416,8 @@ class _FakeVideoPlatform extends VideoPlayerPlatform {
   // L3-routerai-video-load-heal2: @override снят — в этом разрешении
   // video_player_platform_interface у VideoPlayerPlatform нет члена
   // position(int) (warning override_on_non_overriding_member, 366:20).
-  // Метод сохранен как собственный: если член интерфейса существует с
-  // той же сигнатурой, он по-прежнему неявно переопределяется —
+  // Метод сохранен как собственный: если член интерфейса существует
+  // с той же сигнатурой, он по-прежнему неявно переопределяется —
   // поведение фейка не меняется; если не существует — вызовов из
   // тестируемого пути нет.
   Future<Duration> position(int textureId) async => Duration.zero;
@@ -431,6 +466,15 @@ Future<List<T>> _drain<T>(Stream<T> s) async {
 void main() {
   setUpAll(() async {
     TestWidgetsFlutterBinding.ensureInitialized();
+    // L3-fix-runtests: в этом наборе HttpOverrides.global =
+    // _StubHttpOverrides — ЛЮБОЙ HTTP, включая google_fonts-загрузку
+    // JetBrainsMono-Regular для подписей карточки видео, уходит в
+    // заглушку и получает 500; google_fonts бросал необработанное
+    // исключение и ронял виджет-тесты L3 (CI run 47701349551),
+    // даже когда собственные expect'ы верны. Документированный способ
+    // тестировать google_fonts без сети — запретить runtime-fetching:
+    // шрифт тихо подменяется fallback'ом, рендер и проверки не меняются.
+    GoogleFonts.config.allowRuntimeFetching = false;
     final dir = await Directory.systemTemp.createTemp('r_media_1');
     final tempRoot = dir.path;
     TestWidgetsFlutterBinding.instance.defaultBinaryMessenger
