@@ -131,6 +131,33 @@
 // setUpAll — документированный способ тестировать google_fonts без
 // сети (шрифт тихо подменяется fallback'ом, проверки не затрагиваются).
 // Продакшен не менялся, проверяемые утверждения не ослаблены.
+//
+// L3-fix-runtests-heal1 (лог CI run 47706147407, шаг 10 Run tests:
+// «10:33 +222 -2: Some tests failed» — два падения, оба — свойства САМОГО
+// теста, продакшен не тронут):
+//  1) L3-T-VIDEO-LOADS (UI): TimeoutException «Test timed out after
+//     10 minutes». Тест делал РЕАЛЬНЫЙ ввод-вывод
+//     (Directory.systemTemp.createTemp + File.writeAsBytes) прямо в теле
+//     testWidgets: в fake-async testWidgets реальный ввод-вывод НЕ
+//     завершается никогда (документированное поведение testWidgets/
+//     tester.runAsync; тот же факт зафиксирован в зелёном
+//     g1_video_player_test.dart: «дисковая запись фолбэка — реальный
+//     I/O и не завершается в fake-async между окнами runAsync»).
+//     Первый await зависал навсегда, тест тайм-аутил через 10 минут,
+//     его finally никогда не выполнялся. Фикс: создание и запись файла —
+//     в окне tester.runAsync; проверяемые утверждения не менялись.
+//  2) L3-T-RETRY-NO-REPOST: UnimplementedError «init() has not been
+//     implemented» из VideoPlayerPlatform.init, вызванного через
+//     VideoPlayerController.dispose (стек лога: init <-
+//     _videoPlayerPlatform <- dispose), выброшено «после завершения
+//     теста». Причина: teardown-удаление дерева выполнялось фреймворком
+//     ПОСЛЕ восстановления VideoPlayerPlatform.instance на дефолтную
+//     (unimplemented) реализацию в finally, а dispose живого контроллера
+//     обращается к платформенному интерфейсу. Фикс: перед восстановлением
+//     instance дерево снимается явно (pumpWidget(SizedBox.shrink)) —
+//     контроллер dispose'ится и таймеры контролов отменяются при ещё
+//     живом фейке. Тот же teardown добавлен в L3-T-VIDEO-LOADS (UI).
+//     Проверяемые утверждения не ослаблены.
 
 import 'dart:async';
 import 'dart:convert';
@@ -864,9 +891,15 @@ void main() {
 
   testWidgets('L3-T-VIDEO-LOADS (UI): карточка с локальным файлом '
       'инициализируется — нет «Не удалось загрузить видео»', (tester) async {
-    final dir = await Directory.systemTemp.createTemp('l3_card');
+    // L3-fix-runtests-heal1: createTemp/writeAsBytes — реальный ввод-вывод;
+    // в fake-async testWidgets он не завершается никогда (см. шапку) —
+    // без окна runAsync тест висел все 10 минут и падал по
+    // TimeoutException (CI run 47706147407), а его finally не выполнялся.
+    final dir = await tester.runAsync(
+      () => Directory.systemTemp.createTemp('l3_card'),
+    );
     final f = File('${dir.path}/vid_l3_local.mp4');
-    await f.writeAsBytes(_mp4Bytes);
+    await tester.runAsync(() => f.writeAsBytes(_mp4Bytes));
 
     final original = VideoPlayerPlatform.instance;
     VideoPlayerPlatform.instance = _FakeVideoPlatform();
@@ -882,6 +915,15 @@ void main() {
       expect(find.byTooltip('Повторить'), findsNothing);
       expect(find.byTooltip('Скачать'), findsOneWidget);
     } finally {
+      // L3-fix-runtests-heal1: VideoPlayerController.dispose обращается к
+      // платформенному интерфейсу (VideoPlayerPlatform.init — см. стек
+      // лога CI). Если дерево снимает ФРЕМВОРК после теста, контроллер
+      // dispose'ится уже при дефолтной (unimplemented) платформе —
+      // UnimplementedError «после завершения теста». Снимаем дерево сами,
+      // пока фейк жив: dispose контроллера и отмена таймеров контролов
+      // проходят через фейк без ошибок.
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(milliseconds: 50));
       VideoPlayerPlatform.instance = original;
     }
   });
@@ -921,6 +963,12 @@ void main() {
         reason: 'retry карточки не создает новую задачу у провайдера',
       );
     } finally {
+      // L3-fix-runtests-heal1: снимаем дерево ДО восстановления дефолтной
+      // платформы — иначе teardown-фреймворка dispose'ит живой контроллер
+      // через VideoPlayerPlatform.init дефолта и бросает
+      // UnimplementedError «после завершения теста» (CI run 47706147407).
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(milliseconds: 50));
       VideoPlayerPlatform.instance = original;
     }
   });
