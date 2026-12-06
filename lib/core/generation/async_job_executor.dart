@@ -148,6 +148,24 @@ class _CreateResult {
 /// фонового скачивания не роняет поток и не удаляет уже показанное
 /// видео; при ошибке скачивания локальный путь просто не появляется —
 /// видео остаётся играемым по ссылке.
+///
+/// L3-routerai-video-load: готовое видео RouterAI отдаётся ТОЛЬКО через
+/// content-эндпоинт {base}/videos/{id}/content, требующий
+/// Authorization: Bearer (доки routerai.ru «Генерация видео»,
+/// шаг «Скачивание»). Плеер по такой ссылке стримить не может: сетевой
+/// VideoPlayerController не умеет прикладывать заголовки, его GET без
+/// Bearer отвечает 401, и карточка показывает «Не удалось загрузить
+/// видео», хотя задача создана и завершена. Поэтому ссылки, для которых
+/// нужны авторизационные заголовки ([_materializeVideoHeaders] вернул
+/// непустой набор), СКАЧИВАЮТСЯ ДО показа ([_materializeForeground]) и в
+/// чат отдаётся GenCompleted с localPath и ПУСТЫМ remoteUrl —
+/// исторический путь для видео (как до V8), на котором чат строит
+/// VideoPart из локального файла. Polza-путь (публичные ссылки) не
+/// тронут. Если скачивание готового ролика падает — запись задачи
+/// СОХРАНЯЕТСЯ в [ActiveJobsStore]: «Повторить» доскачивает готовый
+/// ролик резюмом той же задачи (без нового POST /videos и без
+/// повторной оплаты), а ошибка называет стадию «загрузка файла»
+/// (L3-T-ERROR-STAGE), отличая её от ошибки задачи на сервере.
 class AsyncJobExecutor extends GenerationExecutor {
   static const Duration _pollInterval = Duration(seconds: 5);
   static const int _maxAttempts = 150;
@@ -302,6 +320,50 @@ class AsyncJobExecutor extends GenerationExecutor {
         return;
       }
       if (created.directUrl.isNotEmpty) {
+        // L3-routerai-video-load: если ссылка требует Authorization
+        // (RouterAI content-эндпоинт), плеер по ней не стримит —
+        // скачиваем ДО показа и отдаём локальный файл.
+        final directHeaders =
+            _materializeVideoHeaders(created.directUrl, request.apiKey);
+        if (directHeaders.isNotEmpty) {
+          yield const GenProgress(jobId: 'direct', percent: 100);
+          var directCode = 0;
+          final directLocal = await _materializeForeground(
+            created.directUrl,
+            client: client,
+            prompt: prompt,
+            modelId: request.model,
+            headers: directHeaders,
+            onHttpStatus: (code, _) => directCode = code,
+          );
+          if (_cancelled) return;
+          _addSnippet(
+            'download: ${directLocal == null ? 'HTTP $directCode' : 'ok'}',
+          );
+          if (directLocal != null && directLocal.isNotEmpty) {
+            yield GenCompleted(
+              jobId: 'direct',
+              localPath: directLocal,
+              remoteUrl: '',
+              cost: created.cost,
+            );
+            return;
+          }
+          await _logJson(<String, dynamic>{
+            'phase': 'materialize_failed',
+            'jobId': 'direct',
+            'url': created.directUrl,
+            'http': directCode,
+          });
+          yield GenerationFailure(
+            UnknownGenError(
+              details:
+                  'Задача завершена, но не удалось скачать готовое видео '
+                  '(стадия: загрузка файла${_httpSuffix(directCode)}).',
+            ),
+          );
+          return;
+        }
         // V8-video-show-immediately: провайдер отдал готовое видео при
         // создании задачи. Ссылка показывается в чате СРАЗУ (GenCompleted
         // с remoteUrl), файл докачивается ФОНОМ и доносится через
@@ -484,6 +546,73 @@ class AsyncJobExecutor extends GenerationExecutor {
           return;
         }
         if (res.isDone) {
+          // L3-routerai-video-load: если ссылка готового видео требует
+          // Authorization (RouterAI content-эндпоинт
+          // {base}/videos/{id}/content), плеер по такой ссылке не
+          // стримит: сетевой VideoPlayerController не умеет прикладывать
+          // заголовки и его GET получает 401 — карточка «Не удалось
+          // загрузить видео». Готовый ролик скачивается ДО показа (с
+          // Bearer) и в чат отдаётся GenCompleted с localPath —
+          // исторический путь для видео (как до V8). Polza-путь
+          // (публичные ссылки) ниже не тронут.
+          final authHeaders =
+              _materializeVideoHeaders(res.videoUrl, record.apiKey);
+          if (authHeaders.isNotEmpty) {
+            yield GenProgress(
+              jobId: record.jobId,
+              percent: 100,
+              debugSnippets: _debugPayload(),
+              debugLogPath: debugLogPath,
+            );
+            var downloadCode = 0;
+            final authLocal = await _materializeForeground(
+              res.videoUrl,
+              client: client,
+              prompt: record.prompt,
+              modelId: record.model,
+              headers: authHeaders,
+              onHttpStatus: (code, _) => downloadCode = code,
+            );
+            if (_cancelled) return;
+            _addSnippet(
+              'download: ${authLocal == null ? 'HTTP $downloadCode' : 'ok'}',
+            );
+            if (authLocal != null && authLocal.isNotEmpty) {
+              // V8-video-show-immediately: запись задачи удаляется РОВНО
+              // ОДИН раз — до отдачи GenCompleted (успешное скачивание).
+              await ActiveJobsStore.instance.remove(record.jobId);
+              yield GenCompleted(
+                jobId: record.jobId,
+                localPath: authLocal,
+                remoteUrl: '',
+                cost: res.cost,
+              );
+              return;
+            }
+            // Скачивание готового ролика не удалось. Задача завершена и
+            // оплачена: запись СОХРАНЯЕМ в ActiveJobsStore — «Повторить»
+            // доскачет готовый ролик резюмом той же задачи (без нового
+            // POST /videos и без повторной оплаты). Ошибка называет
+            // стадию «загрузка файла» (L3-T-ERROR-STAGE), а не «ошибку
+            // задачи».
+            await _logJson(<String, dynamic>{
+              'phase': 'materialize_failed',
+              'jobId': record.jobId,
+              'url': res.videoUrl,
+              'http': downloadCode,
+            });
+            yield GenerationFailure(
+              UnknownGenError(
+                details:
+                    'Задача завершена, но не удалось скачать готовое видео '
+                    '(стадия: загрузка файла${_httpSuffix(downloadCode)}). '
+                    '«Повторить» доскачет готовый ролик без повторной '
+                    'генерации.',
+              ),
+              jobId: record.jobId,
+            );
+            return;
+          }
           // V8-video-show-immediately: запись задачи удаляется РОВНО
           // ОДИН раз — до отдачи GenCompleted. Фоновое скачивание ниже
           // запись уже не держит и повторно не удаляет.
@@ -580,6 +709,39 @@ class AsyncJobExecutor extends GenerationExecutor {
     }
   }
 
+  /// L3-routerai-video-load: СИНХРОННОЕ (до показа) скачивание готового
+  /// видео, когда ссылка требует авторизационных заголовков. Ошибка
+  /// скачивания не роняет поток: возвращается null, вызывающий код
+  /// строит ошибку стадии «загрузка файла».
+  Future<String?> _materializeForeground(
+    String url, {
+    http.Client? client,
+    String prompt = '',
+    String modelId = '',
+    String jobId = '',
+    required Map<String, String> headers,
+    void Function(int statusCode, String contentType)? onHttpStatus,
+  }) async {
+    try {
+      return await ArtifactMaterializer.materializeVideo(
+        url,
+        client: client,
+        prompt: prompt,
+        modelId: modelId,
+        headers: headers,
+        onHttpStatus: onHttpStatus,
+      );
+    } catch (e, st) {
+      await _logJson(<String, dynamic>{
+        'phase': 'materialize_failed',
+        'jobId': jobId,
+        'error': '$e',
+        'stack': st.toString(),
+      });
+      return null;
+    }
+  }
+
   /// V8-video-show-immediately: фоновое скачивание готового видео.
   /// Ошибка скачивания (не-200, таймаут, DNS, ошибка записи) не роняет
   /// поток событий: локальный путь просто не появляется (null), видео
@@ -625,6 +787,12 @@ class AsyncJobExecutor extends GenerationExecutor {
     if (cleanKey.isEmpty) return const <String, String>{};
     return <String, String>{'Authorization': 'Bearer $cleanKey'};
   }
+
+  /// L3-routerai-video-load: HTTP-код для текста ошибки стадии
+  /// скачивания; 0 (ответа нет — сеть/таймаут) или успешный код
+  /// дают пустой суффикс.
+  static String _httpSuffix(int code) =>
+      (code > 0 && (code < 200 || code >= 300)) ? ', HTTP $code' : '';
 
   /// Плавная оценка прогресса, когда провайдер его не сообщает.
   static double _defaultPercent(int attempt) {

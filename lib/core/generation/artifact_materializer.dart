@@ -29,6 +29,11 @@ import 'artifact_repository.dart';
 /// R-MEDIA-1: materializeVideo принимает [headers] — готовое видео
 /// RouterAI (GET /api/v1/videos/{id}/content) требует
 /// Authorization: Bearer, без него routerai.ru отвечает 401.
+///
+/// L3-routerai-video-load: materializeVideo принимает опциональный
+/// [onHttpStatus] — HTTP-статус ответа скачивания доносится вызывающему
+/// коду, чтобы ошибка называла СТАДИЮ («загрузка файла, HTTP 401»),
+/// а не общее «не удалось».
 abstract final class ArtifactMaterializer {
   static const Duration _timeout = Duration(seconds: 90);
 
@@ -235,6 +240,11 @@ abstract final class ArtifactMaterializer {
   /// R-MEDIA-1: [headers] передаются в GET (Authorization для
   /// content-эндпоинта RouterAI); null — запрос без заголовков,
   /// прежний контракт.
+  ///
+  /// L3-routerai-video-load: [onHttpStatus] вызывается сразу после
+  /// получения ответа со статусом и Content-Type — вызывающий код
+  /// строит текст ошибки стадии скачивания (например «HTTP 401»).
+  /// Не вызывается при сетевом сбое/таймауте — статуса нет.
   static Future<String?> materializeVideo(
     String url, {
     http.Client? client,
@@ -242,6 +252,7 @@ abstract final class ArtifactMaterializer {
     String modelId = '',
     double? cost,
     Map<String, String>? headers,
+    void Function(int statusCode, String contentType)? onHttpStatus,
   }) async {
     final trimmed = url.trim();
     if (trimmed.startsWith('data:')) {
@@ -259,6 +270,9 @@ abstract final class ArtifactMaterializer {
     try {
       final resp = await c.get(u, headers: headers).timeout(_videoTimeout);
       final ct = (resp.headers['content-type'] ?? '').toLowerCase();
+      // L3-routerai-video-load: статус скачивания доносится вызывающему
+      // коду (стадия «загрузка файла») до любой обработки ответа.
+      onHttpStatus?.call(resp.statusCode, ct);
       if (resp.statusCode < 200 || resp.statusCode >= 300) {
         debugPrint(
           '[ArtifactMaterializer] materializeVideo: HTTP '
@@ -498,5 +512,5 @@ abstract final class ArtifactMaterializer {
   static List<int> _u32(int v) =>
       <int>[v & 255, (v >> 8) & 255, (v >> 16) & 255, (v >> 24) & 255];
 
-  static List<int> _u16(int v) => <int>[v & 255, (v >> 8) & 255];
+  static List<int> _u16(int v) => <int>[v & 255, v >> 8];
 }

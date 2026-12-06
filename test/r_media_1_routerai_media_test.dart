@@ -55,16 +55,40 @@
 // разбирался, контент оставался пустым — тот же симптом, что и в heal2,
 // но с другой причиной. Реальные провайдеры отдают ВАЛИДНЫЙ JSON одной
 // строкой data: — скобка добавлена. Поведение приложения не менялось.
+//
+// L3-routerai-video-load: готовое видео RouterAI отдаётся ТОЛЬКО через
+// content-эндпоинт {base}/videos/{id}/content, требующий
+// Authorization: Bearer (доки routerai.ru «Генерация видео», шаг
+// «Скачивание»). Раньше GenCompleted нёс эту ссылку как remoteUrl
+// («показ сразу по ссылке», V8), а сетевой VideoPlayerController не умеет
+// прикладывать заголовки: его GET без Bearer отвечал 401, плеер не
+// инициализировался — карточка «Не удалось загрузить видео» при живой
+// и оплаченной задаче. Теперь ссылки с авторизационными заголовками
+// скачиваются ДО показа, и GenCompleted несёт ЛОКАЛЬНЫЙ файл
+// (remoteUrl пуст — исторический путь видео, как до V8). Тесты L3:
+//  - L3-T-VIDEO-LOADS — поллинг → completed + байты content →
+//    видео материализуется; карточка с локальным файлом не «failed»;
+//  - L3-T-RETRY-NO-REPOST — retry карточки переинициализирует плеер
+//    без нового POST /videos; резюм после неудачного скачивания
+//    продолжает ТУ ЖЕ задачу (нет нового POST, нет двойной оплаты);
+//  - L3-T-ERROR-STAGE — ошибка называет стадию (скачивание vs задача).
+//
+// R-MEDIA-1-T-VIDEO обновлён под новое поведение: GenCompleted с
+// localPath (а не remoteUrl content-эндпоинта) и без MediaLocalReady.
 
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:video_player/video_player.dart';
 
+// ignore: avoid_relative_lib_imports
+import '../lib/core/generation/active_jobs_store.dart';
 // ignore: avoid_relative_lib_imports
 import '../lib/core/generation/async_job_executor.dart';
 // ignore: avoid_relative_lib_imports
@@ -77,6 +101,8 @@ import '../lib/core/generation/images_api_executor.dart';
 import '../lib/core/generation/parameter_translator.dart';
 // ignore: avoid_relative_lib_imports
 import '../lib/services/chat_service.dart';
+// ignore: avoid_relative_lib_imports
+import '../lib/widgets/video_player_card.dart';
 
 // ---------- перехват HTTP (пакет http и Dio ходят через dart:io) ----------
 
@@ -289,6 +315,76 @@ final Uint8List _mp4Bytes = Uint8List.fromList(<int>[
   for (int i = 0; i < 48; i++) 0x00,
 ]);
 
+/// L3-routerai-video-load: подмена VideoPlayerPlatform для виджет-тестов
+/// карточки видео (тот же приём, что в g1_video_player_test). create может
+/// «упасть» первые [failFirstCreates] раз — имитация неудачной загрузки;
+/// повтор (_retry) переинициализирует плеер, и следующая попытка успешна.
+class _FakeVideoPlatform extends VideoPlayerPlatform {
+  final int failFirstCreates;
+  int createCalls = 0;
+
+  _FakeVideoPlatform({this.failFirstCreates = 0});
+
+  @override
+  Future<void> init() async {}
+
+  @override
+  Future<int> create(DataSource dataSource) async {
+    createCalls++;
+    if (createCalls <= failFirstCreates) {
+      throw Exception('fixture: player init failed');
+    }
+    return 1000 + createCalls;
+  }
+
+  @override
+  Stream<VideoEvent> videoEventsFor(int textureId) {
+    return Stream<VideoEvent>.fromIterable(<VideoEvent>[
+      VideoEvent(
+        eventType: VideoEventType.initialized,
+        duration: const Duration(seconds: 3),
+        width: 640,
+        height: 360,
+      ),
+    ]);
+  }
+
+  @override
+  Future<Duration> position(int textureId) async => Duration.zero;
+
+  @override
+  Widget buildView(int textureId) => const SizedBox.expand();
+
+  @override
+  Future<void> dispose(int textureId) async {}
+
+  @override
+  Future<void> play(int textureId) async {}
+
+  @override
+  Future<void> pause(int textureId) async {}
+
+  @override
+  Future<void> setLooping(int textureId, bool looping) async {}
+
+  @override
+  Future<void> setVolume(int textureId, double volume) async {}
+
+  @override
+  Future<void> setPlaybackSpeed(int textureId, double speed) async {}
+
+  @override
+  Future<void> seekTo(int textureId, Duration position) async {}
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) {
+    // Члены интерфейса других версий video_player: методы завершаются
+    // пустым Future — в проверяемом пути они не вызываются.
+    if (invocation.isMethod) return Future<void>.value();
+    return super.noSuchMethod(invocation);
+  }
+}
+
 Future<List<T>> _drain<T>(Stream<T> s) async {
   final out = <T>[];
   await for (final e in s) {
@@ -485,7 +581,8 @@ void main() {
   });
 
   test('R-MEDIA-1-T-VIDEO: POST /api/v1/videos с плоским телом (duration int), '
-      'опрос GET /videos/{id}, скачивание /content с Authorization',
+      'опрос GET /videos/{id}, скачивание /content с Authorization, '
+      'готовый ролик приходит ЛОКАЛЬНЫМ файлом (L3-routerai-video-load)',
       () async {
     var polls = 0;
     _handler = (req) async {
@@ -580,15 +677,19 @@ void main() {
       isFalse,
     );
 
-    // Готовое видео без прямой ссылки скачивается через /content
-    // с Authorization: Bearer.
+    // L3-routerai-video-load: готовое видео без прямой ссылки скачивается
+    // через /content с Authorization: Bearer и отдаётся в чат ЛОКАЛЬНЫМ
+    // файлом — плееру не передаётся content-ссылка, требующая Bearer.
     final completed = events.whereType<GenCompleted>().toList();
     expect(completed, hasLength(1));
-    expect(completed.single.remoteUrl,
-        contains('/videos/job_routerai_1/content'));
-    final localReady = events.whereType<MediaLocalReady>().toList();
-    expect(localReady, hasLength(1));
-    expect(localReady.single.localPath, isNotEmpty);
+    expect(completed.single.localPath, isNotEmpty);
+    expect(File(completed.single.localPath).lengthSync(), _mp4Bytes.length);
+    expect(completed.single.remoteUrl, isEmpty,
+        reason: 'ссылка content требует Authorization — плееру она '
+            'не отдаётся, чат получает локальный файл');
+    expect(events.whereType<MediaLocalReady>(), isEmpty,
+        reason: 'фоновое донесение MediaLocalReady не нужно: '
+            'файл уже в GenCompleted');
     final contentReqs = _sent
         .where((r) => Uri.parse(r.url).path.endsWith('/content'))
         .toList();
@@ -622,5 +723,302 @@ void main() {
     );
     expect(bodyFrames.containsKey('input_references'), isFalse);
     expect(bodyFrames['frame_images'], isNotNull);
+  });
+
+  test('L3-T-VIDEO-LOADS: поллинг -> completed + байты content -> видео '
+      'материализуется в файл, стоимость не теряется', () async {
+    _handler = (req) async {
+      final path = Uri.parse(req.url).path;
+      if (req.method == 'POST' && path.endsWith('/videos')) {
+        return _StubReply(
+          202,
+          jsonEncode(<String, dynamic>{
+            'id': 'job_l3_loads',
+            'status': 'pending',
+            'polling_url':
+                'https://routerai.ru/api/v1/videos/job_l3_loads',
+          }),
+        );
+      }
+      if (req.method == 'GET' && path.endsWith('/videos/job_l3_loads')) {
+        return _StubReply(
+          200,
+          jsonEncode(<String, dynamic>{
+            'id': 'job_l3_loads',
+            'status': 'completed',
+            'progress': 100,
+            'usage': <String, dynamic>{'cost': 2.5},
+          }),
+        );
+      }
+      if (req.method == 'GET' &&
+          path.endsWith('/videos/job_l3_loads/content')) {
+        return _StubReply(200, _mp4Bytes, headers: const {
+          'content-type': 'video/mp4',
+        });
+      }
+      return _StubReply(404, '{}');
+    };
+
+    final events = await _drain(
+      AsyncJobExecutor().run(const GenerationRequest(
+        baseUrl: 'https://routerai.ru/api/v1',
+        apiKey: 'test-key',
+        model: 'bytedance/seedance-2.0',
+        messages: <Map<String, dynamic>>[
+          <String, dynamic>{'role': 'user', 'content': 'Девушка поднимает поезд'},
+        ],
+        stream: false,
+      )),
+    );
+
+    expect(events.whereType<GenerationFailure>(), isEmpty);
+    final completed = events.whereType<GenCompleted>().toList();
+    expect(completed, hasLength(1));
+    // Видео появляется в чате локальным файлом (карточка не «failed»),
+    // стоимость задачи доходит до GenCompleted.
+    expect(completed.single.localPath, isNotEmpty);
+    expect(completed.single.remoteUrl, isEmpty);
+    expect(completed.single.cost, isNotNull);
+    expect(File(completed.single.localPath).lengthSync(), _mp4Bytes.length);
+  });
+
+  testWidgets('L3-T-VIDEO-LOADS (UI): карточка с локальным файлом '
+      'инициализируется — нет «Не удалось загрузить видео»', (tester) async {
+    final dir = await Directory.systemTemp.createTemp('l3_card');
+    final f = File('${dir.path}/vid_l3_local.mp4');
+    await f.writeAsBytes(_mp4Bytes);
+
+    final original = VideoPlayerPlatform.instance;
+    VideoPlayerPlatform.instance = _FakeVideoPlatform();
+    try {
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(body: VideoPlayerCard(source: f.path)),
+      ));
+      await tester.pump();
+      await tester.pumpAndSettle();
+
+      expect(find.text('Не удалось загрузить видео'), findsNothing,
+          reason: 'локальный файл — источник плеера, карточка не failed');
+      expect(find.byTooltip('Повторить'), findsNothing);
+      expect(find.byTooltip('Скачать'), findsOneWidget);
+    } finally {
+      VideoPlayerPlatform.instance = original;
+    }
+  });
+
+  testWidgets('L3-T-RETRY-NO-REPOST: retry после неудачной загрузки '
+      'переинициализирует плеер БЕЗ нового POST /videos', (tester) async {
+    final platform = _FakeVideoPlatform(failFirstCreates: 1);
+    final original = VideoPlayerPlatform.instance;
+    VideoPlayerPlatform.instance = platform;
+    try {
+      await tester.pumpWidget(const MaterialApp(
+        home: Scaffold(
+          body: VideoPlayerCard(source: '/tmp/l3_retry_video.mp4'),
+        ),
+      ));
+      await tester.pump();
+      await tester.pumpAndSettle();
+
+      // Первая попытка упала: карточка ошибки с кругом «Повторить».
+      expect(find.text('Не удалось загрузить видео'), findsOneWidget);
+      expect(find.byTooltip('Повторить'), findsOneWidget);
+      expect(platform.createCalls, 1);
+      // Нажатие retry — только переинициализация: POST /videos не делается
+      // (нет новой задачи, нет двойной оплаты).
+      await tester.tap(find.byTooltip('Повторить'));
+      await tester.pump();
+      await tester.pumpAndSettle();
+
+      expect(platform.createCalls, 2,
+          reason: 'retry перезапускает initialize() — вторая попытка');
+      expect(find.text('Не удалось загрузить видео'), findsNothing);
+      expect(
+        _sent.where((r) =>
+            r.method == 'POST' &&
+            Uri.parse(r.url).path.endsWith('/videos')),
+        isEmpty,
+        reason: 'retry карточки не создаёт новую задачу у провайдера',
+      );
+    } finally {
+      VideoPlayerPlatform.instance = original;
+    }
+  });
+
+  test('L3-T-RETRY-NO-REPOST (resume): повтор после неудачного скачивания '
+      'продолжает ТУ ЖЕ задачу — без нового POST /videos', () async {
+    var contentCalls = 0;
+    _handler = (req) async {
+      final path = Uri.parse(req.url).path;
+      if (req.method == 'POST' && path.endsWith('/videos')) {
+        return _StubReply(
+          202,
+          jsonEncode(<String, dynamic>{
+            'id': 'job_l3_resume',
+            'status': 'pending',
+            'polling_url':
+                'https://routerai.ru/api/v1/videos/job_l3_resume',
+          }),
+        );
+      }
+      if (req.method == 'GET' && path.endsWith('/videos/job_l3_resume')) {
+        return _StubReply(
+          200,
+          jsonEncode(<String, dynamic>{
+            'id': 'job_l3_resume',
+            'status': 'completed',
+            'progress': 100,
+          }),
+        );
+      }
+      if (req.method == 'GET' &&
+          path.endsWith('/videos/job_l3_resume/content')) {
+        contentCalls++;
+        if (contentCalls == 1) {
+          return _StubReply(401, jsonEncode(<String, dynamic>{
+            'error': <String, dynamic>{'message': 'unauthorized'},
+          }));
+        }
+        return _StubReply(200, _mp4Bytes, headers: const {
+          'content-type': 'video/mp4',
+        });
+      }
+      return _StubReply(404, '{}');
+    };
+
+    final events = await _drain(
+      AsyncJobExecutor().run(const GenerationRequest(
+        baseUrl: 'https://routerai.ru/api/v1',
+        apiKey: 'test-key',
+        model: 'bytedance/seedance-2.0',
+        messages: <Map<String, dynamic>>[
+          <String, dynamic>{'role': 'user', 'content': 'резюм после 401'},
+        ],
+        stream: false,
+      )),
+    );
+    final failures = events.whereType<GenerationFailure>().toList();
+    expect(failures, hasLength(1));
+    expect(failures.single.jobId, 'job_l3_resume');
+
+    // Задача завершена и оплачена: запись СОХРАНЕНА для резюма.
+    final jobs = await ActiveJobsStore.instance.loadAll();
+    expect(jobs.any((r) => r.jobId == 'job_l3_resume'), isTrue);
+
+    // «Повторить»: возобновление ТОЙ ЖЕ задачи — второй POST /videos
+    // не выполняется, повторной оплаты нет.
+    final record = jobs.firstWhere((r) => r.jobId == 'job_l3_resume');
+    final resumeEvents =
+        await _drain(AsyncJobExecutor().resume(record));
+    final completed = resumeEvents.whereType<GenCompleted>().toList();
+    expect(completed, hasLength(1));
+    expect(completed.single.localPath, isNotEmpty);
+
+    final posts = _sent.where((r) => r.method == 'POST').toList();
+    expect(posts, hasLength(1),
+        reason: 'нового POST /videos нет: задача не пересоздаётся');
+    final jobsAfter = await ActiveJobsStore.instance.loadAll();
+    expect(jobsAfter.any((r) => r.jobId == 'job_l3_resume'), isFalse,
+        reason: 'успешное скачивание снимает запись задачи');
+  });
+
+  test('L3-T-ERROR-STAGE: ошибка называет стадию — скачивание vs задача',
+      () async {
+    // 1) Скачивание content падает (401) — стадия «загрузка файла».
+    _handler = (req) async {
+      final path = Uri.parse(req.url).path;
+      if (req.method == 'POST' && path.endsWith('/videos')) {
+        return _StubReply(
+          202,
+          jsonEncode(<String, dynamic>{
+            'id': 'job_l3_stage_1',
+            'status': 'pending',
+          }),
+        );
+      }
+      if (req.method == 'GET' && path.endsWith('/videos/job_l3_stage_1')) {
+        return _StubReply(
+          200,
+          jsonEncode(<String, dynamic>{
+            'id': 'job_l3_stage_1',
+            'status': 'completed',
+            'progress': 100,
+          }),
+        );
+      }
+      if (req.method == 'GET' &&
+          path.endsWith('/videos/job_l3_stage_1/content')) {
+        return _StubReply(401, jsonEncode(<String, dynamic>{
+          'error': <String, dynamic>{'message': 'unauthorized'},
+        }));
+      }
+      return _StubReply(404, '{}');
+    };
+    final events1 = await _drain(
+      AsyncJobExecutor().run(const GenerationRequest(
+        baseUrl: 'https://routerai.ru/api/v1',
+        apiKey: 'test-key',
+        model: 'bytedance/seedance-2.0',
+        messages: <Map<String, dynamic>>[
+          <String, dynamic>{'role': 'user', 'content': 'стадия скачивания'},
+        ],
+        stream: false,
+      )),
+    );
+    final failures1 = events1.whereType<GenerationFailure>().toList();
+    expect(failures1, hasLength(1));
+    expect(failures1.single.error.message, contains('скачать готовое видео'));
+    expect(failures1.single.error.message, contains('загрузка файла'));
+    expect(failures1.single.error.message, contains('HTTP 401'));
+    expect(failures1.single.jobId, 'job_l3_stage_1',
+        reason: 'повтор может доскачать готовый ролик той же задачи');
+    final jobs1 = await ActiveJobsStore.instance.loadAll();
+    expect(jobs1.any((r) => r.jobId == 'job_l3_stage_1'), isTrue);
+
+    // 2) Задача упала на сервере — стадия «задача», без «скачать».
+    _handler = (req) async {
+      final path = Uri.parse(req.url).path;
+      if (req.method == 'POST' && path.endsWith('/videos')) {
+        return _StubReply(
+          202,
+          jsonEncode(<String, dynamic>{
+            'id': 'job_l3_stage_2',
+            'status': 'pending',
+          }),
+        );
+      }
+      if (req.method == 'GET' && path.endsWith('/videos/job_l3_stage_2')) {
+        return _StubReply(
+          200,
+          jsonEncode(<String, dynamic>{
+            'id': 'job_l3_stage_2',
+            'status': 'failed',
+            'error': <String, dynamic>{
+              'message': 'content policy violation',
+            },
+          }),
+        );
+      }
+      return _StubReply(404, '{}');
+    };
+    final events2 = await _drain(
+      AsyncJobExecutor().run(const GenerationRequest(
+        baseUrl: 'https://routerai.ru/api/v1',
+        apiKey: 'test-key',
+        model: 'bytedance/seedance-2.0',
+        messages: <Map<String, dynamic>>[
+          <String, dynamic>{'role': 'user', 'content': 'стадия задачи'},
+        ],
+        stream: false,
+      )),
+    );
+    final failures2 = events2.whereType<GenerationFailure>().toList();
+    expect(failures2, hasLength(1));
+    expect(failures2.single.error.message,
+        isNot(contains('скачать готовое видео')),
+        reason: 'ошибка задачи не называется стадией скачивания');
+    expect(failures2.single.error.message.toLowerCase(),
+        contains('policy'));
   });
 }
