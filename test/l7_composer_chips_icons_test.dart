@@ -31,10 +31,18 @@ final Key _scrollKey = const ValueKey('l7_chips_scroll');
 
 /// Видео-модель с ОЧЕНЬ многими чипсами (пропорции + длительности +
 /// разрешения + качества) — как Seedance/видео-модели каталога.
+///
+/// L7-composer-chips-icons-heal1 (лог CI run 47947850363, шаг 9 Analyze
+/// Code, error 35:10 missing_required_argument): конструктор
+/// ActiveModelCapabilities требует именованный `normalizedId` — его же
+/// читает AdaptiveChatInputBar (_loadOverrideForCurrentModel,
+/// didUpdateWidget). Добавлен со значением modelId этого хелпера;
+/// проверяемое поведение тестов не менялось.
 ActiveModelCapabilities _videoCapsWithManyChips() {
   return ActiveModelCapabilities(
     kind: ActiveModelKind.video,
     modelId: 'polza/test-video-model',
+    normalizedId: 'polza/test-video-model',
     params: ModelParameters(
       aspectRatios: const <String>[
         '16:9', '9:16', '1:1', '4:3', '3:4', '21:9', '2:3', '3:2',
@@ -146,9 +154,11 @@ void main() {
     await tester.pump(const Duration(milliseconds: 200));
 
     // ...и прокрутка НЕ убирает клавиатуру: фокус поля сохранён.
+    // L7-composer-chips-icons-heal1 (warning 151:27): геттер
+    // EditableText.focusNode не nullable — «!» снят.
     final field = tester.widget<EditableText>(
         find.byType(EditableText).first);
-    expect(field.focusNode!.hasFocus, isTrue);
+    expect(field.focusNode.hasFocus, isTrue);
 
     // Панель при наборе ниже, чем в спокойном состоянии: чат виден.
     expect(_panelHeight(tester), lessThan(beforePanel));
