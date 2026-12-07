@@ -217,16 +217,206 @@ Future<String> _mediaKindForRepair(String jobId) async {
 /// ActiveJobsStore, БЕЗ нового POST /v1/media и без новой оплаты.
 /// Используется кнопкой «Повторить» на карточке ожидания и живыми
 /// тестами I2-T-*. События применяются через handleRestoredJobEvent.
+///
+/// L4-routerai-image-restore: для прерванного синхронного запроса
+/// картинки RouterAI (kind 'image_sync') ополлить нечего — записи у
+/// провайдера нет. Такая запись переадресуется явному «Повторить»
+/// ([retryInterruptedSyncImage]): РОВНО ОДИН новый POST /images по
+/// сохранённым данным, только по инициативе пользователя.
 Future<void> resumePendingJobById(String jobId) async {
   final id = jobId.trim();
   if (id.isEmpty) return;
-  // Задача уже опрашивается в текущем процессе — второй поллер не
-  // запускаем (тот же принцип, что и у restorePendingJobs).
+  // Задача уже опрашивается/исполняется в текущем процессе — второй
+  // исполнитель не запускаем (тот же принцип, что и у
+  // restorePendingJobs; для L4 это и защита от второго POST при
+  // повторном тапе «Повторить» во время уже идущего повтора).
   if (AsyncJobExecutor.isJobActive(id) || ImagesApiExecutor.isJobActive(id)) {
+    return;
+  }
+  // L4-routerai-image-restore: прерванный синхронный запрос картинки
+  // (kind 'image_sync') — переадресация явному «Повторить».
+  if (await _isImageSyncJob(id)) {
+    await retryInterruptedSyncImage(id);
     return;
   }
   await for (final ev in _genService.resumeJob(id)) {
     await handleRestoredJobEvent(ev);
+  }
+}
+
+/// L4-routerai-image-restore: есть ли в [ActiveJobsStore] запись
+/// kind 'image_sync' с идентификатором [jobId]. false — записи нет
+/// (выполнена/стёрта) либо она другого вида.
+Future<bool> _isImageSyncJob(String jobId) async {
+  final id = jobId.trim();
+  if (id.isEmpty) return false;
+  try {
+    for (final r in await ActiveJobsStore.instance.loadAll()) {
+      if (r.jobId.trim() == id) {
+        return r.kind == AsyncJobRecord.kindImageSync;
+      }
+    }
+  } catch (_) {
+    // Хранилище недоступно — считаем, что записи нет.
+  }
+  return false;
+}
+
+// ---------- L4-routerai-image-restore: прерванный синхронный запрос ----------
+
+/// Имя карточки ожидания прерванного синхронного запроса генерации
+/// изображения (L4-routerai-image-restore): честное терминальное
+/// состояние вместо вечного «Создание изображения…». На карточке
+/// доступна явная кнопка «Повторить» (onResumePendingJob ->
+/// resumePendingJobById -> retryInterruptedSyncImage).
+const String kInterruptedImagePendingName = 'Генерация прервана';
+
+/// Холодный старт: ремонт прерванных синхронных запросов картинок
+/// RouterAI (kind 'image_sync' в [ActiveJobsStore]).
+///
+/// Вызывается при старте чата ДО запуска восстановления асинхронных
+/// задач ([GenerationService.restorePendingJobs] записи 'image_sync'
+/// пропускает — ополлить нечего):
+///  * карточка ожидания прерванного запроса переименовывается в
+///    «Генерация прервана» ([kInterruptedImagePendingName]) — промпт
+///    виден в сообщении запроса, генерация не исчезает молча, явный
+///    «Повторить» доступен;
+///  * устаревшие записи (старше 24 часов) выбрасываются из хранилища —
+///    воскрешать нечего, карточка остаётся честно прерванной;
+///  * НИ ОДНОГО запроса провайдеру холодный старт не отправляет:
+///    новый POST /images возможен только по явному «Повторить»
+///    ([retryInterruptedSyncImage]).
+Future<void> restoreInterruptedSyncImages() async {
+  List<AsyncJobRecord> records;
+  try {
+    records = await ActiveJobsStore.instance.loadAll();
+  } catch (_) {
+    return;
+  }
+  for (final rec in records) {
+    if (rec.kind != AsyncJobRecord.kindImageSync) continue;
+    final id = rec.jobId.trim();
+    if (id.isEmpty) continue;
+    // Устаревшая запись (> 24 ч) выбрасывается: задача у провайдера
+    // не существует, после такого простоя повтор бессмыслен.
+    if (DateTime.now().difference(rec.createdAt) >
+        const Duration(hours: 24)) {
+      await ActiveJobsStore.instance.remove(id);
+    }
+    // Карточка ожидания получает честное имя «Генерация прервана».
+    // Идентификатор (jobId) сохраняется: по нему явный «Повторить»
+    // найдёт запись и отправит новый запрос.
+    var touchedAny = false;
+    for (final chat in store.chats) {
+      var chatChanged = false;
+      for (final m in chat.messages) {
+        for (int i = 0; i < m.parts.length; i++) {
+          final p = m.parts[i];
+          if (p is PendingPart &&
+              p.jobId.trim() == id &&
+              p.name != kInterruptedImagePendingName) {
+            m.parts[i] = PendingPart(
+              name: kInterruptedImagePendingName,
+              jobId: p.jobId,
+              indeterminate: true,
+            );
+            chatChanged = true;
+          }
+        }
+      }
+      if (chatChanged) {
+        store.touch(chat);
+        touchedAny = true;
+      }
+    }
+    if (touchedAny) await store.save();
+  }
+}
+
+/// Явный «Повторить» на карточке «Генерация прервана»
+/// (L4-routerai-image-restore): отправляет РОВНО ОДИН новый синхронный
+/// POST /images по сохранённым данным записи (адрес, ключ, модель,
+/// промпт, параметры) и стирает запись ДО отправки — повторный тап и
+/// перезапуск приложения больше не увидят «ожидающего» запроса, второй
+/// POST возможен только по новой инициативе пользователя.
+///
+/// При успехе карточка ожидания заменяется ImagePart (фактическая
+/// стоимость — из usage ответа), jobId снимка запроса очищается:
+/// последующий «Повторить запрос» создаст новую генерацию, а не
+/// попытается адресовать несуществующий идентификатор. При ошибке
+/// карточка честно превращается в карточку ошибки.
+///
+/// Исполнитель переиспользует ТОТ ЖЕ локальный идентификатор in-flight
+/// записи (ImagesApiExecutor.syncJobId == jobId карточки): если
+/// приложение убить во время повторного запроса, холодный старт снова
+/// найдёт запись по тому же идентификатору и карточка останется
+/// ремонтопригодной.
+///
+/// Вызов по уже выполненному/стёртому идентификатору — бездействие:
+/// ни одного нового запроса.
+Future<void> retryInterruptedSyncImage(String jobId) async {
+  final id = jobId.trim();
+  if (id.isEmpty) return;
+  AsyncJobRecord? found;
+  try {
+    for (final r in await ActiveJobsStore.instance.loadAll()) {
+      if (r.jobId.trim() == id) {
+        found = r;
+        break;
+      }
+    }
+  } catch (_) {}
+  final record = found;
+  if (record == null ||
+      record.kind != AsyncJobRecord.kindImageSync ||
+      record.baseUrl.trim().isEmpty ||
+      record.apiKey.trim().isEmpty ||
+      record.model.trim().isEmpty) {
+    return;
+  }
+  // Запись стирается ДО отправки нового запроса (спека L4: «запись
+  // стирается при повторе»). Исполнитель ниже создаст свежую in-flight
+  // запись под тем же идентификатором — она описывает уже НОВЫЙ запрос.
+  await ActiveJobsStore.instance.remove(id);
+  final executor = ImagesApiExecutor(syncJobId: id);
+  final request = GenerationRequest(
+    baseUrl: record.baseUrl,
+    apiKey: record.apiKey,
+    model: record.model,
+    messages: <Map<String, dynamic>>[
+      <String, dynamic>{'role': 'user', 'content': record.prompt},
+    ],
+    stream: false,
+    parameters: Map<String, dynamic>.of(record.parameters),
+    routeHint: ModelTypes.image,
+  );
+  await for (final ev in executor.run(request)) {
+    if (ev is GenCompleted) {
+      // Завершение адресуется СТАРЫМ идентификатором (он же — идентификатор
+      // карточки и снимка): карточка заменяется ImagePart, jobId снимка
+      // очищается. Фактическая стоимость — из usage ответа.
+      await handleRestoredJobEvent(GenCompleted(
+        jobId: id,
+        localPath: ev.localPath,
+        remoteUrl: ev.remoteUrl,
+        cost: ev.cost,
+        kind: AsyncJobRecord.kindImage,
+      ));
+    } else if (ev is GenerationFailure) {
+      // Ошибка повтора доходит до карточки: jobId события пуст у
+      // ошибок ДО привязки к идентификатору — адресуем старым.
+      await handleRestoredJobEvent(
+        ev.jobId.trim().isEmpty
+            ? GenerationFailure(ev.error, jobId: id)
+            : ev,
+      );
+    } else if (ev is GenProgress) {
+      // Прогресс нового запроса адресуется той же карточке
+      // (идентификатор сохранён) — применение безопасно.
+      await handleRestoredJobEvent(ev);
+    }
+    // GenerationDelta повтора (markdown-ссылка) не добавляется в чат:
+    // результат уже доставлен ImagePart-ом, дубля не должно быть.
   }
 }
 
@@ -238,6 +428,11 @@ Future<void> resumePendingJobById(String jobId) async {
 /// I2-image-restore-chat: итерация идёт по ВСЕМ записям [ActiveJobsStore]
 /// (видео и картинки, у картинок — собственный реестр исполнителя);
 /// ремонт карточки выполняется с учётом вида задачи.
+///
+/// L4-routerai-image-restore: записи kind 'image_sync' (прерванные
+/// синхронные запросы картинок) здесь пропускаются — поллить нечего,
+/// карточка уже носит честное имя «Генерация прервана» с явным
+/// «Повторить», а вид задачи «видео» таким записям не назначается.
 ///
 /// Для каждой записи [ActiveJobsStore], которая сейчас НЕ опрашивается
 /// живым исполнителем ([AsyncJobExecutor.isJobActive]):
@@ -261,6 +456,9 @@ Future<void> resumePendingVideoJobsOnForeground() async {
   for (final record in jobs) {
     final id = record.jobId.trim();
     if (id.isEmpty) continue;
+    // L4-routerai-image-restore: прерванный синхронный запрос картинки
+    // не ремонтируется как видео — он адресуется явному «Повторить».
+    if (record.kind == AsyncJobRecord.kindImageSync) continue;
     // Задача уже опрашивается в текущем процессе — второй поллер не
     // запускаем (V7-1: V7-T-NO-DOUBLE-POLLER).
     if (AsyncJobExecutor.isJobActive(id)) continue;
@@ -929,6 +1127,13 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     // из ActiveJobsStore.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || _restoreSub != null) return;
+      // L4-routerai-image-restore: прерванные синхронные запросы картинок
+      // RouterAI (kind 'image_sync') ремонтируются ДО запуска
+      // восстановления асинхронных задач: карточки ожидания получают
+      // честное имя «Генерация прервана» с явным «Повторить», устаревшие
+      // записи (> 24 ч) выбрасываются. Холодный старт сам по себе НЕ
+      // переотправляет ни одного запроса (L4-T-NO-SILENT-RESEND).
+      unawaited(restoreInterruptedSyncImages());
       startRestoreSubscription();
     });
     // Контроллер возможностей активной модели: параметры, vision, reasoning.
@@ -1049,6 +1254,11 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   /// ожидания. Продолжает опрос ТОЙ ЖЕ задачи через
   /// [resumePendingJobById] — без нового POST /v1/media и без новой
   /// оплаты. События применяются к чату так же, как при восстановлении.
+  ///
+  /// L4-routerai-image-restore: для прерванного синхронного запроса
+  /// картинки RouterAI (kind 'image_sync') resumePendingJobById
+  /// переадресует вызов retryInterruptedSyncImage — новый POST /images
+  /// только по явной инициативе пользователя.
   Future<void> _resumePendingJobById(String jobId) async {
     if (_streaming) return;
     setState(() => _streaming = true);

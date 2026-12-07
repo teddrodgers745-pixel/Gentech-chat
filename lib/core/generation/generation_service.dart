@@ -184,6 +184,12 @@ class GenerationService {
   /// сервере задачи из хранилища удаляются при фатальной ошибке — живой
   /// записи не остается, и повтор честно создаёт новую задачу.
   /// null — задачи не найдено.
+  ///
+  /// L4-routerai-image-restore: записи kind == 'image_sync' живыми
+  /// задачами провайдера НЕ являются (это локальный идентификатор
+  /// прерванного синхронного запроса) — здесь они пропускаются:
+  /// «повтор» обязан создать НОВУЮ генерацию, а не попытаться ополлить
+  /// несуществующий у провайдера идентификатор.
   Future<String?> findLiveJobId({
     required String model,
     required String prompt,
@@ -194,6 +200,7 @@ class GenerationService {
     try {
       final jobs = await ActiveJobsStore.instance.loadAll();
       for (final r in jobs) {
+        if (r.kind == AsyncJobRecord.kindImageSync) continue;
         if (r.model.trim() == m && r.prompt.trim() == p) {
           final id = r.jobId.trim();
           if (id.isNotEmpty) return id;

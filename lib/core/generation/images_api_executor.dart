@@ -107,6 +107,15 @@ class ImagesApiExecutor extends GenerationExecutor {
   /// POST не выполняется, исполнитель сразу переходит к опросу.
   final String? resumeJobId;
 
+  /// L4-fix-build: локальный идентификатор in-flight записи синхронного
+  /// запроса картинки, который нужно ПЕРЕИСПОЛЬЗОВАТЬ вместо нового
+  /// 'imgsync-...'. Задаётся явным «Повторить» прерванного запроса
+  /// (retryInterruptedSyncImage в чате): карточка в чате привязана к
+  /// этому идентификатору, и если приложение убить во время повторного
+  /// запроса, холодный старт снова найдёт запись по тому же
+  /// идентификатору. null/пусто — генерируется новый идентификатор.
+  final String? syncJobId;
+
   static const Duration _timeout = Duration(seconds: 180);
   static const Duration _pollInterval = Duration(seconds: 4);
   static const int _maxPollAttempts = 90;
@@ -177,7 +186,11 @@ class ImagesApiExecutor extends GenerationExecutor {
 
   Dio? _dio;
 
-  ImagesApiExecutor({this.aspectRatio = '1:1', this.resumeJobId});
+  ImagesApiExecutor({
+    this.aspectRatio = '1:1',
+    this.resumeJobId,
+    this.syncJobId,
+  });
 
   /// Размер холста для пропорции; неизвестные значения -> квадрат.
   static String sizeForRatio(String ratio) {
@@ -276,7 +289,12 @@ class ImagesApiExecutor extends GenerationExecutor {
         // запрос по инициативе пользователя). Перезапуск сам по себе
         // запрос не переотправляет.
         if (base.toLowerCase().contains('routerai.ru')) {
-          final syncId = _newSyncJobId();
+          // L4-fix-build: явный «Повторить» (retryInterruptedSyncImage)
+          // переиспользует ТОТ ЖЕ локальный идентификатор in-flight
+          // записи, под которым карточка уже привязана в чате; обычный
+          // запрос получает новый 'imgsync-...'.
+          final reuse = (syncJobId ?? '').trim();
+          final syncId = reuse.isNotEmpty ? reuse : _newSyncJobId();
           _syncJobId = syncId;
           _jobId = syncId;
           _active[_jobId] = this;
