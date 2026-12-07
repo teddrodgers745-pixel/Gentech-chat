@@ -937,6 +937,34 @@ void _clearJobIdInSnapshot(String jobId) {
   }
 }
 
+// ---------- L6a-perchat-model-restore: модель чата ----------
+
+/// L6a-perchat-model-restore: восстанавливает активную модель приложения
+/// по модели, записанной в чате ([Chat.modelId]). Публичная точка входа:
+/// вызывается из `_ChatScreenState` при открытии чата из истории
+/// (HistoryDrawer.onChatOpening) и живыми тестами L6a-T-*.
+///
+/// Модель применяется через тот же путь, что и выбор модели в шторке
+/// «Быстрый доступ» — [ActiveModelController.setModel] (PresetStore —
+/// единственный источник истины), поэтому шапка быстрого доступа,
+/// чипы/параметры панели ввода и тип модели обновляются той же
+/// реактивной цепочкой (каталог — источник правды).
+///
+/// true — активная модель сменилась на модель чата. false — чат без
+/// модели ('' — старые чаты до появления поля и новые: миграция,
+/// текущая глобальная модель сохраняется, НИЧЕГО не меняется) либо
+/// модель чата уже активна.
+Future<bool> applyChatModel(
+  Chat chat,
+  ActiveModelController activeModel,
+) async {
+  final id = chat.modelId.trim();
+  if (id.isEmpty) return false;
+  if (id == effectiveConfig().model.trim()) return false;
+  await activeModel.setModel(id);
+  return true;
+}
+
 // ---------- экран чата ----------
 
 class ChatScreen extends StatefulWidget {
@@ -1287,6 +1315,58 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       await resumePendingJobById(jobId);
     } finally {
       if (mounted) setState(() => _streaming = false);
+    }
+  }
+
+  // ---------- L6a-perchat-model-restore: модель чата ----------
+
+  /// Чат, в который пойдёт генерация, с записанной активной моделью.
+  /// L6a: модель фиксируется на чате при КАЖДОМ использовании —
+  /// открытие чата из истории восстанавливает модель этого чата.
+  Chat _chatForGeneration() {
+    final chat = store.current ?? store.createChat();
+    final model = effectiveConfig().model.trim();
+    if (model.isNotEmpty && chat.modelId.trim() != model) {
+      chat.modelId = model;
+      store.touch(chat);
+      unawaited(store.save());
+    }
+    return chat;
+  }
+
+  /// L6a: фиксирует текущую активную модель на чате (новый чат либо
+  /// миграция старого чата без поля модели — текущая глобальная модель
+  /// становится моделью чата). null — чата ещё нет (ленивое создание),
+  /// фиксировать не на чем.
+  void _recordChatModel(Chat? chat) {
+    final c = chat;
+    if (c == null) return;
+    final model = effectiveConfig().model.trim();
+    if (model.isEmpty || c.modelId.trim() == model) return;
+    c.modelId = model;
+    store.touch(c);
+    unawaited(store.save());
+  }
+
+  /// L6a: чат активирован (открыт из истории либо создан). Чат с моделью
+  /// ('' отсутствует) — активная модель восстанавливается в модель
+  /// чата (шапка быстрого доступа, чипы и параметры панели следуют за
+  /// ней через ту же реактивную цепочку PresetStore → контроллер).
+  /// Чат без модели ('' — новые и старые чаты) — на него фиксируется
+  /// текущая активная модель (миграция), активная модель не меняется.
+  Future<void> _onChatActivated(Chat chat) async {
+    final id = chat.modelId.trim();
+    if (id.isEmpty) {
+      _recordChatModel(chat);
+      return;
+    }
+    if (id == effectiveConfig().model.trim()) return;
+    try {
+      await applyChatModel(chat, _activeModel);
+    } catch (_) {
+      // Каталог/хранилище недоступны — модель чата не восстанавливается,
+      // чат остаётся на текущей модели (без падения).
+      return;
     }
   }
 
@@ -1716,7 +1796,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     }
     if (!mounted) return;
 
-    final chat = store.current ?? store.createChat();
+    // L6a: чат получает активную модель — переход в этот чат из истории
+    // восстановит её.
+    final chat = _chatForGeneration();
     final shown = txt.isEmpty
         ? 'Вложения: ${picked.map((f) => f.name).join(', ')}'
         : txt;
@@ -1883,7 +1965,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       _snack('Опишите изображение');
       return;
     }
-    final chat = store.current ?? store.createChat();
+    // L6a: чат получает активную модель (Flux Klein и т.п.) — переход
+    // в этот чат из истории восстановит её.
+    final chat = _chatForGeneration();
     final cfg = effectiveConfig();
     final modelId = cfg.model.trim();
     final ratio = _aspectRatio.trim();
@@ -2137,7 +2221,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       _snack('Опишите видео');
       return;
     }
-    final chat = store.current ?? store.createChat();
+    // L6a: чат получает активную модель — переход в этот чат из истории
+    // восстановит её.
+    final chat = _chatForGeneration();
     final cfg = effectiveConfig();
     final modelId = cfg.model.trim();
     final ratio = _aspectRatio.trim();
@@ -2416,7 +2502,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       _snack('Введите текст для озвучки');
       return;
     }
-    final chat = store.current ?? store.createChat();
+    // L6a: чат получает активную модель — переход в этот чат из истории
+    // восстановит её.
+    final chat = _chatForGeneration();
     final cfg = effectiveConfig();
     final modelId = cfg.model.trim();
     // Прикреплённые готовые вложения (образец клонирования голоса)
@@ -2611,7 +2699,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     }
     if (!mounted) return;
 
-    final chat = store.current ?? store.createChat();
+    // L6a: чат получает активную модель — переход в этот чат из истории
+    // восстановит её.
+    final chat = _chatForGeneration();
     final cfg = effectiveConfig();
     final modelId = cfg.model.trim();
     final shown = txt.isEmpty
@@ -2826,7 +2916,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
 
   /// Добавляет в чат сообщение-ошибку для ErrorBubble.
   Future<void> _addGenErrorBubble(String text) async {
-    final chat = store.current ?? store.createChat();
+    // L6a: и карточка ошибки фиксирует активную модель на чате —
+    // переход в чат с ошибкой восстановит модель того запроса.
+    final chat = _chatForGeneration();
     chat.messages.add(ChatMessage(
       id: newId(),
       role: 'assistant',
@@ -3530,6 +3622,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                     ? null
                     : () {
                         store.startNew();
+                        // L6a: новый чат (если создан лениво) фиксирует
+                        // текущую активную модель как модель этого чата.
+                        _recordChatModel(store.current);
                         _opened();
                       },
               ),
@@ -3552,7 +3647,15 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
               ),
             ],
           ),
-          drawer: HistoryDrawer(enabled: !_streaming, onOpened: _opened),
+          drawer: HistoryDrawer(
+            enabled: !_streaming,
+            onOpened: _opened,
+            // L6a-perchat-model-restore: открытие чата из истории
+            // восстанавливает модель этого чата (шапка быстрого доступа,
+            // чипы и параметры панели следуют за ней сразу, без лишнего
+            // тапа); новый/старый чат без модели фиксирует текущую.
+            onChatOpening: (chat) => unawaited(_onChatActivated(chat)),
+          ),
           body: SafeArea(
             child: Column(
               children: [
@@ -3768,7 +3871,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                     ),
                 ],
               ),
-            ],
+            ),
           ),
         ),
       ),

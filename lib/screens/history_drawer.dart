@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../app_state.dart';
 import '../core/utils/currency_format.dart';
 import '../features/gallery/artifacts_gallery_screen.dart';
+import '../models/chat.dart';
 
 class HistoryDrawer extends StatelessWidget {
   /// false во время генерации ответа: переключать чаты нельзя.
@@ -13,7 +14,20 @@ class HistoryDrawer extends StatelessWidget {
   /// Вызывается после открытия или создания чата (прокрутка вниз и т.п.).
   final VoidCallback onOpened;
 
-  const HistoryDrawer({super.key, required this.enabled, required this.onOpened});
+  /// L6a-perchat-model-restore: вызывается ПЕРЕД активацией чата
+  /// (открытие пункта истории либо создание нового чата) с чатом,
+  /// который станет текущим. Владелец шторки (ChatScreen)
+  /// восстанавливает по чату его модель (см. applyChatModel) либо
+  /// фиксирует на новом/старом чате текущую активную модель. null —
+  /// прежнее поведение (только store.open/startNew).
+  final void Function(Chat chat)? onChatOpening;
+
+  const HistoryDrawer({
+    super.key,
+    required this.enabled,
+    required this.onOpened,
+    this.onChatOpening,
+  });
 
   String _fmt(DateTime d) {
     String two(int n) => n.toString().padLeft(2, '0');
@@ -71,6 +85,10 @@ class HistoryDrawer extends StatelessWidget {
                   enabled: enabled,
                   onTap: () {
                     store.startNew();
+                    // L6a: новый чат (если создан лениво) фиксирует
+                    // текущую активную модель как модель этого чата.
+                    final current = store.current;
+                    if (current != null) onChatOpening?.call(current);
                     Navigator.pop(context);
                     onOpened();
                   },
@@ -154,6 +172,13 @@ class HistoryDrawer extends StatelessWidget {
                                 ),
                                 onTap: enabled
                                     ? () {
+                                        // L6a: модель чата
+                                        // восстанавливается ДО
+                                        // активации — шапка быстрого
+                                        // доступа и панель ввода
+                                        // показывают модель этого
+                                        // чата сразу после перехода.
+                                        onChatOpening?.call(c);
                                         store.open(c);
                                         Navigator.pop(context);
                                         onOpened();

@@ -9,6 +9,13 @@ class Chat {
   final DateTime createdAt;
   final List<ChatMessage> messages;
 
+  /// L6a-perchat-model-restore: модель, с которой в этом чате шла
+  /// последняя генерация. '' — чат создан до появления поля (миграция)
+  /// либо ещё не использовался: при открытии такого чата активная
+  /// модель НЕ меняется (текущая глобальная модель сохраняется), а на
+  /// сам чат фиксируется текущая активная модель при его активации.
+  String modelId;
+
   /// Суммарная стоимость генераций в этом чате, в рублях: прибавляются
   /// только известные рублёвые списания (cost_rub либо явно RUB), суммы
   /// неизвестной валюты не переводятся наугад. Прибавляется при
@@ -21,6 +28,7 @@ class Chat {
     DateTime? updatedAt,
     DateTime? createdAt,
     List<ChatMessage>? messages,
+    this.modelId = '',
     this.totalCost = 0,
   })  : updatedAt = updatedAt ?? DateTime.now(),
         createdAt = createdAt ?? DateTime.now(),
@@ -31,6 +39,7 @@ class Chat {
         'title': title,
         'updatedAt': updatedAt.toIso8601String(),
         'createdAt': createdAt.toIso8601String(),
+        'modelId': modelId,
         'totalCost': totalCost,
         'messages': messages.map((m) => m.toJson()).toList(),
       };
@@ -40,6 +49,10 @@ class Chat {
         title: (j['title'] as String?) ?? 'Новый чат',
         updatedAt: DateTime.tryParse((j['updatedAt'] as String?) ?? '') ?? DateTime.now(),
         createdAt: DateTime.tryParse((j['createdAt'] as String?) ?? '') ?? DateTime.now(),
+        // Миграция (L6a): чаты, сохранённые до появления поля модели,
+        // читаются без падения и получают пустую модель — активная
+        // модель при их открытии сохраняется.
+        modelId: (j['modelId'] as String?) ?? '',
         totalCost: (j['totalCost'] as num?)?.toDouble() ?? 0,
         messages: ((j['messages'] as List?) ?? [])
             .map((e) => ChatMessage.fromJson(Map<String, dynamic>.from(e as Map)))
