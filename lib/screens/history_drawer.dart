@@ -3,9 +3,308 @@
 import 'package:flutter/material.dart';
 
 import '../app_state.dart';
+import '../core/models/message_part.dart';
 import '../core/utils/currency_format.dart';
 import '../features/gallery/artifacts_gallery_screen.dart';
 import '../models/chat.dart';
+
+/// Тип чата для иконки в истории (L6b): текст / картинка / видео / аудио.
+enum ChatKind { text, image, video, audio }
+
+/// Раздел истории (L6b): заголовок периода и чаты этого периода.
+class HistorySection {
+  final String label;
+  final List<Chat> chats;
+  const HistorySection(this.label, this.chats);
+}
+
+/// Диалог подтверждения удаления чата. Используется и свайпом,
+/// и long-press меню — подтверждение обязательно (L6b).
+Future<bool> confirmDeleteChat(BuildContext context, String title) async {
+  final ok = await showDialog<bool>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      title: const Text('Удалить чат?'),
+      content: Text(title, maxLines: 2, overflow: TextOverflow.ellipsis),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(ctx, false),
+          child: const Text('Отмена'),
+        ),
+        TextButton(
+          onPressed: () => Navigator.pop(ctx, true),
+          child: const Text('Удалить'),
+        ),
+      ],
+    ),
+  );
+  return ok ?? false;
+}
+
+/// Плитка-действие истории («Новый чат», «Галерея»): выделенный стиль
+/// (заливка + рамка в цвет акцента), визуально отличающийся от
+/// обычных строк чатов (L6b-T-HIGHLIGHT).
+class HistoryActionTile extends StatelessWidget {
+  /// Ключ ставится на внутренний контейнер с выделением — по нему
+  /// тест читает декорацию.
+  final Key containerKey;
+  final IconData icon;
+  final String title;
+  final String? subtitle;
+  final bool enabled;
+  final VoidCallback onTap;
+  final Color accent;
+  final Color muted;
+
+  const HistoryActionTile({
+    required this.containerKey,
+    required this.icon,
+    required this.title,
+    required this.onTap,
+    required this.accent,
+    required this.muted,
+    this.subtitle,
+    this.enabled = true,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      key: containerKey,
+      margin: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: accent.withOpacity(0.08),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: accent.withOpacity(0.35)),
+      ),
+      child: ListTile(
+        leading: Icon(icon, color: accent),
+        title: Text(
+          title,
+          style: TextStyle(fontWeight: FontWeight.w600, color: accent),
+        ),
+        subtitle: subtitle == null
+            ? null
+            : Text(
+                subtitle!,
+                style: TextStyle(color: muted, fontSize: 12),
+              ),
+        enabled: enabled,
+        onTap: onTap,
+      ),
+    );
+  }
+}
+
+/// Список чатов истории: группировка по периодам, иконка типа слева,
+/// без дат справа, удаление свайпом и через long-press меню (L6b).
+class HistoryChatList extends StatelessWidget {
+  final List<Chat> chats;
+  final Chat? currentChat;
+  final bool enabled;
+
+  /// Показывать ли «≈ стоимость» в подстроке строки чата.
+  final bool showCost;
+  final String currency;
+
+  final Color? selectedColor;
+  final Color? subtitleColor;
+  final Color? headerColor;
+
+  final ValueChanged<Chat> onOpen;
+  final ValueChanged<Chat> onDelete;
+
+  const HistoryChatList({
+    super.key,
+    required this.chats,
+    required this.onOpen,
+    required this.onDelete,
+    this.currentChat,
+    this.enabled = true,
+    this.showCost = false,
+    this.currency = 'RUB',
+    this.selectedColor,
+    this.subtitleColor,
+    this.headerColor,
+  });
+
+  static bool _hasAny(String value, List<String> keys) {
+    for (final k in keys) {
+      if (value.contains(k)) return true;
+    }
+    return false;
+  }
+
+  /// Тип чата: сначала по сохранённой модели чата (L6a), когда она
+  /// есть и опознаётся; иначе — по содержимому чата (части сообщений
+  /// и маршрут исходной генерации).
+  static ChatKind kindOf(Chat c) {
+    final m = c.modelId.toLowerCase();
+    if (m.isNotEmpty) {
+      if (_hasAny(m, const <String>[
+        'video', 'seedance', 'veo', 'sora', 'kling', 'wan-', 'pixverse', 'runway',
+      ])) {
+        return ChatKind.video;
+      }
+      if (_hasAny(m, const <String>[
+        'image', 'flux', 'seedream', 'imagen', 'dall', 'midjourney',
+        'stable', 'sdxl', 'ideogram', 'recraft',
+      ])) {
+        return ChatKind.image;
+      }
+      if (_hasAny(m, const <String>[
+        'tts', 'speech', 'voice', 'audio', 'suno',
+      ])) {
+        return ChatKind.audio;
+      }
+    }
+    for (final msg in c.messages) {
+      for (final part in msg.parts) {
+        if (part is VideoPart) return ChatKind.video;
+        if (part is ImagePart) return ChatKind.image;
+      }
+      final route = msg.generationSnapshot?.route ?? '';
+      if (route == 'video') return ChatKind.video;
+      if (route == 'image') return ChatKind.image;
+    }
+    return ChatKind.text;
+  }
+
+  static IconData iconOf(Chat c) {
+    switch (kindOf(c)) {
+      case ChatKind.image:
+        return Icons.image_outlined;
+      case ChatKind.video:
+        return Icons.videocam_outlined;
+      case ChatKind.audio:
+        return Icons.graphic_eq;
+      case ChatKind.text:
+        return Icons.chat_bubble_outline;
+    }
+  }
+
+  /// Иконка типа среднего размера (не мелкая и не огромная) с ключом,
+  /// по которому тест находит её для конкретного чата.
+  static Widget typeIcon(Chat c) => Icon(
+        iconOf(c),
+        size: 24,
+        key: ValueKey<String>('chat_icon_${c.id}'),
+      );
+
+  /// Группировка чатов по createdAt в часовом поясе устройства:
+  /// «Сегодня», «Вчера», остальные — «Ранеe». Порядок разделов и
+  /// порядок чатов внутри раздела сохраняется.
+  static List<HistorySection> groupChats(List<Chat> chats) {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final yesterday = today.subtract(const Duration(days: 1));
+    final todayChats = <Chat>[];
+    final yesterdayChats = <Chat>[];
+    final earlier = <Chat>[];
+    for (final c in chats) {
+      final d =
+          DateTime(c.createdAt.year, c.createdAt.month, c.createdAt.day);
+      if (d == today) {
+        todayChats.add(c);
+      } else if (d == yesterday) {
+        yesterdayChats.add(c);
+      } else {
+        earlier.add(c);
+      }
+    }
+    return <HistorySection>[
+      if (todayChats.isNotEmpty) HistorySection('Сегодня', todayChats),
+      if (yesterdayChats.isNotEmpty) HistorySection('Вчера', yesterdayChats),
+      if (earlier.isNotEmpty) HistorySection('Ранее', earlier),
+    ];
+  }
+
+  Future<void> _showRowMenu(BuildContext context, Chat c) async {
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(
+                Icons.delete_outline,
+                color: Color(0xFFB3261E),
+              ),
+              title: const Text('Удалить чат'),
+              onTap: () => Navigator.pop(ctx, 'delete'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (action != 'delete' || !context.mounted) return;
+    if (await confirmDeleteChat(context, c.title)) onDelete(c);
+  }
+
+  Widget _chatRow(BuildContext context, Chat c) {
+    final subtitle = showCost
+        ? '${c.messages.length} сообщ. · '
+            '≈ ${CurrencyFormat.format(c.totalCost, currency)}'
+        : '${c.messages.length} сообщ.';
+    return Dismissible(
+      key: ValueKey<String>('chat_row_${c.id}'),
+      direction: DismissDirection.endToStart,
+      background: Container(
+        color: const Color(0xFFB3261E),
+        alignment: Alignment.centerRight,
+        padding: const EdgeInsets.only(right: 20),
+        child: const Icon(Icons.delete_outline, color: Colors.white),
+      ),
+      confirmDismiss: (_) => confirmDeleteChat(context, c.title),
+      onDismissed: (_) => onDelete(c),
+      child: ListTile(
+        selected: c.id == currentChat?.id,
+        selectedTileColor: selectedColor,
+        leading: typeIcon(c),
+        title: Text(
+          c.title,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
+        subtitle: Text(
+          // Даты в подстроке больше нет (L6b): только счётчик и стоимость.
+          subtitle,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(color: subtitleColor, fontSize: 12),
+        ),
+        onTap: enabled ? () => onOpen(c) : null,
+        onLongPress: enabled ? () => _showRowMenu(context, c) : null,
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final children = <Widget>[];
+    for (final s in groupChats(chats)) {
+      children.add(
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+          child: Text(
+            s.label,
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 0.4,
+              color: headerColor,
+            ),
+          ),
+        ),
+      );
+      for (final c in s.chats) {
+        children.add(_chatRow(context, c));
+      }
+    }
+    return ListView(children: children);
+  }
+}
 
 class HistoryDrawer extends StatelessWidget {
   /// false во время генерации ответа: переключать чаты нельзя.
@@ -28,32 +327,6 @@ class HistoryDrawer extends StatelessWidget {
     required this.onOpened,
     this.onChatOpening,
   });
-
-  String _fmt(DateTime d) {
-    String two(int n) => n.toString().padLeft(2, '0');
-    return '${two(d.day)}.${two(d.month)} ${two(d.hour)}:${two(d.minute)}';
-  }
-
-  Future<bool> _confirmDelete(BuildContext context, String title) async {
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Удалить чат?'),
-        content: Text(title, maxLines: 2, overflow: TextOverflow.ellipsis),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Отмена'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Удалить'),
-          ),
-        ],
-      ),
-    );
-    return ok ?? false;
-  }
 
   @override
   Widget build(BuildContext context) {
@@ -79,9 +352,12 @@ class HistoryDrawer extends StatelessWidget {
                     ),
                   ),
                 ),
-                ListTile(
-                  leading: Icon(Icons.add_comment_outlined, color: p.accent),
-                  title: const Text('Новый чат'),
+                HistoryActionTile(
+                  containerKey: const Key('history_action_new'),
+                  icon: Icons.add_comment_outlined,
+                  title: 'Новый чат',
+                  accent: p.accent,
+                  muted: p.muted,
                   enabled: enabled,
                   onTap: () {
                     store.startNew();
@@ -93,14 +369,13 @@ class HistoryDrawer extends StatelessWidget {
                     onOpened();
                   },
                 ),
-                ListTile(
-                  leading:
-                      Icon(Icons.photo_library_outlined, color: p.accent),
-                  title: const Text('Галерея'),
-                  subtitle: Text(
-                    'Сгенерированные изображения и видео',
-                    style: TextStyle(color: p.muted, fontSize: 12),
-                  ),
+                HistoryActionTile(
+                  containerKey: const Key('history_action_gallery'),
+                  icon: Icons.photo_library_outlined,
+                  title: 'Галерея',
+                  subtitle: 'Сгенерированные изображения и видео',
+                  accent: p.accent,
+                  muted: p.muted,
                   onTap: () {
                     final nav = Navigator.of(context);
                     nav.pop();
@@ -120,73 +395,26 @@ class HistoryDrawer extends StatelessWidget {
                             style: TextStyle(color: p.muted),
                           ),
                         )
-                      : ListView.builder(
-                          itemCount: store.chats.length,
-                          itemBuilder: (context, i) {
-                            final c = store.chats[i];
-                            return Dismissible(
-                              key: ValueKey(c.id),
-                              direction: DismissDirection.endToStart,
-                              background: Container(
-                                color: const Color(0xFFB3261E),
-                                alignment: Alignment.centerRight,
-                                padding: const EdgeInsets.only(right: 20),
-                                child: const Icon(
-                                  Icons.delete_outline,
-                                  color: Colors.white,
-                                ),
-                              ),
-                              confirmDismiss: (_) => _confirmDelete(context, c.title),
-                              onDismissed: (_) => store.delete(c),
-                              child: ListTile(
-                                selected: c == store.current,
-                                selectedTileColor: p.userBg,
-                                title: Text(
-                                  c.title,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                                subtitle: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      settings.showCost
-                                          ? '${c.messages.length} сообщ. · '
-                                              '≈ ${CurrencyFormat.format(c.totalCost, settings.currency)}'
-                                          : '${c.messages.length} сообщ.',
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        color: p.muted,
-                                        fontSize: 12,
-                                      ),
-                                    ),
-                                    Text(
-                                      _fmt(c.updatedAt),
-                                      style: TextStyle(
-                                        color: p.muted,
-                                        fontSize: 11,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                                onTap: enabled
-                                    ? () {
-                                        // L6a: модель чата
-                                        // восстанавливается ДО
-                                        // активации — шапка быстрого
-                                        // доступа и панель ввода
-                                        // показывают модель этого
-                                        // чата сразу после перехода.
-                                        onChatOpening?.call(c);
-                                        store.open(c);
-                                        Navigator.pop(context);
-                                        onOpened();
-                                      }
-                                    : null,
-                              ),
-                            );
+                      : HistoryChatList(
+                          chats: store.chats,
+                          currentChat: store.current,
+                          enabled: enabled,
+                          showCost: settings.showCost,
+                          currency: settings.currency,
+                          selectedColor: p.userBg,
+                          subtitleColor: p.muted,
+                          headerColor: p.muted,
+                          onOpen: (c) {
+                            // L6a: модель чата восстанавливается ДО
+                            // активации — шапка быстрого доступа и
+                            // панель ввода показывают модель этого
+                            // чата сразу после перехода.
+                            onChatOpening?.call(c);
+                            store.open(c);
+                            Navigator.pop(context);
+                            onOpened();
                           },
+                          onDelete: (c) => store.delete(c),
                         ),
                 ),
               ],
