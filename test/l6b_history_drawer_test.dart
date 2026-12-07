@@ -1,6 +1,12 @@
 // Тесты L6b-history-ui: группировка «Сегодня/Вчера», отсутствие дат
 // справа, иконка типа слева, удаление ровно одного чата, выделение
 // «Новый чат»/«Галерея».
+//
+// L6b-history-ui-heal1 (лог CI run 47944985194, шаг 9 Analyze Code,
+// единственный error — argument_type_not_assignable на 18:44):
+// SharedPreferences.setMockInitialValues принимает Map<String, Object>,
+// а не Map<String, dynamic> — тип мока приведён к сигнатуре метода.
+// Продакшен и проверяемые утверждения не менялись.
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -15,7 +21,7 @@ void main() {
   setUpAll(() {
     // Глобальные store/settings из app_state читают SharedPreferences:
     // в тестовом окружении подменяем их пустыми значениями.
-    SharedPreferences.setMockInitialValues(<String, dynamic>{});
+    SharedPreferences.setMockInitialValues(<String, Object>{});
   });
 
   Chat chatAt(DateTime createdAt, String id, {List<ChatMessage>? messages}) =>
