@@ -650,11 +650,7 @@ class ChatService {
   ///
   /// R-CHAT-1-provider-search: классификация расширена — RouterAI
   /// принимает СВОЙ серверный инструмент поиска {'type':
-  /// 'routerai:web_search'} (имя сверено с доками RouterAI,
-  /// routerai.ru/docs/guides/overview/plugins/web-search), СВОЙ блок
-  /// reasoning в OpenRouter-совместимом формате {"reasoning": {"effort":
-  /// ...}} и НЕ принимает «provider: {sort}» и legacy 'web_search' —
-  /// для них RouterAI явно исключён и из [_isPolza], и из legacy-пути.
+  /// 'routerai:web_search'} (имя сверено с доками RouterAI в R-CHAT-1). Источники парсятся из citations/annotations ответа.
   static bool _isRouterAi(String baseUrl) =>
       baseUrl.trim().toLowerCase().contains('routerai.ru');
 
@@ -788,19 +784,26 @@ class ChatService {
     return s;
   }
 
-  /// Эффективный режим поиска Polza с учётом возможностей модели:
+  /// Эффективный режим поиска с учётом возможностей модели:
   /// «нативный» у модели БЕЗ нативного поиска переводится в «провайдер» —
-  /// серверный инструмент polza:web_search даёт реальные источники и не
-  /// даёт модели выдумывать ссылки. Остальные режимы — как выбрано.
-  /// Не-Polza провайдеры не изменяются (их контракт не выдумываем).
+  /// серверный инструмент поиска даёт реальные источники и не даёт
+  /// модели выдумывать ссылки. Остальные режимы — как выбрано.
+  ///
+  /// L5-routerai-search-modes: то же правило применено к RouterAI —
+  /// как в фиксе Polza. Модель без нативного поиска (например
+  /// anthropic haiku 5.5) не получает «нативный» режим: RouterAI
+  /// выполняет поиск серверно инструментом routerai:web_search, и
+  /// «нативный» у такой модели работал бы вхолостую. Не-Polza и
+  /// не-RouterAI провайдеры не изменяются (их контракт не выдумываем).
   static SearchMode effectiveSearchMode({
     required String baseUrl,
     required String model,
     required SearchMode mode,
   }) {
-    if (!_isPolza(baseUrl)) return mode;
-    if (mode == SearchMode.native && !_nativeSearchSupported(model)) {
-      return SearchMode.provider;
+    if (_isPolza(baseUrl) || _isRouterAi(baseUrl)) {
+      if (mode == SearchMode.native && !_nativeSearchSupported(model)) {
+        return SearchMode.provider;
+      }
     }
     return mode;
   }
@@ -1016,15 +1019,38 @@ class ChatService {
       }
       var effective = mode;
       if (effective == SearchMode.native && !_nativeSearchSupported(model)) {
-        // «Нативный» только у моделей с нативным поиском; у остальных —
+        // L5-routerai-search-modes: то же правило, что в фиксе Polza —
+        // «нативный» только у моделей с нативным поиском; у остальных —
         // «провайдер» (серверный routerai:web_search): реальные источники
         // вместо выдуманных ссылок.
         effective = SearchMode.provider;
       }
       switch (effective) {
         case SearchMode.provider:
-          out.add(<String, dynamic>{'type': 'routerai:web_search'});
+          // L5-routerai-search-modes: движок Exa задан ЯВНО. Без
+          // параметров RouterAI применяет движок по умолчанию `native` —
+          // поиск инструментами провайдера модели (Anthropic, OpenAI,
+          // Perplexity, xAI), и у модели, чей провайдер нативного
+          // веб-поиска не поддерживает, поиск МОЛЧА не выполняется:
+          // ответ 200 без аннотаций и без ошибки (живой тест L5 —
+          // «молча НИЧЕГО»). Движок `exa` — документированный
+          // собственный поисковый движок RouterAI (routerai.ru/docs/
+          // guides/overview/plugins/web-search), выполняется для любой
+          // модели, источники приходят аннотациями url_citation.
+          out.add(<String, dynamic>{
+            'type': 'routerai:web_search',
+            'parameters': <String, dynamic>{'engine': 'exa'},
+          });
         case SearchMode.native:
+          // L5-routerai-search-modes: у модели С нативным поиском режим
+          // «нативный» включает РЕАЛЬНЫЙ поиск — серверный инструмент
+          // RouterAI с документированным движком `native` (поиск
+          // инструментами провайдера модели). Раньше ветка ничего не
+          // отправляла — поиск не выполнялся молча.
+          out.add(<String, dynamic>{
+            'type': 'routerai:web_search',
+            'parameters': <String, dynamic>{'engine': 'native'},
+          });
         case SearchMode.off:
         case SearchMode.modelAsTool:
         case SearchMode.customApi:
@@ -1397,6 +1423,25 @@ class ChatService {
 
       if (!stream) {
         final body = await resp.stream.bytesToString();
+        // L5-routerai-search-modes: ошибка инструмента/поиска провайдера
+        // в теле ответа ({"error": {...}} при HTTP 200 и без choices)
+        // больше не выглядит «молча штатной» — она доставляется
+        // пользователю карточкой ошибки, а не пустым ответом без
+        // источников и без текста. Ответ с частичным контентом
+        // (choices есть) не разрывается.
+        Map<String, dynamic>? decodedTop;
+        try {
+          final d = jsonDecode(body);
+          if (d is Map) decodedTop = Map<String, dynamic>.from(d);
+        } catch (_) {}
+        final topErr = decodedTop?['error'];
+        if (topErr is Map && decodedTop?['choices'] is! List) {
+          throw ChatServiceException(
+            'Ошибка провайдера: ${_extractError(body)}',
+            statusCode: resp.statusCode,
+            url: '$base/chat/completions',
+          );
+        }
         String content = '';
         String reasoning = '';
         List<_ToolCall> calls = const <_ToolCall>[];
@@ -1491,6 +1536,8 @@ class ChatService {
       final deltaImages = <String>[];
       var sawDone = false;
       var finishReason = '';
+      // L5-routerai-search-modes: текст ошибки из события {"error": ...}.
+      String? providerStreamError;
       await for (final line in lines) {
         if (!line.startsWith('data:')) continue;
         final data = line.substring(5).trim();
@@ -1501,6 +1548,17 @@ class ChatService {
         }
         try {
           final json = jsonDecode(data) as Map<String, dynamic>;
+          // L5-routerai-search-modes: событие ошибки провайдера
+          // (например отказ инструмента web_search) не пропускается
+          // молча — поток завершается понятной ошибкой, которая
+          // доходит до карточки ошибки в чате.
+          final rawError = json['error'];
+          if (rawError is Map) {
+            final msg = rawError['message'];
+            providerStreamError = 'Ошибка провайдера: '
+                '${msg is String && msg.trim().isNotEmpty ? msg.trim() : jsonEncode(rawError)}';
+            break;
+          }
           final rawUsage = json['usage'];
           if (rawUsage is Map) {
             usage = _usageOf(rawUsage);
@@ -1582,6 +1640,13 @@ class ChatService {
           // по [DONE]/finish_reason после цикла — оборванный поток
           // не выглядит успешным.
         }
+      }
+      // L5-routerai-search-modes: событие ошибки провайдера завершает
+      // поток понятной ошибкой — она доходит до карточки ошибки в чате
+      // вместо «молча штатного» пустого ответа.
+      final streamError = providerStreamError;
+      if (streamError != null) {
+        throw ChatServiceException(streamError);
       }
       // R-MEDIA-1-chat-image: материализация картинок delta.images
       // после [DONE]/finish_reason — markdown-часть доходит до чата

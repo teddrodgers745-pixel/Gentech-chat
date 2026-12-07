@@ -63,6 +63,18 @@
 //  - L2-T-NO-COST-HONEST: без X-Generation-Id (или при сбое /generation)
 //    стоимость НЕ выдумывается — usage остаётся токенами, а
 //    MessageCost.formatted даёт честное «Стоимость неизвестна».
+//
+// L5-routerai-search-modes (2026-12-06): новая группа «L5»:
+//  - L5-T-PROVIDER: режим «провайдер» — серверный инструмент
+//    routerai:web_search уходит с ДОКУМЕНТИРОВАННЫМ движком Exa
+//    (parameters.engine == 'exa'), источники url_citation рендерятся;
+//  - L5-T-PROVIDER-ERROR (+NONSTREAM): ошибка инструмента поиска
+//    (HTTP 200 с {"error": {...}} / SSE-событие {"error": {...}})
+//    доставляется пользователю как ChatServiceException (карточка
+//    ошибки в чате), а не выглядит «молча штатной»;
+//  - L5-T-NATIVE-HAIKU: «нативный» у модели без нативного поиска
+//    (anthropic haiku 5.5) откатывается в «провайдера» с реальным
+//    поиском; у модели С нативным поиском режим не меняется.
 // ignore_for_file: avoid_relative_lib_imports
 
 import 'dart:async';
@@ -417,7 +429,7 @@ void main() {
     test('providerSelectionPayload: для RouterAI provider.sort не уходит',
         () {
       // Сортировка по умолчанию ('price') у RouterAI работает нативно
-      // через стандартную балансировку — поле provider.sort невалидно.
+      // через стандартный алгоритм балансировки — поле provider.sort невалидно.
       expect(
         ChatService.providerSelectionPayload('https://routerai.ru/api/v1'),
         isEmpty,
@@ -915,6 +927,222 @@ void main() {
       expect(cost.promptTokens, 10);
       expect(cost.completionTokens, 5);
       expect(cost.formatted, 'Стоимость неизвестна');
+    });
+  });
+
+  group('L5-routerai-search-modes: провайдер-поиск и гейтинг нативного', () {
+    test('L5-T-PROVIDER: режим «провайдер» — движок Exa и источники в чате',
+        () async {
+      ChatService.nativeSearchProbe = (_) => false;
+      const sse = <String>[
+        'data: {"choices":[{"delta":{"content":"Курс доллара: 92,5 руб."}}]}',
+        'data: {"choices":[{"delta":{"annotations":['
+            '{"type":"url_citation","url_citation":{"url":'
+            '"https://www.cbr.ru/","title":"ЦБ РФ",'
+            '"content":"Официальный курс"}}]}}]}',
+        'data: [DONE]',
+        '',
+      ];
+      _responder = (req) => _StubResult(200, sse.join('\n'));
+      HttpOverrides.global = _StubHttpOverrides(_responder!);
+
+      settings.setSearchMode('provider');
+      settings.setWebSearch(true);
+
+      final service = ChatService();
+      final chunks = <StreamChunk>[];
+      await for (final c in service.sendMessage(
+        baseUrl: 'https://routerai.ru/api/v1',
+        apiKey: 'sk-routerai-test-key',
+        model: 'openai/gpt-4o',
+        messages: const <Map<String, dynamic>>[
+          {'role': 'user', 'content': 'Какой курс доллара сейчас?'},
+        ],
+        stream: true,
+        reasoningEffort: null,
+      )) {
+        chunks.add(c);
+      }
+
+      // Тело запроса: серверный инструмент с документированным движком.
+      expect(_lastRequest, isNotNull);
+      final body = jsonDecode(_lastRequest!.body) as Map<String, dynamic>;
+      final tools =
+          (body['tools'] as List).cast<Map<String, dynamic>>();
+      final searchTool = tools
+          .firstWhere((t) => t['type'] == 'routerai:web_search');
+      expect(
+        (searchTool['parameters'] as Map)['engine'],
+        'exa',
+        reason: 'дефолтный движок native выполняется инструментами '
+            'провайдера модели (Anthropic/OpenAI/Perplexity/xAI) и у '
+            'моделей без нативного веб-поиска МОЛЧА не ищет — ответ 200 '
+            'без аннотаций и без ошибки (живой тест L5: «молча НИЧЕГО»). '
+            'Движок exa — документированный собственный движок RouterAI, '
+            'выполняется для любой модели',
+      );
+
+      // Ответ: источники — реальные цитаты под ответом, а не пустой
+      // результат.
+      final sources = <String>[];
+      for (final c in chunks) {
+        sources.addAll(c.sources);
+      }
+      expect(
+        sources,
+        contains('https://www.cbr.ru/'),
+        reason: 'источники url_citation RouterAI доходят до чата '
+            '(StreamChunk.sources -> SourcesReceived -> TextPart.sources)',
+      );
+    });
+
+    test('L5-T-PROVIDER-ERROR: ошибка инструмента поиска — карточка ошибки, '
+        'не молчание (стрим)', () async {
+      _responder = (req) => _StubResult(
+            200,
+            [
+              'data: {"error":{"message":"web search failed: '
+                  'engine quota exceeded"}}',
+              'data: [DONE]',
+              '',
+            ].join('\n'),
+          );
+      HttpOverrides.global = _StubHttpOverrides(_responder!);
+
+      settings.setSearchMode('provider');
+      settings.setWebSearch(true);
+
+      final service = ChatService();
+      Object? caught;
+      try {
+        await for (final c in service.sendMessage(
+          baseUrl: 'https://routerai.ru/api/v1',
+          apiKey: 'sk-routerai-test-key',
+          model: 'openai/gpt-4o',
+          messages: const <Map<String, dynamic>>[
+            {'role': 'user', 'content': 'Какой курс доллара сейчас?'},
+          ],
+          stream: true,
+          reasoningEffort: null,
+        )) {
+          // Потребляем поток до конца.
+        }
+      } catch (e) {
+        caught = e;
+      }
+      expect(caught, isA<ChatServiceException>(),
+          reason: 'падение инструмента провайдера НИКОГДА не выглядит '
+              'штатным пустым ответом — оно доходит до карточки ошибки');
+      expect(
+        (caught as ChatServiceException).message,
+        contains('web search failed'),
+      );
+    });
+
+    test('L5-T-PROVIDER-ERROR-NONSTREAM: HTTP 200 с {"error": ...} без '
+        'choices — понятная ошибка, а не пустой ответ', () async {
+      _responder = (req) => _StubResult(
+            200,
+            jsonEncode(<String, dynamic>{
+              'error': <String, dynamic>{
+                'message': 'web search failed: engine quota exceeded',
+              },
+            }),
+          );
+      HttpOverrides.global = _StubHttpOverrides(_responder!);
+
+      settings.setSearchMode('provider');
+      settings.setWebSearch(true);
+
+      final service = ChatService();
+      Object? caught;
+      try {
+        await for (final c in service.sendMessage(
+          baseUrl: 'https://routerai.ru/api/v1',
+          apiKey: 'sk-routerai-test-key',
+          model: 'openai/gpt-4o',
+          messages: const <Map<String, dynamic>>[
+            {'role': 'user', 'content': 'Какой курс доллара сейчас?'},
+          ],
+          stream: false,
+          reasoningEffort: null,
+        )) {
+          // Потребляем поток до конца.
+        }
+      } catch (e) {
+        caught = e;
+      }
+      expect(caught, isA<ChatServiceException>());
+      expect(
+        (caught as ChatServiceException).message,
+        contains('web search failed'),
+      );
+    });
+
+    test('L5-T-NATIVE-HAIKU: нативный режим у модели без нативного поиска '
+        'откатывается в «провайдера» с реальным поиском', () {
+      ChatService.nativeSearchProbe = (_) => false;
+      const baseUrl = 'https://routerai.ru/api/v1';
+      const model = 'anthropic/haiku-5.5';
+      final effective = ChatService.effectiveSearchMode(
+        baseUrl: baseUrl,
+        model: model,
+        mode: SearchMode.native,
+      );
+      expect(
+        effective,
+        SearchMode.provider,
+        reason: 'то же правило, что и в фиксе Polza: «нативный» у модели '
+            'без нативного поиска откатывается в «провайдера»',
+      );
+      final tools = ChatService.builtinSearchTools(
+        baseUrl: baseUrl,
+        model: model,
+        searchEnabled: true,
+        mode: effective,
+        webSearchSupported: false,
+      );
+      final searchTool =
+          tools.firstWhere((t) => t['type'] == 'routerai:web_search');
+      expect(
+        (searchTool['parameters'] as Map)['engine'],
+        'exa',
+        reason: 'после отката модель получает РЕАЛЬНЫЙ серверный поиск '
+            '(движок Exa), а не имитацию ссылками',
+      );
+    });
+
+    test('L5-T-NATIVE-HAIKU-SUPPORTED: у модели с нативным поиском режим '
+        'и капсула поиска не меняются', () {
+      ChatService.nativeSearchProbe = (_) => true;
+      const baseUrl = 'https://routerai.ru/api/v1';
+      const model = 'perplexity/sonar-pro';
+      expect(
+        ChatService.effectiveSearchMode(
+          baseUrl: baseUrl,
+          model: model,
+          mode: SearchMode.native,
+        ),
+        SearchMode.native,
+        reason: 'капсула/режим поиска без изменений, когда модель '
+            'выбранный режим поддерживает',
+      );
+      final tools = ChatService.builtinSearchTools(
+        baseUrl: baseUrl,
+        model: model,
+        searchEnabled: true,
+        mode: SearchMode.native,
+        webSearchSupported: false,
+      );
+      final searchTool =
+          tools.firstWhere((t) => t['type'] == 'routerai:web_search');
+      expect(
+        (searchTool['parameters'] as Map)['engine'],
+        'native',
+        reason: 'документированный движок native — поиск инструментами '
+            'провайдера модели; раньше ветка ничего не отправляла и '
+            'поиск не выполнялся молча',
+      );
     });
   });
 }

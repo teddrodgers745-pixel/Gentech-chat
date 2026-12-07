@@ -43,6 +43,7 @@ import '../core/generation/parameter_validation_exception.dart';
 import '../core/generation/user_param_override_store.dart';
 import '../core/models/generation_schema.dart';
 import '../core/models/param_spec.dart';
+import '../core/search/search_strategy.dart';
 import '../features/composer/modes/image_gen_mode.dart';
 import '../core/utils/reasoning_mapper.dart';
 // F4-markdown-root: StreamPacer больше не используется в этом файле —
@@ -637,7 +638,7 @@ Future<void> handleRestoredJobEvent(GenerationEvent ev) async {
     }
   } else if (ev is GenerationFailure) {
     if (ev.error is JobStatusUnknown) {
-      // V7-2: транзиентная сетевая ошибка ОПРОСА — задача жива у
+      // V7-2: транзиентная сетевая ошибка ОПРОСА — задача жива, у
       // провайдера. Карточку ошибки не ставим: PendingPart
       // удерживается/восстанавливается, jobId остаётся в снимке.
       final touched = await _applyToJobParts(ev.jobId, (m, idx, part) {
@@ -728,8 +729,8 @@ Future<Chat?> _applyToJobParts(
 
 /// F1-seedance-restore: восстановление потерянной карточки генерации.
 /// Прямого PendingPart с jobId нет, поэтому задача ищется по снимку
-/// пользователя (generationSnapshot.jobId == id) либо по модели и промпту
-/// живой записи [ActiveJobsStore]. В найденном ответе ассистента
+/// пользователя (generationSnapshot.jobId == id) либо по модели
+/// и промпту живой записи [ActiveJobsStore]. В найденном ответе ассистента
 /// восстанавливается (либо создаётся) PendingPart с indeterminate
 /// (имя — по виду задачи: «Генерация видео» либо «Создание
 /// изображения», I2-image-restore-chat), после чего выполняется [apply]
@@ -1171,6 +1172,26 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     if (ActiveModelController.isHeuristicSearch(modelId) &&
         settings.searchMode == 'off') {
       settings.setSearchMode('native');
+    }
+    // L5-routerai-search-modes: гейтинг нативного режима — ЕДИНОЕ
+    // правило с чатом (тот же вызов ChatService.effectiveSearchMode,
+    // что и при сборке тела запроса). Модель без нативного поиска
+    // (например anthropic haiku 5.5) НЕ получает «нативный» режим:
+    // он заранее откатывается в «провайдера» (реальный серверный поиск)
+    // с коротким уведомлением. У модели с нативным поиском выбранный
+    // режим и капсула поиска не меняются.
+    if (settings.searchMode == 'native' && modelId.isNotEmpty) {
+      final eff = ChatService.effectiveSearchMode(
+        baseUrl: effectiveConfig().baseUrl,
+        model: modelId,
+        mode: SearchMode.native,
+      );
+      if (eff != SearchMode.native) {
+        settings.setSearchMode('provider');
+        _snack(
+          'У этой модели нет нативного поиска — включён поиск провайдера.',
+        );
+      }
     }
     _resolveType(modelId, force: true);
     _syncActiveModel(modelId);
@@ -3747,7 +3768,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                     ),
                 ],
               ),
-            ],
+            ),
           ),
         ),
       ),

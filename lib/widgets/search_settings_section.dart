@@ -34,9 +34,10 @@ import '../ui/screens/tools_screen.dart';
 ///    ChatService.effectiveSearchMode. Если «нативный» у модели без
 ///    нативного поиска переводится в «провайдер», показывается
 ///    спокойная информационная подпись (НЕ красная ошибка);
-///  - provider — серверный поиск провайдера (для Polza — polza:web_search):
-///    работает независимо от нативного поиска модели, поэтому НИКАКИХ
-///    проб и баннеров — спокойное пояснение;
+///  - provider — серверный поиск провайдера (для Polza — polza:web_search,
+///    для RouterAI — routerai:web_search с движком Exa): работает
+///    независимо от нативного поиска модели, поэтому НИКАКИХ проб и
+///    баннеров — спокойное пояснение;
 ///  - modelAsTool — кнопка «⚙️ Настроить инструмент поиска»
 ///    (переход на экран инструментов) плюс выбор модели-инструмента;
 ///  - customApi — ключ пользовательского поискового API.
@@ -161,7 +162,7 @@ class _SearchSettingsSectionState extends State<SearchSettingsSection> {
     if (effective != SearchMode.native) {
       return Text(
         'У модели нет нативного поиска — будет использован поиск '
-        'провайдера Polza.',
+        'провайдера.',
         style: TextStyle(color: p.muted, fontSize: 13, height: 1.35),
       );
     }
@@ -172,13 +173,16 @@ class _SearchSettingsSectionState extends State<SearchSettingsSection> {
   }
 
   /// Режим «Провайдер»: серверный поиск выполняет провайдер
-  /// (для Polza — polza:web_search). Он НЕ зависит от нативного поиска
+  /// (для Polza — polza:web_search, для RouterAI — routerai:web_search
+  /// с документированным движком Exa). Он НЕ зависит от нативного поиска
   /// модели и НИКОГДА не показывает баннер «Текущая модель не
   /// поддерживает поиск»: проба legacy-инструмента web_search удалена
   /// как противоречащая контракту F2.
   Widget _providerDetail(Palette p) {
     final cfg = _config();
-    final isPolza = cfg.baseUrl.trim().toLowerCase().contains('polza.ai');
+    final url = cfg.baseUrl.trim().toLowerCase();
+    final isPolza = url.contains('polza.ai');
+    final isRouterAi = url.contains('routerai.ru');
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -186,7 +190,11 @@ class _SearchSettingsSectionState extends State<SearchSettingsSection> {
           isPolza
               ? 'Поиск выполняет сервер Polza инструментом polza:web_search — '
                   'работает независимо от нативного поиска модели.'
-              : 'Поиск выполняется на стороне провайдера.',
+              : isRouterAi
+                  ? 'Поиск выполняет сервер RouterAI инструментом '
+                      'routerai:web_search (движок Exa) — работает для '
+                      'любой модели.'
+                  : 'Поиск выполняется на стороне провайдера.',
           style: TextStyle(color: p.muted, fontSize: 13, height: 1.35),
         ),
         const SizedBox(height: 6),
