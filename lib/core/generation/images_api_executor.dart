@@ -86,6 +86,19 @@ class _ImagePollState {
 /// нового POST /v1/media: прогресс пишется по ходу опроса, запись
 /// удаляется при завершении, фатальной ошибке и отмене (как у видео).
 /// POST /v1/media при этом не меняется.
+///
+/// L4-routerai-image-restore: синхронный RouterAI-запрос НЕ создаёт
+/// задачи у провайдера — если приложение убить во время POST /images,
+/// генерация раньше исчезала молча (карточка и снимок запроса вообще
+/// не сохранялись в чат). Теперь ДО отправки запроса исполнитель
+/// сохраняет in-flight запись (kind == 'image_sync', ЛОКАЛЬНЫЙ
+/// идентификатор 'imgsync-...') в [ActiveJobsStore] и отдаёт GenProgress
+/// с этим идентификатором — карточка ожидания и снимок запроса привязы
+/// ваются и сохраняются в чате. Запись стирается при любом терминальном
+/// исходе в живом процессе (успех/ошибка/отмена) и остаётся только при
+/// жёстком убийстве: после перезапуска чат показывает карточку «Генерация
+/// прервана» с явным «Повторить» (новый запрос по инициативе пользователя).
+/// Перезапуск приложения сам по себе запрос НЕ переотправляет.
 class ImagesApiExecutor extends GenerationExecutor {
   /// Выбранная пропорция изображения ('1:1', '16:9', '9:16').
   final String aspectRatio;
@@ -135,6 +148,16 @@ class ImagesApiExecutor extends GenerationExecutor {
   /// Текущий jobId исполнителя ('' — задача ещё не создана).
   String _jobId = '';
 
+  /// L4-routerai-image-restore: идентификатор ОТКРЫТОЙ in-flight записи
+  /// синхронного запроса картинки ('' — записи нет). Запись стирается
+  /// при любом терминальном исходе в живом процессе (успех, ошибка,
+  /// отмена); остаться она может только при жёстком убийстве приложения
+  /// во время запроса.
+  String _syncJobId = '';
+
+  /// Счётчик локальных идентификаторов синхронных запросов.
+  static int _syncSeq = 0;
+
   bool _cancelled = false;
   CancelToken? _cancelToken;
 
@@ -145,6 +168,12 @@ class ImagesApiExecutor extends GenerationExecutor {
   /// параллельных поллера.
   static bool isJobActive(String jobId) =>
       _active.containsKey(jobId.trim());
+
+  /// L4-routerai-image-restore (тесты): имитация убийства процесса —
+  /// реестр активных исполнителей очищается, как при перезапуске
+  /// приложения (после перезапуска ни один исполнитель не активен).
+  @visibleForTesting
+  static void resetActiveForTesting() => _active.clear();
 
   Dio? _dio;
 
@@ -171,6 +200,20 @@ class ImagesApiExecutor extends GenerationExecutor {
     return <String, dynamic>{
       'provider': <String, dynamic>{'sort': sort},
     };
+  }
+
+  /// Локальный идентификатор in-flight синхронного запроса картинки
+  /// (L4-routerai-image-restore): у синхронного RouterAI /images нет
+  /// job id провайдера, запись хранилища адресуется этим идентификатором.
+  static String _newSyncJobId() =>
+      'imgsync-${DateTime.now().microsecondsSinceEpoch}-${_syncSeq++}';
+
+  /// Стирает открытую in-flight запись синхронного запроса (если была).
+  Future<void> _clearSyncRecord() async {
+    final id = _syncJobId;
+    if (id.isEmpty) return;
+    _syncJobId = '';
+    await ActiveJobsStore.instance.remove(id);
   }
 
   @override
@@ -221,6 +264,39 @@ class ImagesApiExecutor extends GenerationExecutor {
         _active[_jobId] = this;
         yield GenProgress(jobId: asyncJobId, percent: 10);
       } else {
+        // L4-routerai-image-restore: синхронный запрос картинки
+        // (RouterAI /images) не создаёт задачи у провайдера — данных
+        // для возобновления нет. ДО отправки запроса in-flight запись
+        // сохраняется в [ActiveJobsStore] (kind 'image_sync', локальный
+        // идентификатор 'imgsync-...'), а GenProgress с этим
+        // идентификатором привязывает карточку ожидания и снимок запроса
+        // в чате. Если приложение убить во время запроса, генерация
+        // больше не исчезает молча: после перезапуска чат покажет
+        // карточку «Генерация прервана» с явным «Повторить» (новый
+        // запрос по инициативе пользователя). Перезапуск сам по себе
+        // запрос не переотправляет.
+        if (base.toLowerCase().contains('routerai.ru')) {
+          final syncId = _newSyncJobId();
+          _syncJobId = syncId;
+          _jobId = syncId;
+          _active[_jobId] = this;
+          // Референсы (data:URI) в хранилище не идут — base64 его
+          // раздувает (тот же принцип, что и в снимке повтора).
+          final persistedParams = Map<String, dynamic>.of(request.parameters)
+            ..remove('images');
+          await ActiveJobsStore.instance.save(AsyncJobRecord(
+            kind: AsyncJobRecord.kindImageSync,
+            jobId: syncId,
+            baseUrl: base,
+            apiKey: request.apiKey,
+            model: request.model,
+            prompt: prompt,
+            progress: 0,
+            parameters: persistedParams,
+          ));
+          yield GenProgress(jobId: syncId, percent: 0, indeterminate: true);
+          if (_cancelled) return;
+        }
         final resp = await _requestImage(
           dio,
           token,
@@ -416,6 +492,14 @@ class ImagesApiExecutor extends GenerationExecutor {
       if (_cancelled && _jobId.isNotEmpty) {
         await ActiveJobsStore.instance.remove(_jobId);
       }
+      // L4-routerai-image-restore: in-flight запись синхронного запроса
+      // стирается при ЛЮБОМ терминальном исходе в живом процессе —
+      // успех, ошибка, отмена (spec L4: «запись стирается при
+      // успехе/ошибке/повторе»). Остаться запись может только при
+      // жёстком убийстве приложения во время запроса — тогда после
+      // перезапуска карточка станет «Генерация прервана» с явным
+      // «Повторить», а не «Создание изображения…» навсегда.
+      await _clearSyncRecord();
       _jobId = '';
     }
   }

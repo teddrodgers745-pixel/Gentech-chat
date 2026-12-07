@@ -17,19 +17,34 @@ class AsyncJobRecord {
   /// (старый формат SharedPreferences) читаются как видео.
   static const String kindVideo = 'video';
 
-  /// Вид задачи ('image' | 'video').
+  /// Вид задачи: ПРЕРВАННЫЙ синхронный запрос генерации изображения
+  /// (L4-routerai-image-restore).
+  ///
+  /// RouterAI-картинка идёт через синхронный POST {base}/images (R-MEDIA-1):
+  /// задач и jobId у провайдера НЕТ, ополлить нечего. Исполнитель сохраняет
+  /// такую запись ДО отправки запроса с ЛОКАЛЬНЫМ идентификатором
+  /// ('imgsync-...'), чтобы при жёстком убийстве приложения генерация не
+  /// исчезала молча: после перезапуска чат показывает карточку «Генерация
+  /// прервана» с явным «Повторить» (новый запрос по инициативе пользователя).
+  /// Перезапуск приложения такие записи НИКОГДА не переотправляет.
+  static const String kindImageSync = 'image_sync';
+
+  /// Вид задачи ('image' | 'video' | 'image_sync').
   ///
   /// I1-image-job-persistence: старые записи БЕЗ kind читаются как
   /// 'video' — обратная совместимость, видео не ломается.
   final String kind;
 
-  /// Идентификатор задачи у провайдера.
+  /// Идентификатор задачи у провайдера. Для kind == 'image_sync'
+  /// (L4-routerai-image-restore) — ЛОКАЛЬНЫЙ идентификатор in-flight
+  /// запроса, у провайдера его не существует.
   final String jobId;
 
   /// Base URL провайдера на момент создания задачи.
   final String baseUrl;
 
-  /// API-ключ провайдера (нужен для авторизованного опроса статуса).
+  /// API-ключ провайдера (нужен для авторизованного опроса статуса;
+  /// для 'image_sync' — для явного «Повторить» новым запросом).
   final String apiKey;
 
   /// Модель, для которой создана задача.
@@ -41,8 +56,15 @@ class AsyncJobRecord {
   /// Последний известный прогресс в процентах (0..100).
   final double progress;
 
-  /// Момент создания задачи.
+  /// Момент создания задачи (для 'image_sync' — время старта запроса;
+  /// устаревшие записи старше 24 часов выбрасываются, а не воскрешаются).
   final DateTime createdAt;
+
+  /// Параметры генерации, снятые с запроса (aspect_ratio, quality, ...).
+  /// L4-routerai-image-restore: нужны для явного «Повторить» прерванного
+  /// синхронного запроса; пустая карта — параметров не было. Референсы
+  /// (data:URI) в запись НЕ включаются — base64 раздувало бы хранилище.
+  final Map<String, dynamic> parameters;
 
   AsyncJobRecord({
     this.kind = kindVideo,
@@ -53,6 +75,7 @@ class AsyncJobRecord {
     required this.prompt,
     this.progress = 0,
     DateTime? createdAt,
+    this.parameters = const <String, dynamic>{},
   }) : createdAt = createdAt ?? DateTime.now();
 
   Map<String, dynamic> toJson() => <String, dynamic>{
@@ -64,14 +87,31 @@ class AsyncJobRecord {
         'prompt': prompt,
         'progress': progress,
         'createdAt': createdAt.toIso8601String(),
+        'parameters': parameters,
       };
+
+  /// Разбор карты параметров; null/битые значения — пустая карта.
+  static Map<String, dynamic> _paramsFrom(Object? raw) {
+    if (raw is Map) {
+      return <String, dynamic>{
+        for (final e in raw.entries) e.key.toString(): e.value,
+      };
+    }
+    return const <String, dynamic>{};
+  }
 
   factory AsyncJobRecord.fromJson(Map<String, dynamic> j) {
     final rawKind = (j['kind'] as String?)?.trim().toLowerCase();
     return AsyncJobRecord(
       // I1-image-job-persistence: неизвестное/отсутствующее значение kind
       // читается как видео — старые записи остаются рабочими.
-      kind: rawKind == kindImage ? kindImage : kindVideo,
+      // L4-routerai-image-restore: 'image_sync' — прерванный синхронный
+      // запрос картинки.
+      kind: rawKind == kindImage
+          ? kindImage
+          : rawKind == kindImageSync
+              ? kindImageSync
+              : kindVideo,
       jobId: (j['jobId'] as String?) ?? '',
       baseUrl: (j['baseUrl'] as String?) ?? '',
       apiKey: (j['apiKey'] as String?) ?? '',
@@ -81,6 +121,7 @@ class AsyncJobRecord {
       createdAt:
           DateTime.tryParse((j['createdAt'] as String?) ?? '') ??
               DateTime.now(),
+      parameters: _paramsFrom(j['parameters']),
     );
   }
 }
@@ -176,6 +217,7 @@ class ActiveJobsStore {
   /// Обновляет прогресс задачи (запись создаётся заново: поля final).
   /// I1-image-job-persistence: вид задачи [AsyncJobRecord.kind]
   /// сохраняется — раньше записи воссоздавались без него.
+  /// L4-routerai-image-restore: параметры запроса тоже сохраняются.
   Future<void> updateProgress(String jobId, double progress) =>
       _synchronized(() async {
         final jobs = await _readAll();
@@ -191,6 +233,7 @@ class ActiveJobsStore {
           prompt: old.prompt,
           progress: progress,
           createdAt: old.createdAt,
+          parameters: old.parameters,
         );
         await _persist(jobs);
       });

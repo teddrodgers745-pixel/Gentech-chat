@@ -112,10 +112,21 @@ class GenerationService {
   /// (как F1-retry-resume); записи kind == 'video' — как раньше через
   /// [AsyncJobExecutor.resume]. Уже опрашиваемые задачи (поллер жив
   /// в текущем процессе) вторым исполнителем не запускаются.
+  ///
+  /// L4-routerai-image-restore: записи kind == 'image_sync' (прерванные
+  /// синхронные запросы RouterAI-картинки) здесь НЕ возобновляются и НЕ
+  /// переотправляются — у провайдера нет задачи, которую можно ополлить.
+  /// Карточку «Генерация прервана» ставит чат
+  /// (restoreInterruptedSyncImages), явный «Повторить» отправляет новый
+  /// запрос (retryInterruptedSyncImage) — и только по инициативе
+  /// пользователя.
   Stream<GenerationEvent> restorePendingJobs() async* {
     if (_customExecutor != null) return;
     final jobs = await ActiveJobsStore.instance.loadAll();
     for (final record in jobs) {
+      // L4-routerai-image-restore: прерванный синхронный запрос картинки
+      // ('image_sync') задачи у провайдера не имеет — опрашивать нечего.
+      if (record.kind == AsyncJobRecord.kindImageSync) continue;
       // V7-video-lifecycle: задача, УЖЕ опрашиваемая в текущем процессе
       // (поллер запущен этим же запуском приложения), не возобновляется
       // вторым исполнителем — иначе при возврате приложения из фона на
@@ -198,6 +209,12 @@ class GenerationService {
   /// I1-image-job-persistence: вид задачи берётся из записи — картинки
   /// возобновляются через [ImagesApiExecutor] (опрос той же задачи,
   /// без нового POST), видео — через [AsyncJobExecutor.resume].
+  ///
+  /// L4-routerai-image-restore: для kind == 'image_sync' (прерванный
+  /// синхронный запрос картинки) опрос невозможен — задачи у провайдера
+  /// нет. Явный повтор выполняет новый запрос (retryInterruptedSyncImage
+  /// в чате); прямой resumeJob по такой записи даёт честную ошибку,
+  /// а не опрос несуществующего taskId.
   Stream<GenerationEvent> resumeJob(
     String jobId, {
     String baseUrl = '',
@@ -230,6 +247,16 @@ class GenerationService {
           model: model,
           prompt: prompt,
         );
+    if (rec.kind == AsyncJobRecord.kindImageSync) {
+      yield GenerationFailure(
+        const UnknownGenError(
+          details: 'Синхронный запрос генерации не возобновляется: '
+              'задачи у провайдера нет. Отправьте запрос заново.',
+        ),
+        jobId: id,
+      );
+      return;
+    }
     if (rec.baseUrl.trim().isEmpty || rec.apiKey.trim().isEmpty) {
       yield GenerationFailure(
         const UnknownGenError(
