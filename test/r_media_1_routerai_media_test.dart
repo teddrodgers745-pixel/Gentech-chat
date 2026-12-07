@@ -140,7 +140,7 @@
 //     (Directory.systemTemp.createTemp + File.writeAsBytes) прямо в теле
 //     testWidgets: в fake-async testWidgets реальный ввод-вывод НЕ
 //     завершается никогда (документированное поведение testWidgets/
-//     tester.runAsync; тот же факт зафиксирован в зелёном
+//     tester.runAsync; тот же факт зафиксирован в зеленом
 //     g1_video_player_test.dart: «дисковая запись фолбэка — реальный
 //     I/O и не завершается в fake-async между окнами runAsync»).
 //     Первый await зависел навсегда, тест тайм-аутил через 10 минут,
@@ -166,6 +166,45 @@
 // runAsync НЕ завершается null (колбэк завершается почти мгновенно,
 // таймаут — 10 минут), поэтому добавлен `!`. Тест и проверяемые
 // утверждения не изменились.
+//
+// L3-fix2-runtests (лог CI run 47708634505, шаг 10 Run tests при ЗЕЛЁНОМ
+// Analyze Code: «00:48 +224 -2: Some tests failed» — падают РОВНО два
+// виджет-теста этого файла, оба с одним и тем же исключением):
+//  1) L3-T-VIDEO-LOADS (UI) — UnimplementedError «init() has not been
+//     implemented», выброшен «but after the test had completed»;
+//     стек: VideoPlayerPlatform.init (video_player_platform_interface)
+//     <- _videoPlayerPlatform (video_player.dart:35) <-
+//     VideoPlayerController.dispose (video_player.dart:574).
+//  2) L3-T-RETRY-NO-REPOST — тот же UnimplementedError из dispose,
+//     выброшен ДВАЖДЫ (по числу контроллеров этого теста: упавший на
+//     первой попытке + переинициализированный retry-контроллер).
+// Причина — механика САМОГО пакета video_player (сверено с исходником
+// flutter/packages): его внутренний геттер _videoPlayerPlatform при
+// КАЖДОМ обнаружении смены VideoPlayerPlatform.instance вызывает у
+// НОВОГО экземпляра init() («This will clear all open videos on the
+// platform when a full restart is performed»). Heal1 в finally
+// восстанавливал instance на ДЕФОЛТНУЮ реализацию после
+// pumpWidget(shrink) + pump(50ms), но dispose живого контроллера —
+// асинхронный и НЕ ожидается продакшен-кодом (State.dispose не может
+// await, video_player_card.dart делает c.dispose() без ожидания), поэтому
+// продолжение dispose доходит до платформенного геттера УЖЕ ПОСЛЕ
+// восстановления дефолта: смена fake -> default -> default.init() ->
+// UnimplementedError. pump-окно teardown здесь принципиально не помогает:
+// незавершённые продолжения dispose фреймворк разруливает после конца
+// теста, когда instance уже дефолтный. Продакшен не виноват: у реальной
+// платформы init() реализован и легален.
+// Фикс (тестовое окружение): дефолтная платформа в ЭТОМ файле вообще не
+// становится активной — в setUpAll устанавливается общий suite-fake
+// VideoPlayerPlatform.instance = _FakeVideoPlatform() и НИКОГДА не
+// восстанавливается на дефолт; per-test фейки (в т.ч. failFirstCreates)
+// восстанавливаются на suite-fake. Любой поздний (после конца теста)
+// доступ к платформе получает фейк с no-op init()/dispose() — смена
+// экземпляра по-прежнему вызывает init() у НОВОГО экземпляра, но теперь
+// это всегда фейк. Файл изолирован: flutter test исполняет каждый
+// тест-файл в собственном isolate, утечки в другие наборы (g1 и др. со
+// своими фейками) нет. pumpWidget(SizedBox.shrink) в teardown сохранён:
+// он снимает дерево и отменяет таймеры карточки при живом фейке.
+// Проверяемые утверждения не ослаблены, продакшен не менялся.
 
 import 'dart:async';
 import 'dart:convert';
@@ -510,6 +549,14 @@ void main() {
     // тестировать google_fonts без сети — запретить runtime-fetching:
     // шрифт тихо подменяется fallback'ом, рендер и проверки не меняются.
     GoogleFonts.config.allowRuntimeFetching = false;
+    // L3-fix2-runtests: базовый suite-fake платформы устанавливается на
+    // весь набор и НИКОГДА не заменяется дефолтом (см. шапку). Дефолтная
+    // VideoPlayerPlatform бросает UnimplementedError из init(); пакет
+    // video_player вызывает init() у НОВОГО экземпляра при каждой смене
+    // instance, поэтому восстановление дефолта в finally (heal1) роняло
+    // тесты незавершёнными dispose живых контроллеров. Поздний доступ
+    // (после конца теста) теперь всегда получает фейк с no-op init().
+    VideoPlayerPlatform.instance = _FakeVideoPlatform();
     final dir = await Directory.systemTemp.createTemp('r_media_1');
     final tempRoot = dir.path;
     TestWidgetsFlutterBinding.instance.defaultBinaryMessenger
@@ -523,6 +570,8 @@ void main() {
 
   tearDownAll(() {
     HttpOverrides.global = null;
+    // L3-fix2-runtests: VideoPlayerPlatform.instance намеренно НЕ
+    // восстанавливается на дефолт — см. комментарий в setUpAll.
   });
 
   setUp(() {
@@ -912,6 +961,8 @@ void main() {
     final f = File('${dir!.path}/vid_l3_local.mp4');
     await tester.runAsync(() => f.writeAsBytes(_mp4Bytes));
 
+    // L3-fix2-runtests: `original` здесь — suite-fake из setUpAll, а не
+    // дефолт (дефолт в этом файле не активируется никогда — см. шапку).
     final original = VideoPlayerPlatform.instance;
     VideoPlayerPlatform.instance = _FakeVideoPlatform();
     try {
@@ -928,11 +979,12 @@ void main() {
     } finally {
       // L3-fix-runtests-heal1: VideoPlayerController.dispose обращается к
       // платформенному интерфейсу (VideoPlayerPlatform.init — см. стек
-      // лога CI). Если дерево снимает ФРЕМВОРК после теста, контроллер
-      // dispose'ится уже при дефолтной (unimplemented) платформе —
-      // UnimplementedError «после завершения теста». Снимаем дерево сами,
-      // пока фейк жив: dispose контроллера и отмена таймеров контролов
-      // проходят через фейк без ошибок.
+      // лога CI). Снимаем дерево сами, пока фейк жив: dispose контроллера
+      // и отмена таймеров контролов проходят через фейк без ошибок.
+      // L3-fix2-runtests: восстановление ниже возвращает SUITE-FAKE из
+      // setUpAll, а не дефолт — незавершённый dispose живого контроллера,
+      // дошедший до платформы уже после конца теста, получает no-op
+      // init() фейка вместо UnimplementedError дефолта (CI run 47708634505).
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump(const Duration(milliseconds: 50));
       VideoPlayerPlatform.instance = original;
@@ -942,6 +994,8 @@ void main() {
   testWidgets('L3-T-RETRY-NO-REPOST: retry после неудачной загрузки '
       'переинициализирует плеер БЕЗ нового POST /videos', (tester) async {
     final platform = _FakeVideoPlatform(failFirstCreates: 1);
+    // L3-fix2-runtests: `original` здесь — suite-fake из setUpAll, а не
+    // дефолт (см. шапку и комментарий в L3-T-VIDEO-LOADS (UI)).
     final original = VideoPlayerPlatform.instance;
     VideoPlayerPlatform.instance = platform;
     try {
@@ -974,10 +1028,12 @@ void main() {
         reason: 'retry карточки не создает новую задачу у провайдера',
       );
     } finally {
-      // L3-fix-runtests-heal1: снимаем дерево ДО восстановления дефолтной
-      // платформы — иначе teardown-фреймворка dispose'ит живой контроллер
-      // через VideoPlayerPlatform.init дефолта и бросает
-      // UnimplementedError «после завершения теста» (CI run 47706147407).
+      // L3-fix-runtests-heal1: снимаем дерево ДО восстановления платформы —
+      // dispose живого контроллера и отмена таймеров проходят при живом
+      // фейке. L3-fix2-runtests: восстановление ниже возвращает SUITE-FAKE
+      // из setUpAll, а не дефолт — оба незавершённых dispose этого теста
+      // (упавший контроллер и переинициализированный) получают no-op
+      // init() фейка вместо UnimplementedError дефолта (CI run 47708634505).
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump(const Duration(milliseconds: 50));
       VideoPlayerPlatform.instance = original;
