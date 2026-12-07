@@ -18,7 +18,9 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   setUp(() async {
-    SharedPreferences.setMockInitialValues(<String, dynamic>{});
+    // L6a-fix-analyze: setMockInitialValues принимает Map<String, Object>,
+    // а не Map<String, dynamic> — литерал приведён к требуемому типу.
+    SharedPreferences.setMockInitialValues(<String, Object>{});
   });
 
   test('L6a-T-SERIAL: modelId сохраняется в JSON и читается обратно', () {

@@ -129,8 +129,7 @@ final Map<String, ChatMessage> _videoMessagesByJob =
 /// ожидания для восстановленных/возобновлённых задач. Прогресс
 /// персистится не чаще раза в [_restoreProgressSaveInterval] ЛИБО при
 /// скачке на 10+ пунктов с последнего сохранения — после перезапуска
-/// карточка показывает свежий процент, а не застывший, и хранилище
-/// не забивается записью на каждый тик опроса.
+/// карточка показывает свежий процент, а не застывший.
 DateTime _restoreProgressSavedAt = DateTime.fromMillisecondsSinceEpoch(0);
 double _restoreProgressSavedValue = -1;
 const Duration _restoreProgressSaveInterval = Duration(seconds: 3);
@@ -3871,7 +3870,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                     ),
                 ],
               ),
-            ),
+            ],
           ),
         ),
       ),
