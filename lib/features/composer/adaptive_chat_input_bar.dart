@@ -90,7 +90,40 @@ import 'modes/image_gen_mode.dart';
 /// у google/*-tts и heygen-voice-1*). Локальная озвучка ответов чата
 /// (динамик, settings.autoTts) — отдельный on-device путь
 /// (TtsService) и этой панелью не управляется.
+///
+/// L7-composer-chips-icons:
+///  - область чипсов медиа-композера ограничена капом высоты
+///    ([kChipsMaxHeight]) и прокручивается ВЕРТИКАЛЬНО внутри панели:
+///    лишние чипсы уходят за край и листаются пальцем (свайп
+///    вверх/вниз);
+///  - при наборе текста (поле в фокусе, клавиатура открыта) область
+///    чипсов сворачивается сильнее ([kChipsCollapsedHeight]), чат
+///    остаётся виден, а чипсы продолжают листаться БЕЗ выхода из
+///    набора текста — прокрутка не снимает фокус;
+///  - суммарный кап панели (поле + чипсы + кнопки) — [kPanelMaxHeight]:
+///    держится по построению (при показанной полосе референсов кап
+///    чипсов уменьшается);
+///  - иконки увеличены: значки в чипсах 14 -> 17, иконка заголовка
+///    «Видео»/«Изображение» 15 -> 18 (pending-карточка в чате —
+///    18 -> 24, см. message_view.dart).
 class AdaptiveChatInputBar extends StatefulWidget {
+  /// L7-composer-chips-icons: капы высоты панели ввода с чипсами.
+  ///
+  /// - [kChipsMaxHeight] — максимальная высота ОБЛАСТИ ЧИПСОВ в
+  ///   спокойном состоянии (панель открыта, поле без фокуса). Лишние
+  ///   чипсы уходят за край области и листаются пальцем (свайп
+  ///   вверх/вниз) внутри самой панели.
+  /// - [kChipsCollapsedHeight] — кап области чипсов при наборе текста
+  ///   (поле в фокусе, клавиатура открыта): панель сворачивается
+  ///   сильнее, чат остаётся виден, чипсы продолжают листаться БЕЗ
+  ///   выхода из набора текста (прокрутка не снимает фокус).
+  /// - [kPanelMaxHeight] — суммарный кап панели (поле + чипсы + кнопки):
+  ///   держится по построению, в том числе с полосой референсов
+  ///   (кап чипсов в этом случае уменьшается).
+  static const double kChipsMaxHeight = 132;
+  static const double kChipsCollapsedHeight = 44;
+  static const double kPanelMaxHeight = 340;
+
   final ModelConfig config;
   final ActiveModelCapabilities capabilities;
   final TextEditingController? controller;
@@ -1032,6 +1065,27 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
     );
   }
 
+  /// L7-composer-chips-icons: область чипсов, ограниченная капом высоты
+  /// и прокручиваемая ВЕРТИКАЛЬНО внутри панели. Прокрутка не снимает
+  /// фокус с поля (клавиатура остаётся открытой) — чипсы листаются
+  /// свайпом вверх/вниз прямо во время набора текста.
+  Widget _cappedChips(
+    Widget chips, {
+    String? areaKey,
+    String? scrollKey,
+    required double cap,
+  }) {
+    return ConstrainedBox(
+      key: areaKey == null ? null : ValueKey<String>(areaKey),
+      constraints: BoxConstraints(maxHeight: cap),
+      child: SingleChildScrollView(
+        key: scrollKey == null ? null : ValueKey<String>(scrollKey),
+        scrollDirection: Axis.vertical,
+        child: chips,
+      ),
+    );
+  }
+
   /// R-AUDIO-1: композитор озвучки (TTS). Чипсы голоса — только
   /// документированные значения RouterAI; формат — mp3/pcm
   /// (google/*-tts и heygen — только pcm); скрепка образца голоса —
@@ -1378,6 +1432,10 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
   /// Композитор медиа-генерации (изображение/видео): чипсы параметров
   /// из каталога модели, скрепка референсов (только по каталогу),
   /// полоса миниатюр референсов, поле промпта, голосовой ввод и отправка.
+  ///
+  /// L7-composer-chips-icons: область чипсов внутри капа высоты с
+  /// вертикальной прокруткой; при наборе текста (фокус поля) область
+  /// сворачивается сильнее, прокрутка не снимает фокус.
   Widget _buildMediaComposer(BuildContext context, {required bool isVideo}) {
     return ListenableBuilder(
       listenable: settings,
@@ -1390,12 +1448,29 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
         final hasSpec =
             _override != null || widget.capabilities.params != null;
 
+        // L7: кап области чипсов. При фокусе поля (набор текста,
+        // клавиатура открыта) панель сворачивается сильнее — чипсы
+        // остаются доступны вертикальной прокруткой, не убирая
+        // клавиатуру. При показанной полосе референсов кап уменьшается,
+        // чтобы суммарная высота панели не превышала [kPanelMaxHeight]
+        // ни в одном состоянии.
+        double chipsCap = _focus.hasFocus
+            ? AdaptiveChatInputBar.kChipsCollapsedHeight
+            : AdaptiveChatInputBar.kChipsMaxHeight;
+        if (_supportsReferences && widget.mediaAttachments.isNotEmpty) {
+          chipsCap -= 84;
+          if (chipsCap < AdaptiveChatInputBar.kChipsCollapsedHeight) {
+            chipsCap = AdaptiveChatInputBar.kChipsCollapsedHeight;
+          }
+        }
+
         return Padding(
           padding: const EdgeInsets.fromLTRB(8, 4, 8, 12),
           child: AnimatedSize(
             duration: const Duration(milliseconds: 180),
             alignment: Alignment.bottomCenter,
             child: AnimatedContainer(
+              key: const ValueKey('l7_composer_panel'),
               duration: const Duration(milliseconds: 200),
               curve: Curves.easeOut,
               decoration: _composerDecoration(p),
@@ -1404,140 +1479,156 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 5,
+                  // L7-composer-chips-icons: область чипсов внутри капа
+                  // высоты, с вертикальной прокруткой: лишние чипсы
+                  // уходят за край и листаются пальцем (свайп
+                  // вверх/вниз); при наборе текста область сильнее
+                  // сворачивается, прокрутка НЕ снимает фокус и не
+                  // убирает клавиатуру.
+                  _cappedChips(
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: p.accent.withValues(alpha: 0.14),
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                isVideo
+                                    ? Icons.videocam_rounded
+                                    : Icons.image_rounded,
+                                // L7: иконка заголовка «Видео»/«Изображение»
+                                // увеличена 15 -> 18.
+                                size: 18,
+                                color: p.accent,
+                              ),
+                              const SizedBox(width: 5),
+                              Text(
+                                isVideo ? 'Видео' : 'Изображение',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                  color: p.accent,
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
-                        decoration: BoxDecoration(
-                          color: p.accent.withValues(alpha: 0.14),
-                          borderRadius: BorderRadius.circular(14),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(
-                              isVideo
-                                  ? Icons.videocam_rounded
-                                  : Icons.image_rounded,
+                        for (final ratio in ratios)
+                          _paramChip(
+                            p: p,
+                            icon: Icons.crop_rounded,
+                            label: ratio,
+                            selected: _selectedRatio == ratio,
+                            onTap: widget.streaming
+                                ? null
+                                : () {
+                                    HapticFeedback.selectionClick();
+                                    setState(() => _selectedRatio = ratio);
+                                    ActiveModelController
+                                        .updateSelectedMediaParams(
+                                      aspectRatio: ratio,
+                                    );
+                                    widget.onAspectRatioChanged?.call(ratio);
+                                  },
+                          ),
+                        if (isVideo && durations.isNotEmpty)
+                          for (final sec in durations)
+                            _paramChip(
+                              p: p,
+                              icon: Icons.timer_outlined,
+                              label: '${sec}с',
+                              selected: _selectedDuration == sec,
+                              onTap: widget.streaming
+                                  ? null
+                                  : () {
+                                      HapticFeedback.selectionClick();
+                                      setState(() =>
+                                          _selectedDuration = sec);
+                                      ActiveModelController
+                                          .updateSelectedMediaParams(
+                                        duration: sec,
+                                      );
+                                      widget.onDurationChanged?.call(sec);
+                                    },
+                            ),
+                        if (resolutions.isNotEmpty)
+                          for (final res in resolutions)
+                            _paramChip(
+                              p: p,
+                              icon: Icons.high_quality_outlined,
+                              label: res,
+                              selected: _selectedResolution == res,
+                              onTap: widget.streaming
+                                  ? null
+                                  : () {
+                                      HapticFeedback.selectionClick();
+                                      setState(
+                                          () => _selectedResolution = res);
+                                      ActiveModelController
+                                          .updateSelectedMediaParams(
+                                        resolution: res,
+                                      );
+                                      widget.onResolutionChanged?.call(res);
+                                    },
+                            ),
+                        if (qualities.isNotEmpty)
+                          for (final q in qualities)
+                            _paramChip(
+                              p: p,
+                              icon: Icons.auto_awesome_outlined,
+                              label: q,
+                              selected: _selectedQuality == q,
+                              onTap: widget.streaming
+                                  ? null
+                                  : () {
+                                      HapticFeedback.selectionClick();
+                                      setState(() => _selectedQuality = q);
+                                      ActiveModelController
+                                          .updateSelectedMediaParams(
+                                        quality: q,
+                                      );
+                                      widget.onQualityChanged?.call(q);
+                                    },
+                            ),
+                        if (!hasSpec)
+                          ActionChip(
+                            visualDensity: VisualDensity.compact,
+                            avatar: Icon(
+                              Icons.tune_rounded,
                               size: 15,
                               color: p.accent,
                             ),
-                            const SizedBox(width: 5),
-                            Text(
-                              isVideo ? 'Видео' : 'Изображение',
+                            label: Text(
+                              'Указать параметры вручную',
                               style: TextStyle(
                                 fontSize: 12,
-                                fontWeight: FontWeight.w700,
+                                fontWeight: FontWeight.w600,
                                 color: p.accent,
                               ),
                             ),
-                          ],
-                        ),
-                      ),
-                      for (final ratio in ratios)
-                        _paramChip(
-                          p: p,
-                          icon: Icons.crop_rounded,
-                          label: ratio,
-                          selected: _selectedRatio == ratio,
-                          onTap: widget.streaming
-                              ? null
-                              : () {
-                                  HapticFeedback.selectionClick();
-                                  setState(() => _selectedRatio = ratio);
-                                  ActiveModelController
-                                      .updateSelectedMediaParams(
-                                    aspectRatio: ratio,
-                                  );
-                                  widget.onAspectRatioChanged?.call(ratio);
-                                },
-                        ),
-                      if (isVideo && durations.isNotEmpty)
-                        for (final sec in durations)
-                          _paramChip(
-                            p: p,
-                            icon: Icons.timer_outlined,
-                            label: '${sec}с',
-                            selected: _selectedDuration == sec,
-                            onTap: widget.streaming
-                                ? null
-                                : () {
-                                    HapticFeedback.selectionClick();
-                                    setState(() => _selectedDuration = sec);
-                                    ActiveModelController
-                                        .updateSelectedMediaParams(
-                                      duration: sec,
-                                    );
-                                    widget.onDurationChanged?.call(sec);
-                                  },
-                          ),
-                      if (resolutions.isNotEmpty)
-                        for (final res in resolutions)
-                          _paramChip(
-                            p: p,
-                            icon: Icons.high_quality_outlined,
-                            label: res,
-                            selected: _selectedResolution == res,
-                            onTap: widget.streaming
-                                ? null
-                                : () {
-                                    HapticFeedback.selectionClick();
-                                    setState(() => _selectedResolution = res);
-                                    ActiveModelController
-                                        .updateSelectedMediaParams(
-                                      resolution: res,
-                                    );
-                                    widget.onResolutionChanged?.call(res);
-                                  },
-                          ),
-                      if (qualities.isNotEmpty)
-                        for (final q in qualities)
-                          _paramChip(
-                            p: p,
-                            icon: Icons.auto_awesome_outlined,
-                            label: q,
-                            selected: _selectedQuality == q,
-                            onTap: widget.streaming
-                                ? null
-                                : () {
-                                    HapticFeedback.selectionClick();
-                                    setState(() => _selectedQuality = q);
-                                    ActiveModelController
-                                        .updateSelectedMediaParams(
-                                      quality: q,
-                                    );
-                                    widget.onQualityChanged?.call(q);
-                                  },
-                          ),
-                      if (!hasSpec)
-                        ActionChip(
-                          visualDensity: VisualDensity.compact,
-                          avatar: Icon(
-                            Icons.tune_rounded,
-                            size: 15,
-                            color: p.accent,
-                          ),
-                          label: Text(
-                            'Указать параметры вручную',
-                            style: TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w600,
-                              color: p.accent,
+                            backgroundColor:
+                                p.accent.withValues(alpha: 0.10),
+                            side: BorderSide(
+                              color: p.accent.withValues(alpha: 0.35),
                             ),
+                            onPressed: _openManualParamsDialog,
                           ),
-                          backgroundColor: p.accent.withValues(alpha: 0.10),
-                          side: BorderSide(
-                            color: p.accent.withValues(alpha: 0.35),
-                          ),
-                          onPressed: _openManualParamsDialog,
-                        ),
-                    ],
+                      ],
+                    ),
+                    areaKey: 'l7_chips_area',
+                    scrollKey: 'l7_chips_scroll',
+                    cap: chipsCap,
                   ),
                   const SizedBox(height: 6),
                   // G2-media-references: полоса миниатюр референсов со
@@ -1744,7 +1835,8 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(icon, size: 14, color: fg),
+            // L7: значки параметров в чипсах увеличены 14 -> 17.
+            Icon(icon, size: 17, color: fg),
             const SizedBox(width: 4),
             Text(
               label,

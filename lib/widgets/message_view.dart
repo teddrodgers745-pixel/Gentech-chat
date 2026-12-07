@@ -1017,7 +1017,7 @@ class _PartImage extends StatelessWidget {
 /// («live» = listeners never dropped to zero; clear() живые ссылки не
 /// трогает). Поэтому перестройка чата / уход на другую вкладку и возврат
 /// больше НЕ вызывают исчезновения картинки на ~1 с (J5-T-NO-FLICKER).
-///_evict при [_retry] сохраняется ТОЛЬКО для неудачной загрузки (и
+/// Evict при [_retry] сохраняется ТОЛЬКО для неудачной загрузки (и
 /// предваряется снятием удержания), так что ретрай F1 по-прежнему идёт
 /// в сеть.
 class _RetryableNetworkImage extends StatefulWidget {
@@ -1448,6 +1448,10 @@ class _PartVideo extends StatelessWidget {
 /// ТОЙ ЖЕ задачи ([MessageView.onResumePendingJob]) без нового POST
 /// и без новой оплаты. Во время активной генерации (streaming) кнопка
 /// скрыта.
+///
+/// L7-composer-chips-icons: иконка типа задачи внутри кружка прогресса
+/// увеличена 18 -> 24 (скриншот 34197: иконка была заметно мельче
+/// соседних элементов панели).
 class _PartPending extends StatelessWidget {
   final PendingPart part;
   final Palette p;
@@ -1525,7 +1529,9 @@ class _PartPending extends StatelessWidget {
                         color: p.accent,
                       ),
                     ),
-                    Icon(_iconFor(part), size: 18, color: p.accent),
+                    // L7: иконка типа задачи в кружке прогресса
+                    // увеличена 18 -> 24.
+                    Icon(_iconFor(part), size: 24, color: p.accent),
                   ],
                 ),
               ),
