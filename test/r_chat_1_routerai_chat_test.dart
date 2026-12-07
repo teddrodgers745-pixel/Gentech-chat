@@ -1015,7 +1015,7 @@ void main() {
       final service = ChatService();
       Object? caught;
       try {
-        await for (final c in service.sendMessage(
+        await for (final _ in service.sendMessage(
           baseUrl: 'https://routerai.ru/api/v1',
           apiKey: 'sk-routerai-test-key',
           model: 'openai/gpt-4o',
@@ -1057,7 +1057,7 @@ void main() {
       final service = ChatService();
       Object? caught;
       try {
-        await for (final c in service.sendMessage(
+        await for (final _ in service.sendMessage(
           baseUrl: 'https://routerai.ru/api/v1',
           apiKey: 'sk-routerai-test-key',
           model: 'openai/gpt-4o',

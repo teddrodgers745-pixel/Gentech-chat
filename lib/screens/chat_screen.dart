@@ -1931,7 +1931,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       chat.title = txt.length > 40 ? '${txt.substring(0, 40)}…' : txt;
     }
     _input.clear();
-    // G2-media-references: референсы отправлены — вложения расходованы.
+    // G2-media-references: референсы отправлены — вложения расходуются.
     _attachments.clear();
     if (mounted) setState(() {});
     await _generateImage(
@@ -2184,7 +2184,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       chat.title = txt.length > 40 ? '${txt.substring(0, 40)}…' : txt;
     }
     _input.clear();
-    // G2-media-references: референсы отправлены — вложения расходованы.
+    // G2-media-references: референсы отправлены — вложения расходуются.
     _attachments.clear();
     if (mounted) setState(() {});
     await _generateVideo(
@@ -3768,7 +3768,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                     ),
                 ],
               ),
-            ),
+            ],
           ),
         ),
       ),
