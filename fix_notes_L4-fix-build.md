@@ -1,25 +1,28 @@
 НЕДОСТАЮЩИЕ ФАЙЛЫ: нет
 
-## Диагноз из лога сборки 839 (commit f2d01b4)
-Упал **шаг 9 «Analyze Code»** (`flutter analyze --no-fatal-infos`, exit 1); шаги 10–13 (Run tests, Restore keystore, Build APK 839, upload-artifact) — skipped, то есть до тестов и сборки дело не дошло. Ошибок — ровно 3, все в `test/l4_routerai_image_restore_test.dart`:
+L4-fix-build-heal1 — правка только теста, продакшен не тронут.
 
-- `455:11` и `581:11` — `The function 'restoreInterruptedSyncImages' isn't defined` (undefined_function);
-- `504:20` — `Undefined name 'kInterruptedImagePendingName'` (undefined_identifier).
+Единственное падение шага Run tests (CI run 47928597337):
+L4-T-RESTORE + L4-T-NO-SILENT-RESEND, строка 448
+«Expected: <1> / Actual: <0> — исходный запрос отправлен один раз».
 
-Остальные 25 замечаний — info (`prefer_const_constructors`), при `--no-fatal-infos` фатальными не являются. Это подтверждает гипотизу: L4 реализовал Storage/Executor-слои (in-flight записи `image_sync` в `ActiveJobsStore`, честная ошибка `resumeJob`), но UI-слой из fix_notes_L4 не был реализован — `chat_screen.dart` агент не менял, и функции, которые вызывает тест, не существовали нигде. Тест импортирует `../lib/screens/chat_screen.dart` без префикса, поэтому символы обязаны быть top-level в этой библиотеке. Вызовы из теста НЕ удалялись, тесты НЕ ослаблялись — реализованы недостающие функции по дизайну fix_notes_L4.
+Причина: утверждение проверялось сразу после первого GenProgress с
+'imgsync-...'. По замыслу L4 in-flight запись и GenProgress даёт
+ImagesApiExecutor ДО отправки POST /images — после выдачи события
+исполнитель продолжает запрос, и dispatch POST к моменту проверки мог
+ещё не завершиться (микротаск-цепочки исполнителя — translateWithCatalog,
+dio.post → close → _dispatch — и проверок теста гонятся в одном event
+loop). У остальных тестов этого пути гонки нет: R-MEDIA-1 дренирует
+поток до конца перед проверкой _sent, а L4-T-RETRY ждёт полного
+завершения resumePendingJobById. Запись in-flight при этом была
+сохранена (firstWhere по syncId прошёл) — сам путь исполнителя корректен.
 
-## Что изменено по слоям
-1. **lib/screens/chat_screen.dart** (слой UI/хранилище чата):
-   - `const String kInterruptedImagePendingName = 'Генерация прервана'` — честное имя карточки прерванного запроса.
-   - `restoreInterruptedSyncImages()` — холодный старт: находит записи `kind == 'image_sync'`, переименовывает карточку ожидания в «Генерация прервана» (jobId сохраняется), записи старше 24 ч выбрасывает из `ActiveJobsStore`; НИ ОДНОГО запроса провайдеру не отправляет (L4-T-NO-SILENT-RESEND).
-   - `retryInterruptedSyncImage(jobId)` — явный «Повторить»: читает запись, стирает её ДО отправки, отправляет РОВНО ОДИН новый POST /images по сохранённым данным (baseUrl/apiKey/model/prompt/parameters, routeHint image); GenCompleted адресуется старым идентификатором → карточка заменяется ImagePart (стоимость из usage), jobId снимка очищается; GenerationFailure → честная карточка ошибки. Повторный вызов по стёртому id — бездействие.
-   - `resumePendingJobById` переадресует записи `image_sync` в retry (после проверки «исполнитель уже жив» — защита от второго POST при повторном тапе).
-   - Холодный старт подключён: `initState` → postFrameCallback вызывает `restoreInterruptedSyncImages()` до `startRestoreSubscription()`.
-   - `resumePendingVideoJobsOnForeground` пропускает `image_sync`-записи (вид «видео» таким записям не назначается).
-2. **lib/core/generation/images_api_executor.dart**: новый опциональный параметр `syncJobId` — явный повтор переиспользует ТОТ ЖЕ локальный идентификатор in-flight записи (карточка ↔ запись остаются связанными; если убить приложение во время самого повтора, холодный старт снова найдёт запись). Обычные запросы получают новый `imgsync-...`, как раньше.
-3. **lib/core/generation/generation_service.dart**: `findLiveJobId` пропускает `image_sync` — они не являются живыми задачами провайдера, «Повторить запрос» обязан создать новую генерацию, а не «возобновить» локальный идентификатор.
+Фикс: перед expect(_countImagePosts(), 1) добавлено ограниченное по
+времени ожидание появления POST (_pumpUntil, 15 c), затем прежнее
+утверждение «ровно один». Сила проверок не ослаблена: проверка
+«перезапуск не переотправляет» ниже по-прежнему требует счётчик == 1,
+а повторный POST словил бы «Expected: <1> / Actual: <2>».
 
-Путь Polza не тронут: `restorePendingJobs`/`resumeJob` возобновляют `kind == 'image'` опросом GET /media/{id} без нового POST (L4-T-POLZA-UNTOUCHED).
-
-## Проверка живым тестом
-`flutter test test/l4_routerai_image_restore_test.dart` (6 тестов): L4-T-RESTORE (карточка «Генерация прервана» после перезапуска, запись сохранена, POST не отправлен), L4-T-NO-SILENT-RESEND, L4-T-RETRY (ровно один POST, ImagePart, снимок очищен, запись стёрта, повторный тап — без второго POST), L4-T-STALE (запись >24 ч выброшена, запросов нет), L4-T-ERASE-ON-ERROR, L4-T-POLZA-UNTOUCHED. Затем полный CI: Analyze → Run tests → Build APK 839+ (L4-T-GREEN).
+Изменённые файлы: test/l4_routerai_image_restore_test.dart (только
+этот тест + пояснение в шапке файла). Остальные файлы коммита 0068356
+проверены по логу — анализатор зелёный, иных падений тестов нет.
