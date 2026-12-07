@@ -9,6 +9,21 @@
 // ошибка. Настройки и чат используют ОДНО правило:
 // ChatService.effectiveSearchMode (в тестах подменяется тем же
 // nativeSearchProbe, что читает чат).
+//
+// F2-settings-probe-heal2 (лог CI run 47935307719, шаг 10 Run tests,
+// единственное падение — F2-T-SETTINGS-NATIVE-CALM, строка 81:
+// «Found 0 widgets with text "У модели нет нативного поиска — будет
+// использован поиск провайдера Polza."»): L5-routerai-search-modes
+// сделала спокойную подпись режима «Нативный» провайдер-нейтральной —
+// серверный поиск выполняет не только Polza (polza:web_search), но и
+// RouterAI (routerai:web_search, движок Exa), поэтому упоминание
+// «Polza» в подписи больше не соответствует фактическому поведению,
+// и текст в SearchSettingsSection._nativeDetail — «…будет использован
+// поиск провайдера.» (без имени провайдера; тот же паттерн, что в
+// _providerDetail, где текст зависит от активного подключения).
+// Ожидание теста приведено к фактическому тексту секции: проверяются
+// те же свойства (спокойная подпись вместо красной ошибки, отсутствие
+// баннера и «Повторить»). Продакшен не менялся.
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -78,9 +93,11 @@ void main() {
       await tester.pumpWidget(host());
       await tester.pump();
 
+      // heal2: подпись провайдер-нейтральна (L5-routerai-search-modes):
+      // серверный поиск выполняет активный провайдер — Polza ИЛИ RouterAI.
       expect(
         find.text('У модели нет нативного поиска — будет использован поиск '
-            'провайдера Polza.'),
+            'провайдера.'),
         findsOneWidget,
       );
       expect(
