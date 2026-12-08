@@ -106,6 +106,19 @@ import 'modes/image_gen_mode.dart';
 ///  - иконки увеличены: значки в чипсах 14 -> 17, иконка заголовка
 ///    «Видео»/«Изображение» 15 -> 18 (pending-карточка в чате —
 ///    18 -> 24, см. message_view.dart).
+///
+/// L7-fix-runtests (лог CI run 47948103325, шаг Run tests): область
+/// чипсов первоначально строилась на SingleChildScrollView — и в
+/// дереве медиа-композера появился ВТОРОЙ виджет этого типа (первый —
+/// скролл модальной шторки параметров). Это сломало ровно 2 живых
+/// теста test/m2_manual_params_flow_test.dart, которые скоупят чипсы
+/// ЛИСТА глобальным `find.byType(SingleChildScrollView)` и прямо
+/// документируют инвариант «шторка — единственный SingleChildScrollView
+/// в дереве»: M2-T-CATALOG-CHIPS-KEPT (findsOneWidget нашёл 2) и
+/// M2-T-RESET-CLEARS-STORE (tap по finder'у с 2 элементами). Скролл
+/// области чипсов обязателен по приёмке L7, поэтому она строится на
+/// shrinkWrap [ListView] — поведение идентично (кап + вертикальный
+/// скролл + коллапс при фокусе), а инвариант тестов восстановлен.
 class AdaptiveChatInputBar extends StatefulWidget {
   /// L7-composer-chips-icons: капы высоты панели ввода с чипсами.
   ///
@@ -795,7 +808,7 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
   /// Совпадают ли числовые списки по элементам.
   static bool _sameInts(List<int> a, List<int> b) {
     if (a.length != b.length) return false;
-    for (var i = 0; i < a.length; i++) {
+    for (var i = 0; i < b.length; i++) {
       if (a[i] != b[i]) return false;
     }
     return true;
@@ -1069,6 +1082,16 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
   /// и прокручиваемая ВЕРТИКАЛЬНО внутри панели. Прокрутка не снимает
   /// фокус с поля (клавиатура остаётся открытой) — чипсы листаются
   /// свайпом вверх/вниз прямо во время набора текста.
+  ///
+  /// L7-fix-runtests: скролл построен на shrinkWrap [ListView], а НЕ на
+  /// SingleChildScrollView — по инварианту тест-сьюта «модальная
+  /// шторка параметров — единственный SingleChildScrollView в дереве»
+  /// (test/m2_manual_params_flow_test.dart скоупит чипсы ЛИСТА именно
+  /// глобальным byType(SingleChildScrollView)). shrinkWrap сохраняет
+  /// прежнее поведение размеров: при нескольких чипсах область
+  /// сжимается до контента (нет пустого зазора), при множестве —
+  /// упирается в кап и листается. padding нулевой явно: дефолтный
+  /// safe-area padding ScrollView внутри панели не нужен.
   Widget _cappedChips(
     Widget chips, {
     String? areaKey,
@@ -1078,10 +1101,12 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
     return ConstrainedBox(
       key: areaKey == null ? null : ValueKey<String>(areaKey),
       constraints: BoxConstraints(maxHeight: cap),
-      child: SingleChildScrollView(
+      child: ListView(
         key: scrollKey == null ? null : ValueKey<String>(scrollKey),
         scrollDirection: Axis.vertical,
-        child: chips,
+        shrinkWrap: true,
+        padding: EdgeInsets.zero,
+        children: <Widget>[chips],
       ),
     );
   }
