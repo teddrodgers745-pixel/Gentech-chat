@@ -1,19 +1,8 @@
 НЕДОСТАЮЩИЕ ФАЙЛЫ: нет
-(Если имя пакета в pubspec.yaml отличается от «gentech_chat» — заменить package-импорты в test/l8_select_all_white_test.dart — это единственное, что зависит от имени пакета.)
 
-ПРИЧИНА БАГА
-- `SelectionArea` в `lib/screens/chat_screen.dart` (_messages) оборачивает весь список сообщений. При «Выбрать всё» каждый выделенный `RenderParagraph` рисует хайлайт цветом системного дефолта (`DefaultSelectionStyle`/`TextSelectionTheme`: полупрозрачный бледно-серый `0x40808080` в тёмной теме, бледно-зелёный `0x4018973E` в светлой). На плотном чате выделенный текст занимает почти всю площадь сообщений — вся область экрана выглядит «бело-бледной» (скриншот 34202). Явный цвет выделения в приложении нигде не задавался.
-- Пинч-логика U1 (Listener + физика `NeverScrollableScrollPhysics` + stale-pointer prune) НЕ является источником заливки — не тронута (L8-T-PINCH-KEPT сохранён: покрыт существующим test/u1_chat_pinch_and_viewer_cancel_test.dart, остаётся зелёным).
-
-ЧТО ИЗМЕНЕНО ПО СЛОЯМ
-1. UI (lib/widgets/message_view.dart): корень каждого сообщения обёрнут в `DefaultSelectionStyle(selectionColor: p.accent.withValues(alpha: 0.2))` (внутри ListenableBuilder, поэтому цвет всегда актуален для текущей палитры). Тело builder вынесено в локальную функцию `buildBody()` — вся прежняя логика (user-плашка, ErrorBubble, ToolCallCard, карточка ответа) сохранена 1:1. Вложенный SelectionArea блока отладки (_debugTile) автоматически наследует тот же явный цвет, т.к. находится под обёрткой.
-2. Слои сервис/исполнитель/API не затронуты: баг чисто отрисовочный (цвет хайлайта выделения), сквозная трассировка не требуется.
-3. Тест test/l8_select_all_white_test.dart (новый):
-   - L8-T-REPRO: накачивается MessageView внутри SelectionArea (как в чате), проверяется наличие явного `DefaultSelectionStyle` в поддереве сообщения, отличие его цвета от системного дефолта и отсутствие белого/бледного цвета. ПАДАЮЩИЙ ASSERT ДО ФИКСА: `expect(styleFinder, findsOneWidget)` — до фикса виджета `DefaultSelectionStyle` в поддереве нет, тест падает здесь.
-   - L8-T-COPY: программный selectAll (SelectionChangedCause.toolbar) + getSelectedContent == текст + copy() — выделение и копирование работают после фикса.
-
-КАК ПРОВЕРИТЬ ЖИВЫМ ТЕСТОМ
-1. Открыть чат с длинным ответом модели → долгое нажатие по сообщению → «Выбрать все» → фон экрана остаётся прежним (бледной вуали нет), выделение видно как мягкий акцентный хайлайт.
-2. Копировать — текст попадает в буфер.
-3. Пинч двумя пальцами — масштаб шрифта работает как раньше (U1 не тронут).
-4. flutter test / CI Run tests — зелёные (новый тест + существующие, включая u1 пинч-тест).
+Задача L8-select-all-white-heal1 (CI run 48156568448, шаг 9 Analyze Code).
+Упавшая сборка содержала три error — все ТОЛЬКО в новом test/l8_select_all_white_test.dart (продакшен-правка MessageView валидна, ошибок не даёт):
+1) undefined_function 'newId' (44:26) — newId недостижим из импорта models.dart; идентификатор сообщения поведению теста не важен — фиксированная строка, лишний импорт удалён (правило неиспользуемых импортов).
+2) undefined_method 'getSelectedContent' (102:28) и 'copy' (108:12) — во Flutter 3.35 у SelectableRegionState нет getSelectedContent (удалён из SDK) и нет copy; копирование переделано на документированный путь системного меню SelectionArea: selectAll → copySelection(SelectionChangedCause.toolbar) (TextSelectionDelegate, реализуемый SelectableRegionState), результат читается из буфера обмена, канал 'flutter/platform' замокан в setUp — детерминированно.
+3) Сопутствующая защита живого исполнения (Run tests) того же файла: GoogleFonts.config.allowRuntimeFetching = false (MessageView с непустым контентом рендерит fontStyle → google_fonts, приём зелёного l7-теста) и адресный поиск явного DefaultSelectionStyle через find.descendant внутри MessageView (MaterialApp может ставить свой системный DefaultSelectionStyle выше сообщения — прежний findsOneWidget по всему дереву дал бы ложное падение; assert «до фикса 0 найдено» сохранён).
+Возвращён полный файл test/l8_select_all_white_test.dart; lib-файлы не менялись.

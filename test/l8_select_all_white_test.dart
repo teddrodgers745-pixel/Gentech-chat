@@ -10,9 +10,36 @@
 // (акцент с малой альфой) — фон экрана не «белеет», выделение и копирование
 // работают (см. lib/widgets/message_view.dart).
 //
-// ВАЖНО: имя пакета в import'ах ниже — «gentech_chat» (как называется
-// проект в pubspec.yaml). Если фактическое имя пакета иное — заменить
-// только эти импорты (тестовая логика не зависит от них).
+// L8-select-all-white-heal1 (лог CI run 48156568448, шаг 9 Analyze Code:
+// все три error — ТОЛЬКО в ЭТОМ файле, до Run tests дело не дошло;
+// продакшен-правка MessageView ошибок анализатора не имеет):
+//  1) undefined_function 'newId' (44:26): newId тесту из импортированной
+//     библиотеки models недоступен. Идентификатор сообщения поведению
+//     теста не важен — фиксированная строка; ставший ненужным импорт
+//     удалён (правило неиспользуемых импортов).
+//  2) undefined_method 'getSelectedContent' (102:28) и 'copy' (108:12):
+//     во Flutter 3.35 у SelectableRegionState нет getSelectedContent
+//     (удалён из SDK) и нет метода copy. Копирование теперь выполняется
+//     тем же методом, который вызывает системное контекстное меню
+//     SelectionArea — copySelection(SelectionChangedCause.toolbar)
+//     (метод TextSelectionDelegate, реализуемый SelectableRegionState);
+//     результат проверяется по буферу обмена, канал Clipboard
+//     ('flutter/platform' — SystemChannels.platform) замокан в setUp —
+//     детерминированно, без платформенной зависимости.
+//  3) deprecated 'opacity' (84:34) — info, --no-fatal-infos не роняет;
+//     строка не менялась.
+//  Сопутствующая защита среды для живого исполнения (Run tests):
+//  - GoogleFonts.config.allowRuntimeFetching = false в setUp —
+//    MessageView с непустым контентом рендерит текст через fontStyle
+//    (theme.dart -> google_fonts), без флага тест висел бы на сетевой
+//    загрузке шрифта (тот же приём, что в зелёном
+//    l7_composer_chips_icons_test);
+//  - поиск явного DefaultSelectionStyle сделан адресным
+//    (find.descendant внутри MessageView): MaterialApp может
+//    устанавливать СВОЙ системный DefaultSelectionStyle выше сообщения —
+//    проверяем именно стиль СООБЩЕНИЯ, введённый фиксом. До фикса в
+//    поддереве MessageView стиля нет (0 найдено) — тест по-прежнему
+//    падает до фикса (L8-T-REPRO).
 //
 // Существующий пинч-тест test/u1_chat_pinch_and_viewer_cancel_test.dart
 // остаётся зелёным: поведение пинча (U1) этим фиксом не затронуто
@@ -20,11 +47,16 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:google_fonts/google_fonts.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import 'package:gentech_chat/models.dart';
 import 'package:gentech_chat/models/chat_message.dart';
 import 'package:gentech_chat/widgets/message_view.dart';
+
+/// Замоканный буфер обмена: copySelection пишет выделение через
+/// Clipboard.setData на канале SystemChannels.platform
+/// ('flutter/platform'). Читается напрямую из замыкания в setUp.
+String? _clipboardText;
 
 /// Хост, повторяющий структуру чата: SelectionArea вокруг списка
 /// сообщений — ровно как в lib/screens/chat_screen.dart (_messages).
@@ -40,14 +72,38 @@ Widget _host(Widget messageView) {
   );
 }
 
+/// Сообщение ассистента. Идентификатор поведению теста не важен
+/// (heal1 п.1: newId из тестового окружения недостижим — см. шапку).
 Future<ChatMessage> _assistantMessage(String text) async {
-  return ChatMessage(id: newId(), role: 'assistant', content: text);
+  return ChatMessage(id: 'l8_assistant_msg', role: 'assistant', content: text);
 }
 
 void main() {
   setUp(() {
     TestWidgetsFlutterBinding.ensureInitialized();
     SharedPreferences.setMockInitialValues(<String, Object>{});
+    // MessageView с непустым контентом рендерит текст через fontStyle
+    // (theme.dart -> google_fonts): в виджет-тестах шрифты из сети не
+    // догружаются — иначе тест висит на загрузке шрифта.
+    GoogleFonts.config.allowRuntimeFetching = false;
+    _clipboardText = null;
+    // Канал буфера обмена: фиксируем Clipboard.setData (его выполняет
+    // copySelection), getData не требуется проверками этого файла.
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') {
+        final args = call.arguments;
+        if (args is Map) {
+          _clipboardText = args['text'] as String?;
+        }
+        return null;
+      }
+      return null;
+    });
+  });
+
+  tearDown(() {
+    GoogleFonts.config.allowRuntimeFetching = true;
   });
 
   // L8-T-REPRO: при «Выбрать всё» фон остаётся прежним. Проверяем,
@@ -62,15 +118,22 @@ void main() {
     await tester.pumpWidget(_host(MessageView(message: message)));
     await tester.pumpAndSettle();
 
-    // (1) Фикс подключён: явный DefaultSelectionStyle в поддереве.
-    final styleFinder = find.byWidgetPredicate(
-      (Widget w) => w is DefaultSelectionStyle,
+    // (1) Фикс подключён: явный DefaultSelectionStyle в поддереве
+    // MessageView. Поиск адресный (heal1): MaterialApp может ставить
+    // свой системный DefaultSelectionStyle ВЫШЕ сообщения — проверяем
+    // именно стиль сообщения, введённый фиксом.
+    final styleFinder = find.descendant(
+      of: find.byType(MessageView),
+      matching: find.byWidgetPredicate(
+        (Widget w) => w is DefaultSelectionStyle,
+      ),
     );
     expect(styleFinder, findsOneWidget,
         reason: 'до фикса бледный дефолтный цвет выделения использовался '
             'повсюду — явного стиля выделения в сообщении не было');
 
-    // (2) Цвет выделения отличен от системного дефолта (вне обёртки).
+    // (2) Цвет выделения отличен от системного дефолта (вне обёртки:
+    // SelectionArea — родитель сообщения, его стиль — системный).
     final outerCtx = tester.element(find.byType(SelectionArea).first);
     final outerColor = DefaultSelectionStyle.of(outerCtx).selectionColor;
     final style = tester.widget<DefaultSelectionStyle>(styleFinder);
@@ -99,19 +162,20 @@ void main() {
     region.selectAll(SelectionChangedCause.toolbar);
     await tester.pump();
 
-    final content = region.getSelectedContent();
-    expect(content, isNotNull,
-        reason: 'после «Выбрать всё» выделение не должно быть пустым');
-    expect(content!.plainText, contains(text));
-
-    // Копирование — тот же путь, что выполняет реальный UI.
-    region.copy(SelectionChangedCause.toolbar);
+    // Копирование — тот же метод, который вызывает системное
+    // контекстное меню SelectionArea: copySelection
+    // (TextSelectionDelegate, реализуемый SelectableRegionState).
+    // heal1: прежние region.getSelectedContent() и region.copy() во
+    // Flutter 3.35 не существуют (undefined_method, CI 48156568448).
+    // Буфер обмена замокан в setUp — проверка детерминированная.
+    region.copySelection(SelectionChangedCause.toolbar);
     await tester.pump();
-    final clip = await Clipboard.getData(Clipboard.kTextPlain);
-    // В тестовой среде платформенный канал Clipboard может не
-    // доставлять значение — проверяем выделение, копирование не падает.
-    if (clip != null) {
-      expect(clip.text, contains(text));
-    }
+    await tester.pump();
+
+    expect(_clipboardText, isNotNull,
+        reason: 'после «Выбрать всё» и копирования буфер обмена '
+            'не должен быть пустым');
+    expect(_clipboardText, contains(text),
+        reason: 'в буфер обмена попал именно текст сообщения');
   });
 }
