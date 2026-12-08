@@ -82,7 +82,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
       'presets': data,
     });
     await Clipboard.setData(ClipboardData(text: payload));
-    if (mounted) return;
+    // L9-settings-sections-heal1 (лог CI run 48165705815): инверсия
+    // `if (mounted) return;` из коммита 42155db — снэк «Скопировано
+    // пресетов: N» не показывался ни разу при живом виджете (и был бы
+    // показан только после размонтирования, где ScaffoldMessenger недоступен).
+    // Возвращено корректное `if (!mounted) return;` — поведение до правки.
+    if (!mounted) return;
     _snack('Скопировано пресетов: ${list.length} (без API-ключей)');
   }
 

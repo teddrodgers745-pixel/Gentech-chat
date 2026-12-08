@@ -55,8 +55,12 @@ class _PolzaAuthSectionState extends State<PolzaAuthSection> {
   /// L9-settings-sections: заголовок секции подключения — uppercase
   /// имя провайдера с иконкой и тонкой линией до края. Даёт визуальную
   /// иерархию при прокрутке: секции Polza и RouterAI не сливаются.
+  /// L9-settings-sections-heal1: ключ по требованию живого теста
+  /// L9-T-SECTIONS (settings_section_header_polza) — раньше заголовок
+  /// был без ключа, и тест не находил ни один виджет.
   Widget _sectionHeader(Palette p) {
     return Padding(
+      key: const ValueKey<String>('settings_section_header_polza'),
       padding: const EdgeInsets.only(bottom: 8),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.center,

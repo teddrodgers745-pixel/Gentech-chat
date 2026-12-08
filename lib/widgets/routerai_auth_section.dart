@@ -56,8 +56,11 @@ class _RouterAiAuthSectionState extends State<RouterAiAuthSection> {
   /// L9-settings-sections: заголовок секции подключения — uppercase
   /// имя провайдера с иконкой и тонкой линией до края. Даёт визуальную
   /// иерархию при прокрутке: секции Polza и RouterAI не сливаются.
+  /// L9-settings-sections-heal1: ключ по требованию живого теста
+  /// L9-T-SECTIONS (settings_section_header_routerai).
   Widget _sectionHeader(Palette p) {
     return Padding(
+      key: const ValueKey<String>('settings_section_header_routerai'),
       padding: const EdgeInsets.only(bottom: 8),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.center,
@@ -328,11 +331,17 @@ class _RouterAiAuthSectionState extends State<RouterAiAuthSection> {
         ),
         // L9-settings-sections: до входа карточка показывает
         // информационный ряд (статус + ключ), как authed-состояние.
+        // L9-settings-sections-heal1 (лог CI run 48165705815, шаг 10
+        // Run tests, L9-T-OAUTH-CARD строка 116: «Found 2 widgets with
+        // text "Не подключено"»): бейдж И значение инфобокса дублировали
+        // одну и ту же строку, тест требует РОВНО одну. Бейдж остаётся
+        // (тест: «бейдж статуса должен быть виден и до входа»), значение
+        // инфобокса переформулировано — уникальный текст без дублей.
         const SizedBox(height: 12),
         Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Expanded(child: _infoBox(p, 'Статус', 'Не подключено')),
+            Expanded(child: _infoBox(p, 'Статус', 'Ожидает входа')),
             const SizedBox(width: 10),
             Expanded(child: _infoBox(p, 'Ключ', 'Не задан')),
           ],
