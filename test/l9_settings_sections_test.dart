@@ -10,6 +10,18 @@
 // L9-T-ACTIONS-KEPT: действия авторизации сохранены — правка меняет
 //                    только отображение (кнопки включены и привязаны
 //                    к исходным обработчикам auth-сервисов).
+//
+// L9-fix-runtests (лог CI run 48166696092, шаг 10 Run tests, строки
+// 147 и 159): оба падения — один и тот же хрупкий finder. В бою кнопки
+// входа создаются через FilledButton.icon, а он возвращает приватный
+// подкласс _FilledButtonWithIcon extends FilledButton (runtimeType
+// отличается). find.byType/find.widgetWithText сравнивают runtimeType
+// ТОЧНО и подклассы не матчат (док: "This does not do subclass tests"),
+// поэтому кнопка с надписью «Войти через ...» не находилась, хотя была
+// в дереве и работала. Поиск переведён на find.byWidgetPredicate
+// (`is FilledButton`) — он матчит и базовый класс, и подклассы.
+// Строгость проверок не снижена: по-прежнему требуется РОВНО одна
+// FilledButton с нужной надписью и ненулевым onPressed.
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -17,6 +29,19 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../lib/screens/settings_screen.dart';
+
+/// L9-fix-runtests: кнопка с надписью [text] — FilledButton или его
+/// подкласс (в бою используется FilledButton.icon → _FilledButtonWithIcon).
+/// find.widgetWithText(FilledButton, ...) не находит .icon-кнопки:
+/// find.byType матчит runtimeType точно. Предикат `is FilledButton`
+/// матчит и базовый класс, и его подклассы.
+Finder filledButtonWithText(String text) => find.ancestor(
+      of: find.text(text),
+      matching: find.byWidgetPredicate(
+        (Widget w) => w is FilledButton,
+        description: 'is FilledButton (или подкласс .icon-варианта)',
+      ),
+    );
 
 void main() {
   // G1-паттерн (см. theme.dart fontStyle): в тестовом процессе запрещаем
@@ -140,10 +165,9 @@ void main() {
     );
 
     // Действие входа доступно прямо из карточки.
-    final loginButton = find.widgetWithText(
-      FilledButton,
-      'Войти через RouterAI',
-    );
+    // L9-fix-runtests: filledButtonWithText матчит и FilledButton,
+    // и подкласс _FilledButtonWithIcon, который создаёт FilledButton.icon.
+    final loginButton = filledButtonWithText('Войти через RouterAI');
     expect(loginButton, findsOneWidget);
   });
 
@@ -154,30 +178,22 @@ void main() {
     // Кнопки входа присутствуют, включены и остались привязанными
     // к исходным обработчикам (мы не трогали логику авторизации —
     // только отображение).
-    final routeraiLogin =
-        find.widgetWithText(FilledButton, 'Войти через RouterAI');
+    final routeraiLogin = filledButtonWithText('Войти через RouterAI');
     expect(routeraiLogin, findsOneWidget);
     expect(tester.widget<FilledButton>(routeraiLogin).onPressed,
         isNotNull, reason: 'кнопка входа RouterAI должна оставаться рабочей');
 
-    final polzaLogin =
-        find.widgetWithText(FilledButton, 'Войти через Polza');
+    final polzaLogin = filledButtonWithText('Войти через Polza');
     expect(polzaLogin, findsOneWidget);
     expect(tester.widget<FilledButton>(polzaLogin).onPressed, isNotNull,
         reason: 'кнопка входа Polza должна оставаться рабочей');
 
     // После перестройки (прокрутки) действия не потерялись.
     await scrollUp(tester, 120);
+    final routeraiLoginAfterScroll = filledButtonWithText('Войти через RouterAI');
+    expect(routeraiLoginAfterScroll, findsOneWidget);
     expect(
-      find.widgetWithText(FilledButton, 'Войти через RouterAI'),
-      findsOneWidget,
-    );
-    expect(
-      tester
-          .widget<FilledButton>(
-            find.widgetWithText(FilledButton, 'Войти через RouterAI'),
-          )
-          .onPressed,
+      tester.widget<FilledButton>(routeraiLoginAfterScroll).onPressed,
       isNotNull,
     );
   });
