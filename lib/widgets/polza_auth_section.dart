@@ -13,6 +13,10 @@ import 'connection_models_panel.dart';
 
 /// Карточка аккаунта Polza AI (OAuth 2.0 PKCE) — первая секция настроек.
 ///
+/// L9-settings-sections: карточке предшествует заголовок секции
+/// (uppercase-имя провайдера + разделительная линия), карточка всегда
+/// показывает имя провайдера и статус (Подключено / Не подключено).
+///
 /// До входа: кнопка «Войти через Polza» (системный браузер + локальный
 /// loopback-перехват редиректа), состояние ожидания и ручной ввод
 /// кода/ключа. После входа: статус, email/имя, маскированный токен,
@@ -46,6 +50,32 @@ class _PolzaAuthSectionState extends State<PolzaAuthSection> {
         unawaited(polzaAuth.refreshAccountStatus());
       }
     });
+  }
+
+  /// L9-settings-sections: заголовок секции подключения — uppercase
+  /// имя провайдера с иконкой и тонкой линией до края. Даёт визуальную
+  /// иерархию при прокрутке: секции Polza и RouterAI не сливаются.
+  Widget _sectionHeader(Palette p) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          Icon(Icons.bolt_rounded, size: 15, color: p.accent),
+          const SizedBox(width: 6),
+          const Text(
+            'POLZA AI',
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w800,
+              letterSpacing: 1.2,
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(child: Container(height: 1, color: p.divider)),
+        ],
+      ),
+    );
   }
 
   Future<void> _manualCodeDialog(BuildContext context) async {
@@ -153,7 +183,9 @@ class _PolzaAuthSectionState extends State<PolzaAuthSection> {
           return Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              _sectionHeader(p),
               Container(
+                key: const ValueKey<String>('polza_auth_card'),
                 padding: const EdgeInsets.all(16),
                 decoration: BoxDecoration(
                   color: p.surface,
@@ -247,6 +279,10 @@ class _PolzaAuthSectionState extends State<PolzaAuthSection> {
                           color: p.text,
                         ),
                       ),
+                      // L9-settings-sections: карточка без входа —
+                      // это рабочее состояние, а не пустой блок:
+                      // бейдж статуса виден всегда.
+                      _badge('Не подключено', p.muted, p),
                       _badge('OAuth 2.0 PKCE', p.accent, p),
                     ],
                   ),
@@ -263,6 +299,17 @@ class _PolzaAuthSectionState extends State<PolzaAuthSection> {
                 ],
               ),
             ),
+          ],
+        ),
+        // L9-settings-sections: до входа карточка показывает
+        // информационный ряд (статус + ключ), как authed-состояние.
+        const SizedBox(height: 12),
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(child: _infoBox(p, 'Статус', 'Не подключено')),
+            const SizedBox(width: 10),
+            Expanded(child: _infoBox(p, 'Ключ', 'Не задан')),
           ],
         ),
         if (err != null && err.isNotEmpty) ...[
@@ -301,6 +348,7 @@ class _PolzaAuthSectionState extends State<PolzaAuthSection> {
           SizedBox(
             width: double.infinity,
             child: FilledButton.icon(
+              key: const ValueKey<String>('polza_login_button'),
               onPressed: polzaAuth.startOAuthPkceFlow,
               icon: const Icon(Icons.login_rounded, size: 19),
               label: const Text(

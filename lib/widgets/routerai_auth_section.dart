@@ -13,6 +13,13 @@ import 'connection_models_panel.dart';
 /// Карточка аккаунта RouterAI (OAuth 2.0 PKCE) — вторая секция настроек,
 /// размещается ниже карточки Polza AI.
 ///
+/// L9-settings-sections: карточке предшествует заголовок секции
+/// (uppercase-имя провайдера + разделительная линия). Карточка больше
+/// не выглядит бедной: и до входа показываются имя провайдера, бейдж
+/// статуса («Не подключено»), информационный ряд «Статус / Ключ» и
+/// действия; после входа — бейдж «Подключено», информационный ряд
+/// «Статус сессии / Ключ» и действия (вход/выход, обновление).
+///
 /// До входа: кнопка «Войти через RouterAI» (системный браузер и локальный
 /// loopback-перехват редиректа), состояние ожидания и ручной ввод кода
 /// или ключа. После входа: статус, маскированный ключ (sk-...), значок
@@ -44,6 +51,32 @@ class _RouterAiAuthSectionState extends State<RouterAiAuthSection> {
         unawaited(routerAiAuth.refreshAccountStatus());
       }
     });
+  }
+
+  /// L9-settings-sections: заголовок секции подключения — uppercase
+  /// имя провайдера с иконкой и тонкой линией до края. Даёт визуальную
+  /// иерархию при прокрутке: секции Polza и RouterAI не сливаются.
+  Widget _sectionHeader(Palette p) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          Icon(Icons.hub_outlined, size: 15, color: p.accent),
+          const SizedBox(width: 6),
+          const Text(
+            'ROUTERAI',
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w800,
+              letterSpacing: 1.2,
+            ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(child: Container(height: 1, color: p.divider)),
+        ],
+      ),
+    );
   }
 
   Future<void> _manualCodeDialog(BuildContext context) async {
@@ -140,7 +173,9 @@ class _RouterAiAuthSectionState extends State<RouterAiAuthSection> {
           return Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              _sectionHeader(p),
               Container(
+                key: const ValueKey<String>('routerai_auth_card'),
                 padding: const EdgeInsets.all(16),
                 decoration: BoxDecoration(
                   color: p.surface,
@@ -208,6 +243,40 @@ class _RouterAiAuthSectionState extends State<RouterAiAuthSection> {
     );
   }
 
+  /// L9-settings-sections: информационный бокс, как в карточке Polza —
+  /// маленький контейнер «метка + значение» для статуса и ключа.
+  Widget _infoBox(Palette p, String label, String value) {
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: p.bg.withValues(alpha: 0.55),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: p.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            label,
+            softWrap: true,
+            style: TextStyle(fontSize: 11.5, color: p.muted),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            value,
+            softWrap: true,
+            style: TextStyle(
+              fontSize: 13.5,
+              fontWeight: FontWeight.w700,
+              color: p.text,
+              height: 1.25,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildUnsigned(BuildContext context, Palette p) {
     final busy = routerAiAuth.isAuthenticating;
     final err = routerAiAuth.errorMessage;
@@ -236,6 +305,9 @@ class _RouterAiAuthSectionState extends State<RouterAiAuthSection> {
                           color: p.text,
                         ),
                       ),
+                      // L9-settings-sections: статус всегда виден —
+                      // карточка не превращается в пустой блок.
+                      _badge('Не подключено', p.muted, p),
                       _badge('OAuth 2.0 PKCE', p.accent, p),
                     ],
                   ),
@@ -253,6 +325,28 @@ class _RouterAiAuthSectionState extends State<RouterAiAuthSection> {
               ),
             ),
           ],
+        ),
+        // L9-settings-sections: до входа карточка показывает
+        // информационный ряд (статус + ключ), как authed-состояние.
+        const SizedBox(height: 12),
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(child: _infoBox(p, 'Статус', 'Не подключено')),
+            const SizedBox(width: 10),
+            Expanded(child: _infoBox(p, 'Ключ', 'Не задан')),
+          ],
+        ),
+        const SizedBox(height: 10),
+        Text(
+          'После входа здесь появится статус сессии, ключ и панель '
+          'загрузки моделей каталога RouterAI.',
+          softWrap: true,
+          style: TextStyle(
+            fontSize: 12,
+            color: p.muted,
+            height: 1.3,
+          ),
         ),
         if (err != null && err.isNotEmpty) ...[
           const SizedBox(height: 12),
@@ -290,6 +384,7 @@ class _RouterAiAuthSectionState extends State<RouterAiAuthSection> {
           SizedBox(
             width: double.infinity,
             child: FilledButton.icon(
+              key: const ValueKey<String>('routerai_login_button'),
               onPressed: routerAiAuth.startOAuthPkceFlow,
               icon: const Icon(Icons.login_rounded, size: 19),
               label: const Text(
@@ -393,17 +488,6 @@ class _RouterAiAuthSectionState extends State<RouterAiAuthSection> {
                         _badge('Активно в чате', RouterAiAuthSection._ok, p),
                     ],
                   ),
-                  const SizedBox(height: 2),
-                  // Маскированный ключ переносится целиком, без обрезки.
-                  Text(
-                    'Ключ: ${routerAiAuth.maskedToken}',
-                    softWrap: true,
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: p.muted,
-                      height: 1.3,
-                    ),
-                  ),
                 ],
               ),
             ),
@@ -425,7 +509,20 @@ class _RouterAiAuthSectionState extends State<RouterAiAuthSection> {
             ),
           ],
         ),
+        // L9-settings-sections: после входа карточка показывает
+        // полноценный информационный ряд (статус сессии + ключ) —
+        // не только текстовую строку.
         const SizedBox(height: 14),
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(child: _infoBox(p, 'Статус сессии', 'Активна')),
+            const SizedBox(width: 10),
+            // Маскированный ключ переносится целиком, без обрезки.
+            Expanded(child: _infoBox(p, 'Ключ', routerAiAuth.maskedToken)),
+          ],
+        ),
+        const SizedBox(height: 12),
         Wrap(
           spacing: 8,
           runSpacing: 8,

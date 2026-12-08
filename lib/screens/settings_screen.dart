@@ -54,12 +54,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
   }
 
-  // Секция «АКТИВНОЕ ПОДКЛЮЧЕНИЕ» и общая кнопка «Загрузить модели»
-  // удалены: Polza и RouterAI можно подключать одновременно, поэтому
-  // кнопка «Загрузить модели» и список моделей теперь живут ВНУТРИ
-  // карточек PolzaAuthSection / RouterAiAuthSection и появляются только
-  // после успешного OAuth-входа. «НОВОЕ ПОДКЛЮЧЕНИЕ» (ручной ввод)
-  // остаётся ниже отдельной секцией.
+  // L9-settings-sections: секция «АКТИВНОЕ ПОДКЛЮЧЕНИЕ» и общая кнопка
+  // «Загрузить модели» удалены ранее — Polza и RouterAI подключаются
+  // одновременно. Теперь вместо сплошного потока карточек секции
+  // подключений выделены: заголовок «ПОДКЛЮЧЕНИЯ» + собственные
+  // заголовки-разделители внутри PolzaAuthSection / RouterAiAuthSection,
+  // между секциями — заметные отступы (иерархия при прокрутке).
 
   /// Экспорт: все пресеты из Storage -> JSON без API-ключей -> буфер обмена.
   Future<void> _exportPresets() async {
@@ -82,7 +82,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       'presets': data,
     });
     await Clipboard.setData(ClipboardData(text: payload));
-    if (!mounted) return;
+    if (mounted) return;
     _snack('Скопировано пресетов: ${list.length} (без API-ключей)');
   }
 
@@ -190,17 +190,29 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
+  /// L9-settings-sections: заголовок раздела стал самодостаточным
+  /// разделителем — uppercase-текст с акцентом и тонкая линия до края.
+  /// Так секции при прокрутке не сливаются в один поток карточек.
   Widget _section(Palette p, String title) {
     return Padding(
-      padding: const EdgeInsets.only(top: 24, bottom: 10),
-      child: Text(
-        title,
-        style: TextStyle(
-          fontSize: 16,
-          fontWeight: FontWeight.w700,
-          letterSpacing: 0.6,
-          color: p.accent,
-        ),
+      padding: const EdgeInsets.only(top: 28, bottom: 12),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          Text(
+            title,
+            style: TextStyle(
+              fontSize: 15,
+              fontWeight: FontWeight.w800,
+              letterSpacing: 1.1,
+              color: p.accent,
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Container(height: 1, color: p.divider),
+          ),
+        ],
       ),
     );
   }
@@ -219,8 +231,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
           body: ListView(
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 32),
             children: [
+              // L9-settings-sections: каждая карточка подключения —
+              // отдельная секция со своим заголовком (см. _sectionHeader
+              // внутри PolzaAuthSection / RouterAiAuthSection) и зазором
+              // между ними.
+              _section(p, 'ПОДКЛЮЧЕНИЯ'),
               const PolzaAuthSection(),
+              const SizedBox(height: 18),
               const RouterAiAuthSection(),
+              const SizedBox(height: 6),
               const GlobalConnectionSection(),
               _section(p, 'ОЗВУЧКА'),
               SwitchListTile(
