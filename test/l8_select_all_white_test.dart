@@ -23,9 +23,7 @@
 //     тем же методом, который вызывает системное контекстное меню
 //     SelectionArea — copySelection(SelectionChangedCause.toolbar)
 //     (метод TextSelectionDelegate, реализуемый SelectableRegionState);
-//     результат проверяется по буферу обмена, канал Clipboard
-//     ('flutter/platform' — SystemChannels.platform) замокан в setUp —
-//     детерминированно, без платформенной зависимости.
+//     результат проверяется по буферу обмена, канал 'flutter/platform' замокан.
 //  3) deprecated 'opacity' (84:34) — info, --no-fatal-infos не роняет;
 //     строка не менялась.
 //  Сопутствующая защита среды для живого исполнения (Run tests):
@@ -53,6 +51,29 @@
 // падает до фикса (L8-T-REPRO). Проверка уточнена: наличие стиля в
 // поддереве (findsWidgets) вместо «ровно один», а проверяемым виджетом
 // берётся внешний по обходу экземпляр — именно он задан фиксом.
+//
+// L8-fix-runtests (лог CI run 48159372933, шаг 10 Run tests: ровно ОДИН
+// падающий тест — L8-T-COPY, итог «+250 -1: Some tests failed»; L8-T-REPRO
+// после heal2 ЗЕЛЁНЫЙ, пинч U1 зелёный). Причина L8-T-COPY — исключение
+// ДО expect'ов, на строке
+//   tester.state<SelectableRegionState>(find.byType(SelectionArea).first)
+//tester.state<T>() приводит element.state к T через `as T` и в рантайме
+// бросает TypeError: у виджета SelectionArea СОБСТВЕННОЕ состояние
+// SelectionAreaState (State<SelectionArea>) — во Flutter 3.35.7
+// (SDK CI: stable-3.35.7) SelectionArea.createState() => SelectionAreaState(),
+// а SelectableRegionState — это состояние ВНУТРЕННЕГО SelectableRegion,
+// который SelectionArea строит в build. Поэтому приведение
+// «SelectionAreaState -> SelectableRegionState» невозможно в принципе;
+// тест падал детерминированно во всех прогонах (в run 48158060228 это
+// и был «второй падающий тест», не видимый в присланной части лога).
+// Фикс: движок выделения берётся по его НАСТОЯЩЕМУ типу —
+//   find.byType(SelectableRegion)
+// (у SelectableRegion createState() возвращает ровно SelectableRegionState).
+// Действия (selectAll/copySelection с cause toolbar — те же методы
+// TextSelectionDelegate, что вызывает системное контекстное меню:
+// фреймворковые handleSelectAll/handleCopy вызывают
+// delegate.selectAll/copySelection(SelectionChangedCause.toolbar)),
+// замоканный буфер обмена и оба expect'а НЕ менялись; тест не ослаблен.
 //
 // Существующий пинч-тест test/u1_chat_pinch_and_viewer_cancel_test.dart
 // остаётся зелёным: поведение пинча (U1) этим фиксом не затронуто
@@ -178,8 +199,18 @@ void main() {
     await tester.pumpWidget(_host(MessageView(message: message)));
     await tester.pumpAndSettle();
 
+    // Состояние движка выделения: L8-fix-runtests (CI run 48159372933,
+    // единственный падающий тест — L8-T-COPY): прежний доступ
+    // tester.state<SelectableRegionState>(find.byType(SelectionArea))
+    // бросал TypeError ДО любого expect: у SelectionArea собственное
+    // состояние SelectionAreaState (State<SelectionArea>), а
+    // SelectableRegionState — состояние ВНУТРЕННЕГО SelectableRegion,
+    // который SelectionArea строит в build (SDK 3.35.7: у
+    // SelectableRegion createState() возвращает ровно
+    // SelectableRegionState). Берём состояние по настоящему типу
+    // движка; сами действия и проверки ниже не менялись.
     final region = tester.state<SelectableRegionState>(
-      find.byType(SelectionArea).first,
+      find.byType(SelectableRegion).first,
     );
     region.selectAll(SelectionChangedCause.toolbar);
     await tester.pump();
