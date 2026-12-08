@@ -75,108 +75,125 @@ class MessageView extends StatelessWidget {
         final p = settings.palette;
         final size = settings.fontSizeN.value;
 
-        if (message.isToolCall) {
-          return ToolCallCard(message: message);
-        }
+        Widget buildBody() {
+          if (message.isToolCall) {
+            return ToolCallCard(message: message);
+          }
 
-        // Сообщение-ошибка генерации: рендерится через ErrorBubble.
-        if (message.role != 'user' && message.errorCode.trim().isNotEmpty) {
-          final err = GenErrorMapper.fromCode(
-            message.errorCode.trim(),
-            details: message.errorText,
-          );
-          return Padding(
+          // Сообщение-ошибка генерации: рендерится через ErrorBubble.
+          if (message.role != 'user' && message.errorCode.trim().isNotEmpty) {
+            final err = GenErrorMapper.fromCode(
+              message.errorCode.trim(),
+              details: message.errorText,
+            );
+            return Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+              child: ErrorBubble(error: err, onRetry: onRegenerate),
+            );
+          }
+
+          if (message.role == 'user') {
+            return Align(
+              alignment: Alignment.centerRight,
+              child: Container(
+                constraints: const BoxConstraints(maxWidth: 680),
+                margin: const EdgeInsets.fromLTRB(12, 10, 12, 4),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                decoration: BoxDecoration(
+                  color: p.accent.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(20),
+                ),
+                child: Text(
+                  message.content,
+                  style: fontStyle(
+                    settings.bodyFont,
+                    size: size,
+                    color: p.text,
+                    height: settings.lineHeight,
+                  ),
+                ),
+              ),
+            );
+          }
+
+          // Плашка «Думает...»: стриминг идёт, текст ответа ещё пуст, а
+          // уровень размышлений не выключен — reasoning-модели думают
+          // 10-20 секунд до первого токена, показываем счётчик секунд.
+          final thinking = streaming &&
+              message.content.isEmpty &&
+              ReasoningMapper.fromId(settings.reasoningLevel) !=
+                  ReasoningLevel.off;
+
+          return ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 680),
+            child: Padding(
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-            child: ErrorBubble(error: err, onRetry: onRegenerate),
-          );
-        }
-
-        if (message.role == 'user') {
-          return Align(
-            alignment: Alignment.centerRight,
-            child: Container(
-              constraints: const BoxConstraints(maxWidth: 680),
-              margin: const EdgeInsets.fromLTRB(12, 10, 12, 4),
-              padding:
-                  const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-              decoration: BoxDecoration(
-                color: p.accent.withValues(alpha: 0.12),
-                borderRadius: BorderRadius.circular(20),
-              ),
-              child: Text(
-                message.content,
-                style: fontStyle(
-                  settings.bodyFont,
-                  size: size,
-                  color: p.text,
-                  height: settings.lineHeight,
-                ),
-              ),
-            ),
-          );
-        }
-
-        // Плашка «Думает...»: стриминг идёт, текст ответа ещё пуст, а
-        // уровень размышлений не выключен — reasoning-модели думают
-        // 10-20 секунд до первого токена, показываем счётчик секунд.
-        final thinking = streaming &&
-            message.content.isEmpty &&
-            ReasoningMapper.fromId(settings.reasoningLevel) !=
-                ReasoningLevel.off;
-
-        return ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 680),
-          child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              if (message.reasoning.isNotEmpty)
-                _Reasoning(
-                  text: message.reasoning,
-                  active: streaming && message.content.isEmpty,
-                  p: p,
-                  size: size,
-                ),
-              ..._partsWidgets(p),
-              ..._contentWidgets(message.content),
-              ..._costWidgets(p),
-              ..._sourcesWidgets(p),
-              if (thinking) ThinkingIndicator(p: p),
-              if (!streaming && message.content.isNotEmpty)
-                Row(
-                  children: [
-                    IconButton(
-                      visualDensity: VisualDensity.compact,
-                      iconSize: 18,
-                      color: p.muted,
-                      tooltip: 'Копировать',
-                      icon: const Icon(Icons.copy_rounded),
-                      onPressed: () {
-                        Clipboard.setData(ClipboardData(text: message.content));
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(
-                            content: Text('Скопировано'),
-                            duration: Duration(seconds: 1),
-                          ),
-                        );
-                      },
-                    ),
-                    _SpeakButton(message: message, p: p),
-                    if (onRegenerate != null)
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (message.reasoning.isNotEmpty)
+                  _Reasoning(
+                    text: message.reasoning,
+                    active: streaming && message.content.isEmpty,
+                    p: p,
+                    size: size,
+                  ),
+                ..._partsWidgets(p),
+                ..._contentWidgets(message.content),
+                ..._costWidgets(p),
+                ..._sourcesWidgets(p),
+                if (thinking) ThinkingIndicator(p: p),
+                if (!streaming && message.content.isNotEmpty)
+                  Row(
+                    children: [
                       IconButton(
                         visualDensity: VisualDensity.compact,
                         iconSize: 18,
                         color: p.muted,
-                        tooltip: 'Повторить ответ',
-                        icon: const Icon(Icons.refresh_rounded),
-                        onPressed: onRegenerate,
+                        tooltip: 'Копировать',
+                        icon: const Icon(Icons.copy_rounded),
+                        onPressed: () {
+                          Clipboard.setData(ClipboardData(text: message.content));
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              content: Text('Скопировано'),
+                              duration: Duration(seconds: 1),
+                            ),
+                          );
+                        },
                       ),
-                  ],
-                ),
-            ],
-          ),
-          ),
+                      _SpeakButton(message: message, p: p),
+                      if (onRegenerate != null)
+                        IconButton(
+                          visualDensity: VisualDensity.compact,
+                          iconSize: 18,
+                          color: p.muted,
+                          tooltip: 'Повторить ответ',
+                          icon: const Icon(Icons.refresh_rounded),
+                          onPressed: onRegenerate,
+                        ),
+                    ],
+                  ),
+              ],
+            ),
+            ),
+          );
+        }
+
+        // L8-select-all-white: «Выбрать всё» в чате затягивал экран
+        // бледной полупрозрачной вуалью — выделением красился КАЖДЫЙ
+        // параграф, а цвет брался системный дефолт
+        // (TextSelectionTheme/DefaultSelectionStyle: полупрозрачный
+        // бледно-серый/бледно-зелёный), который на плотном чате
+        // визуально накрывает весь экран. Теперь каждое сообщение явно
+        // задаёт цвет выделения из палитры приложения (акцент с малой
+        // альфой): фон экрана не «белеет», текст читается, само
+        // выделение и копирование работают как раньше. Живой тест:
+        // test/l8_select_all_white_test.dart (L8-T-REPRO / L8-T-COPY).
+        return DefaultSelectionStyle(
+          selectionColor: p.accent.withValues(alpha: 0.2),
+          child: buildBody(),
         );
         },
       ),
