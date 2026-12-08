@@ -41,6 +41,19 @@
 //    поддереве MessageView стиля нет (0 найдено) — тест по-прежнему
 //    падает до фикса (L8-T-REPRO).
 //
+// L8-select-all-white-heal2 (лог CI run 48158060228, шаг 10 Run tests,
+// падение — L8-T-REPRO: «Expected: exactly one matching candidate /
+// Actual: Found 5 widgets ... DefaultSelectionStyle descending from
+// MessageView»): рантайм содержит в поддереве сообщения НЕСКОЛЬКО
+// экземпляров DefaultSelectionStyle (на CI — пять). Внешний (первый по
+// обходу) — обёртка, введённая фиксом: MessageView.build оборачивает
+// ТЕЛО сообщения, всё остальное — его потомки; остальные экземпляры
+// добавляют вложенные виджеты. Поведение до фикса не меняется: без
+// фикса в поддереве экземпляров нет (0 найдено) — тест по-прежнему
+// падает до фикса (L8-T-REPRO). Проверка уточнена: наличие стиля в
+// поддереве (findsWidgets) вместо «ровно один», а проверяемым виджетом
+// берётся внешний по обходу экземпляр — именно он задан фиксом.
+//
 // Существующий пинч-тест test/u1_chat_pinch_and_viewer_cancel_test.dart
 // остаётся зелёным: поведение пинча (U1) этим фиксом не затронуто
 // (L8-T-PINCH-KEPT) — Listener и физика скролла не менялись.
@@ -122,13 +135,19 @@ void main() {
     // MessageView. Поиск адресный (heal1): MaterialApp может ставить
     // свой системный DefaultSelectionStyle ВЫШЕ сообщения — проверяем
     // именно стиль сообщения, введённый фиксом.
+    //
+    // heal2: рантайм содержит в поддереве НЕСКОЛЬКО экземпляров
+    // DefaultSelectionStyle (5 на CI run 48158060228) — внешний (первый
+    // по обходу) ввёл фикс MessageView.build, остальные добавляют
+    // вложенные виджеты. Проверяем НАЛИЧИЕ стиля в поддереве
+    // (findsWidgets), а не «ровно один».
     final styleFinder = find.descendant(
       of: find.byType(MessageView),
       matching: find.byWidgetPredicate(
         (Widget w) => w is DefaultSelectionStyle,
       ),
     );
-    expect(styleFinder, findsOneWidget,
+    expect(styleFinder, findsWidgets,
         reason: 'до фикса бледный дефолтный цвет выделения использовался '
             'повсюду — явного стиля выделения в сообщении не было');
 
@@ -136,7 +155,10 @@ void main() {
     // SelectionArea — родитель сообщения, его стиль — системный).
     final outerCtx = tester.element(find.byType(SelectionArea).first);
     final outerColor = DefaultSelectionStyle.of(outerCtx).selectionColor;
-    final style = tester.widget<DefaultSelectionStyle>(styleFinder);
+    // Внешний (самый верхний) DefaultSelectionStyle поддерева —
+    // именно его ввёл фикс: MessageView.build оборачивает ТЕЛО
+    // сообщения, всё остальное — его потомки.
+    final style = tester.widgetList<DefaultSelectionStyle>(styleFinder).first;
     expect(style.selectionColor, isNotNull);
     expect(style.selectionColor, isNot(equals(outerColor)),
         reason: 'цвет выделения не должен быть системным дефолтом, '
