@@ -10,6 +10,19 @@
 // A2-1: POST /audio/speech, POST /audio/transcriptions и
 // GET /generation?id= уходят с Authorization: Bearer <ключ>
 // (request.apiKey, префикс 'Bearer ' снят); 401 маппится в AuthError.
+//
+// A2-1-heal1 (лог CI run 48376143953, шаг Run tests, единственное
+// падение A2-1-T-STT-401 на 453:5 — «Expected: an object with length
+// of <1> / Actual: []»): причина в САМОЙ фикстуре сервера, не в
+// приложении. Ветка `/transcriptions` обработчика _AudioServer всегда
+// отвечала 200 с transcriptionJson и не читала ни speechStatus, ни
+// errorJson — тест STT-401 не мог воспроизвести 401 (speechStatus
+// управляет ТОЛЬКО веткой /speech, а сам тест его и не ставил).
+// Исполнитель получил 200, честно отдал GenerationDelta, и список
+// GenerationFailure оказался пустым. Фикс фикстуры: отдельное поле
+// transcriptionStatus (по умолчанию 200) — не-200 отдаёт errorJson,
+// как и ветка /speech. Продакшен не менялся: AudioTranscriptionExecutor
+// уже маппит 401 в AuthError через _AudioCommon.errorFor.
 
 import 'dart:convert';
 import 'dart:io';
@@ -43,6 +56,10 @@ class _AudioServer {
 
   // Ответ на POST /audio/speech.
   int speechStatus = 200;
+  // A2-1-heal1: статус ответа POST /audio/transcriptions — управляется
+  // тестом отдельно (ветка /speech им не управляется). Не-200 отдаёт
+  // errorJson (сценарий A2-1-T-STT-401: 401 -> AuthError).
+  int transcriptionStatus = 200;
   List<int> payload = const <int>[];
   String contentType = 'audio/mpeg';
   Map<String, String> speechHeaders = const <String, String>{
@@ -76,9 +93,13 @@ class _AudioServer {
         rsp.headers.contentType = ContentType.json;
         rsp.write(srv.costJson);
       } else if (req.uri.path.endsWith('/transcriptions')) {
-        rsp.statusCode = 200;
+        // A2-1-heal1: статус транскрипции управляется тестом —
+        // не-200 отдаёт errorJson (сценарий 401 -> AuthError).
+        rsp.statusCode = srv.transcriptionStatus;
         rsp.headers.contentType = ContentType.json;
-        rsp.write(srv.transcriptionJson);
+        rsp.write(srv.transcriptionStatus == 200
+            ? srv.transcriptionJson
+            : srv.errorJson);
       } else if (srv.speechStatus == 200) {
         rsp.statusCode = 200;
         srv.speechHeaders.forEach(rsp.headers.set);
@@ -427,7 +448,12 @@ void main() {
       'был отправлен, ошибка типизируется как AuthError', () async {
     final server = await _AudioServer.start();
     addTearDown(server.close);
-    server.errorJson = '{"error":{"message":"invalid api key"}}';
+    // A2-1-heal1: 401 от транскрипции задаётся СВОИМ полем
+    // transcriptionStatus (ветка /transcriptions фикстуры не читает
+    // speechStatus — он управляет только /speech).
+    server
+      ..transcriptionStatus = 401
+      ..errorJson = '{"error":{"message":"invalid api key"}}';
 
     final b64 = base64Encode(List<int>.generate(16, (i) => i));
     final events = await GenerationService()
