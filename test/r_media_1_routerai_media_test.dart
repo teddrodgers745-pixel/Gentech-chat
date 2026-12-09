@@ -76,6 +76,11 @@
 // R-MEDIA-1-T-VIDEO обновлен под новое поведение: GenCompleted с
 // localPath (а не remoteUrl content-эндпоинта) и без MediaLocalReady.
 //
+// A2-4-retry: добавлены проверки, что готовая ссылка берётся из
+// unsigned_urls (а не polling_url), fallback контента несёт ?index=0,
+// прямой completed-результат скачивает content URL, а ошибка скачивания
+// называет стадию «загрузка файла» И причину (без голого HTTP).
+//
 // L3-routerai-video-load-heal1 (лог CI run 47700733785, шаг 9 Analyze
 // Code, ошибки ТОЛЬКО в ЭТОМ файле — extends_non_class,
 // undefined VideoPlayerPlatform/DataSource/VideoEvent/VideoEventType):
@@ -141,7 +146,7 @@
 //     testWidgets: в fake-async testWidgets реальный ввод-вывод НЕ
 //     завершается никогда (документированное поведение testWidgets/
 //     tester.runAsync; тот же факт зафиксирован в зеленом
-//     g1_video_player_test.dart: «дисковая запись фолбэка — реальный
+//     g1_video_player_test.dart: «дисковая запись фоллбэка — реальный
 //     I/O и не завершается в fake-async между окнами runAsync»).
 //     Первый await зависел навсегда, тест тайм-аутил через 10 минут,
 //     его finally никогда не выполнялся. Фикс: создание и запись файла —
@@ -769,6 +774,14 @@ void main() {
             'id': 'job_routerai_1',
             'status': 'completed',
             'progress': 100,
+            // A2-4-retry: реальная форма completed-ответа RouterAI —
+            // polling_url (адрес статуса) стоит ПЕРЕД unsigned_urls
+            // (реальным адресом контента).
+            'polling_url':
+                'https://routerai.ru/api/v1/videos/job_routerai_1',
+            'unsigned_urls': <String>[
+              'https://routerai.ru/api/v1/videos/job_routerai_1/content?index=0',
+            ],
           }),
         );
       }
@@ -858,6 +871,296 @@ void main() {
         .toList();
     expect(contentReqs, hasLength(1));
     expect(contentReqs.single.headers['authorization'], 'Bearer test-key');
+    expect(
+      Uri.parse(contentReqs.single.url).queryParameters['index'],
+      '0',
+      reason: 'A2-4-retry: скачивание идёт по unsigned_urls[0] (?index=0), '
+          'а не по polling_url',
+    );
+  });
+
+  test('A2-4-T-UNSIGNED: completed с polling_url и unsigned_urls — видео '
+      'скачивается по unsigned_urls[0] с Authorization', () async {
+    _handler = (req) async {
+      final path = Uri.parse(req.url).path;
+      if (req.method == 'POST' && path.endsWith('/videos')) {
+        return _StubReply(
+          202,
+          jsonEncode(<String, dynamic>{
+            'id': 'job_a2_unsigned',
+            'status': 'pending',
+            'polling_url':
+                'https://routerai.ru/api/v1/videos/job_a2_unsigned',
+          }),
+        );
+      }
+      if (req.method == 'GET' && path.endsWith('/videos/job_a2_unsigned')) {
+        return _StubReply(
+          200,
+          jsonEncode(<String, dynamic>{
+            'id': 'job_a2_unsigned',
+            'status': 'completed',
+            'progress': 100,
+            'polling_url':
+                'https://routerai.ru/api/v1/videos/job_a2_unsigned',
+            'unsigned_urls': <String>[
+              'https://routerai.ru/api/v1/videos/job_a2_unsigned/content?index=0',
+            ],
+          }),
+        );
+      }
+      if (req.method == 'GET' &&
+          path.endsWith('/videos/job_a2_unsigned/content')) {
+        return _StubReply(200, _mp4Bytes, headers: const {
+          'content-type': 'video/mp4',
+        });
+      }
+      return _StubReply(404, '{}');
+    };
+
+    final events = await _drain(
+      AsyncJobExecutor().run(const GenerationRequest(
+        baseUrl: 'https://routerai.ru/api/v1',
+        apiKey: 'test-key',
+        model: 'bytedance/seedance-2.0',
+        messages: <Map<String, dynamic>>[
+          <String, dynamic>{'role': 'user', 'content': 'unsigned_urls'},
+        ],
+        stream: false,
+      )),
+    );
+
+    expect(events.whereType<GenerationFailure>(), isEmpty);
+    final contentReqs = _sent
+        .where((r) => Uri.parse(r.url).path.endsWith('/content'))
+        .toList();
+    expect(contentReqs, hasLength(1));
+    expect(Uri.parse(contentReqs.single.url).queryParameters['index'], '0');
+    expect(contentReqs.single.headers['authorization'], 'Bearer test-key');
+
+    final completed = events.whereType<GenCompleted>().toList();
+    expect(completed, hasLength(1));
+    expect(completed.single.localPath, isNotEmpty);
+    expect(File(completed.single.localPath).lengthSync(), _mp4Bytes.length);
+    expect(completed.single.remoteUrl, isEmpty);
+  });
+
+  test('A2-4-T-FALLBACK: completed без URL — fallback content?index=0 '
+      '(а не голый /content)', () async {
+    _handler = (req) async {
+      final path = Uri.parse(req.url).path;
+      if (req.method == 'POST' && path.endsWith('/videos')) {
+        return _StubReply(
+          202,
+          jsonEncode(<String, dynamic>{
+            'id': 'job_a2_fallback',
+            'status': 'pending',
+            'polling_url':
+                'https://routerai.ru/api/v1/videos/job_a2_fallback',
+          }),
+        );
+      }
+      if (req.method == 'GET' && path.endsWith('/videos/job_a2_fallback')) {
+        return _StubReply(
+          200,
+          jsonEncode(<String, dynamic>{
+            'id': 'job_a2_fallback',
+            'status': 'completed',
+            'progress': 100,
+          }),
+        );
+      }
+      if (req.method == 'GET' &&
+          path.endsWith('/videos/job_a2_fallback/content')) {
+        return _StubReply(200, _mp4Bytes, headers: const {
+          'content-type': 'video/mp4',
+        });
+      }
+      return _StubReply(404, '{}');
+    };
+
+    final events = await _drain(
+      AsyncJobExecutor().run(const GenerationRequest(
+        baseUrl: 'https://routerai.ru/api/v1',
+        apiKey: 'test-key',
+        model: 'bytedance/seedance-2.0',
+        messages: <Map<String, dynamic>>[
+          <String, dynamic>{'role': 'user', 'content': 'fallback index 0'},
+        ],
+        stream: false,
+      )),
+    );
+
+    expect(events.whereType<GenerationFailure>(), isEmpty);
+    final contentReqs = _sent
+        .where((r) => Uri.parse(r.url).path.endsWith('/content'))
+        .toList();
+    expect(contentReqs, hasLength(1));
+    expect(
+      Uri.parse(contentReqs.single.url).path,
+      endsWith('/videos/job_a2_fallback/content'),
+    );
+    expect(Uri.parse(contentReqs.single.url).queryParameters['index'], '0',
+        reason: 'fallback должен нести ?index=0, а не голый /content');
+    expect(
+      events.whereType<GenCompleted>().single.localPath,
+      isNotEmpty,
+    );
+  });
+
+  test('A2-4-T-DIRECT: создание со status completed — directUrl берётся из '
+      'unsigned_urls, а не polling_url', () async {
+    _handler = (req) async {
+      final path = Uri.parse(req.url).path;
+      if (req.method == 'POST' && path.endsWith('/videos')) {
+        return _StubReply(
+          200,
+          jsonEncode(<String, dynamic>{
+            'id': 'job_a2_direct',
+            'status': 'completed',
+            'polling_url':
+                'https://routerai.ru/api/v1/videos/job_a2_direct',
+            'unsigned_urls': <String>[
+              'https://routerai.ru/api/v1/videos/job_a2_direct/content?index=0',
+            ],
+          }),
+        );
+      }
+      if (req.method == 'GET' &&
+          path.endsWith('/videos/job_a2_direct/content')) {
+        return _StubReply(200, _mp4Bytes, headers: const {
+          'content-type': 'video/mp4',
+        });
+      }
+      return _StubReply(404, '{}');
+    };
+
+    final events = await _drain(
+      AsyncJobExecutor().run(const GenerationRequest(
+        baseUrl: 'https://routerai.ru/api/v1',
+        apiKey: 'test-key',
+        model: 'bytedance/seedance-2.0',
+        messages: <Map<String, dynamic>>[
+          <String, dynamic>{'role': 'user', 'content': 'direct completed'},
+        ],
+        stream: false,
+      )),
+    );
+
+    expect(events.whereType<GenerationFailure>(), isEmpty);
+    final completed = events.whereType<GenCompleted>().toList();
+    expect(completed, hasLength(1));
+    expect(completed.single.localPath, isNotEmpty);
+    expect(File(completed.single.localPath).lengthSync(), _mp4Bytes.length);
+    expect(completed.single.remoteUrl, isEmpty);
+
+    // Прямой результат: ровно один POST и ровно один GET контента.
+    final posts = _sent.where((r) => r.method == 'POST').toList();
+    expect(posts, hasLength(1));
+    final gets = _sent.where((r) => r.method == 'GET').toList();
+    expect(gets, hasLength(1));
+    expect(Uri.parse(gets.single.url).path.endsWith('/videos/job_a2_direct/content'), isTrue);
+    expect(
+      Uri.parse(gets.single.url).path.endsWith('/videos/job_a2_direct'),
+      isFalse,
+      reason: 'polling_url (адрес статуса) не должен использоваться как видео',
+    );
+    expect(Uri.parse(gets.single.url).queryParameters['index'], '0');
+  });
+
+  test('A2-4-T-ERROR: 200 с JSON-телом вместо видео — карточка называет стадию '
+      '«загрузка файла» и причину, запись сохранена, «Повторить» резюмит без '
+      'нового POST', () async {
+    var contentCalls = 0;
+    _handler = (req) async {
+      final path = Uri.parse(req.url).path;
+      if (req.method == 'POST' && path.endsWith('/videos')) {
+        return _StubReply(
+          202,
+          jsonEncode(<String, dynamic>{
+            'id': 'job_a2_error',
+            'status': 'pending',
+            'polling_url':
+                'https://routerai.ru/api/v1/videos/job_a2_error',
+          }),
+        );
+      }
+      if (req.method == 'GET' && path.endsWith('/videos/job_a2_error')) {
+        return _StubReply(
+          200,
+          jsonEncode(<String, dynamic>{
+            'id': 'job_a2_error',
+            'status': 'completed',
+            'progress': 100,
+            'polling_url':
+                'https://routerai.ru/api/v1/videos/job_a2_error',
+            'unsigned_urls': <String>[
+              'https://routerai.ru/api/v1/videos/job_a2_error/content?index=0',
+            ],
+          }),
+        );
+      }
+      if (req.method == 'GET' &&
+          path.endsWith('/videos/job_a2_error/content')) {
+        contentCalls++;
+        if (contentCalls == 1) {
+          // Фейк: 200, но JSON статуса вместо видео.
+          return _StubReply(
+            200,
+            jsonEncode(<String, dynamic>{
+              'id': 'job_a2_error',
+              'status': 'completed',
+            }),
+            headers: const {'content-type': 'application/json'},
+          );
+        }
+        return _StubReply(200, _mp4Bytes, headers: const {
+          'content-type': 'video/mp4',
+        });
+      }
+      return _StubReply(404, '{}');
+    };
+
+    final events = await _drain(
+      AsyncJobExecutor().run(const GenerationRequest(
+        baseUrl: 'https://routerai.ru/api/v1',
+        apiKey: 'test-key',
+        model: 'bytedance/seedance-2.0',
+        messages: <Map<String, dynamic>>[
+          <String, dynamic>{'role': 'user', 'content': 'ошибка скачивания'},
+        ],
+        stream: false,
+      )),
+    );
+
+    final failures = events.whereType<GenerationFailure>().toList();
+    expect(failures, hasLength(1));
+    final message = failures.single.error.message;
+    expect(message, contains('загрузка файла'));
+    expect(message, contains('не является видео'));
+    expect(message, isNot(contains('HTTP')));
+    expect(failures.single.jobId, 'job_a2_error');
+
+    final jobs = await ActiveJobsStore.instance.loadAll();
+    expect(jobs.any((r) => r.jobId == 'job_a2_error'), isTrue,
+        reason: 'задача завершена и оплачена — запись сохранена для резюма');
+
+    // «Повторить»: резюм той же задачи, без нового POST /videos.
+    final postsBefore = _sent.where((r) => r.method == 'POST').length;
+    final record = jobs.firstWhere((r) => r.jobId == 'job_a2_error');
+    final resumed = await _drain(AsyncJobExecutor().resume(record));
+    expect(resumed.whereType<GenerationFailure>(), isEmpty);
+    final resumedCompleted = resumed.whereType<GenCompleted>().toList();
+    expect(resumedCompleted, hasLength(1));
+    expect(
+      File(resumedCompleted.single.localPath).lengthSync(),
+      _mp4Bytes.length,
+    );
+    expect(
+      _sent.where((r) => r.method == 'POST').length,
+      postsBefore,
+      reason: 'резюм не создаёт новую задачу у провайдера',
+    );
   });
 
   test('R-MEDIA-1-T-VIDEO-BODY: frame_images и input_references не '
@@ -1165,6 +1468,7 @@ void main() {
     expect(failures1.single.error.message, contains('скачать готовое видео'));
     expect(failures1.single.error.message, contains('загрузка файла'));
     expect(failures1.single.error.message, contains('HTTP 401'));
+    expect(failures1.single.error.message, contains('сервер вернул код 401'));
     expect(failures1.single.jobId, 'job_l3_stage_1',
         reason: 'повтор может доскачать готовый ролик той же задачи');
     final jobs1 = await ActiveJobsStore.instance.loadAll();

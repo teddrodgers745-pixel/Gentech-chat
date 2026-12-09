@@ -34,6 +34,11 @@ import 'artifact_repository.dart';
 /// [onHttpStatus] — HTTP-статус ответа скачивания доносится вызывающему
 /// коду, чтобы ошибка называла СТАДИЮ («загрузка файла, HTTP 401»),
 /// а не общее «не удалось».
+///
+/// A2-4-retry: materializeVideo дополнительно принимает [onFailure] —
+/// реальную причину неудачного скачивания (нет ответа / 200 с не-видео
+/// телом / пустое тело / превышение лимита), чтобы карточка ошибки
+/// называла причину, а не только HTTP-код.
 abstract final class ArtifactMaterializer {
   static const Duration _timeout = Duration(seconds: 90);
 
@@ -245,6 +250,10 @@ abstract final class ArtifactMaterializer {
   /// получения ответа со статусом и Content-Type — вызывающий код
   /// строит текст ошибки стадии скачивания (например «HTTP 401»).
   /// Не вызывается при сетевом сбое/таймауте — статуса нет.
+  ///
+  /// A2-4-retry: [onFailure] вызывается для каждой причины отказа —
+  /// вызывающий код получает человекочитаемую причину для текста
+  /// карточки, debugSnippets и JSONL-журнала.
   static Future<String?> materializeVideo(
     String url, {
     http.Client? client,
@@ -253,18 +262,26 @@ abstract final class ArtifactMaterializer {
     double? cost,
     Map<String, String>? headers,
     void Function(int statusCode, String contentType)? onHttpStatus,
+    void Function(String reason)? onFailure,
   }) async {
     final trimmed = url.trim();
     if (trimmed.startsWith('data:')) {
-      return _materializeVideoDataUrl(
+      final path = await _materializeVideoDataUrl(
         trimmed,
         prompt: prompt,
         modelId: modelId,
         cost: cost,
       );
+      if (path == null) {
+        onFailure?.call('data URL видео декодировать не удалось');
+      }
+      return path;
     }
     final u = Uri.tryParse(trimmed);
-    if (u == null || (u.scheme != 'http' && u.scheme != 'https')) return null;
+    if (u == null || (u.scheme != 'http' && u.scheme != 'https')) {
+      onFailure?.call('некорректная ссылка на видео');
+      return null;
+    }
     final own = client == null;
     final c = client ?? http.Client();
     try {
@@ -279,6 +296,7 @@ abstract final class ArtifactMaterializer {
           '${resp.statusCode} (content-type: ${ct.isEmpty ? '<нет>' : ct}) '
           'для ${u.host}${u.path} — возвращаю null',
         );
+        onFailure?.call('сервер вернул код ${resp.statusCode}');
         return null;
       }
       final bytes = resp.bodyBytes;
@@ -289,6 +307,9 @@ abstract final class ArtifactMaterializer {
           '${ct.isEmpty ? '<нет>' : ct}) для ${u.host}${u.path} — '
           'возвращаю null',
         );
+        onFailure?.call(
+          'сервер вернул код ${resp.statusCode}, но тело ответа пустое',
+        );
         return null;
       }
       if (bytes.length > _maxVideoBytes) {
@@ -296,6 +317,9 @@ abstract final class ArtifactMaterializer {
           '[ArtifactMaterializer] materializeVideo: файл слишком большой '
           '(${bytes.length} байт > лимита $_maxVideoBytes) для '
           '${u.host}${u.path} — возвращаю null',
+        );
+        onFailure?.call(
+          'файл больше лимита (${_maxVideoBytes ~/ (1024 * 1024)} МБ)',
         );
         return null;
       }
@@ -305,6 +329,10 @@ abstract final class ArtifactMaterializer {
           'на видео (content-type: ${ct.isEmpty ? '<нет>' : ct}, первые '
           'байты: ${_firstBytesHex(bytes)}) для ${u.host}${u.path} — '
           'возвращаю null',
+        );
+        onFailure?.call(
+          'сервер вернул код ${resp.statusCode}, '
+          'но содержимое не является видео',
         );
         return null;
       }
@@ -329,6 +357,9 @@ abstract final class ArtifactMaterializer {
         '${_videoTimeout.inSeconds}s скачивания ${u.host}${u.path} — '
         'возвращаю null',
       );
+      onFailure?.call(
+        'нет ответа от сервера (таймаут ${_videoTimeout.inSeconds} с)',
+      );
       return null;
     } catch (e, st) {
       // L1: раньше здесь было молчаливое `catch (_) { return null; }` —
@@ -338,6 +369,7 @@ abstract final class ArtifactMaterializer {
         '[ArtifactMaterializer] materializeVideo: ошибка скачивания/'
         'записи ${u.host}${u.path}: $e\n$st',
       );
+      onFailure?.call('ошибка скачивания или записи файла: $e');
       return null;
     } finally {
       if (own) c.close();

@@ -172,6 +172,15 @@ class _CreateResult {
 /// ролик резюмом той же задачи (без нового POST /videos и без
 /// повторной оплаты), а ошибка называет стадию «загрузка файла»
 /// (L3-T-ERROR-STAGE), отличая её от ошибки задачи на сервере.
+///
+/// A2-4-retry: RouterAI в completed-ответе отдаёт `unsigned_urls`
+/// (массив строк, реальный адрес контента); `polling_url` — адрес
+/// СТАТУСА задачи, а не видео. Читаем `unsigned_urls` ДО блуждающего
+/// `_findAnyMediaUrl`, исключаем `polling_url` из перебора и делаем
+/// fallback `{base}/videos/{id}/content?index=0` (а не голый /content).
+/// Ошибка скачивания несёт не только стадию «загрузка файла», но и
+/// реальную причину (нет ответа / 200 с не-видео телом / пустое тело /
+/// превышение лимита) — в текст ошибки, debugSnippets и JSONL-журнал.
 class AsyncJobExecutor extends GenerationExecutor {
   static const Duration _pollInterval = Duration(seconds: 5);
   static const int _maxAttempts = 150;
@@ -320,10 +329,12 @@ class AsyncJobExecutor extends GenerationExecutor {
       await _initDebugLog();
       final created = await _createJob(client, base, request, prompt);
       final record = created.record;
-      // A2-3-cancel-keep: как только провайдер создал задачу, её нужно
-      // сохранить ДО проверки локальной отмены — иначе оплаченная задача
-      // на сервере будет потеряна, и «Возобновить» станет невозможным.
-      if (record != null && created.directUrl.isEmpty) {
+      // A2-3-cancel-keep + A2-4-retry: как только провайдер создал задачу,
+      // её нужно сохранить ДО проверки локальной отмены. Сохраняем и для
+      // прямого результата (record может присутствовать вместе с
+      // directUrl): если прямое скачивание упадёт, «Повторить» доскачает
+      // готовый ролик резюмом той же задачи без нового POST.
+      if (record != null) {
         _jobId = record.jobId;
         _active[_jobId] = this;
         await ActiveJobsStore.instance.save(record);
@@ -345,8 +356,12 @@ class AsyncJobExecutor extends GenerationExecutor {
         final directHeaders =
             _materializeVideoHeaders(created.directUrl, request.apiKey);
         if (directHeaders.isNotEmpty) {
-          yield const GenProgress(jobId: 'direct', percent: 100);
+          yield GenProgress(
+            jobId: _jobId.isEmpty ? 'direct' : _jobId,
+            percent: 100,
+          );
           var directCode = 0;
+          var directFailure = '';
           final directLocal = await _materializeForeground(
             created.directUrl,
             client: client,
@@ -354,32 +369,47 @@ class AsyncJobExecutor extends GenerationExecutor {
             modelId: request.model,
             headers: directHeaders,
             onHttpStatus: (code, _) => directCode = code,
+            onFailure: (reason) => directFailure = reason,
           );
-          if (_cancelled) return;
-          _addSnippet(
-            'download: ${directLocal == null ? 'HTTP $directCode' : 'ok'}',
-          );
+          if (_cancelled) {
+            if (_jobId.isNotEmpty) {
+              await ActiveJobsStore.instance.markCancelled(_jobId);
+            }
+            return;
+          }
           if (directLocal != null && directLocal.isNotEmpty) {
+            if (record != null) {
+              await ActiveJobsStore.instance.remove(record.jobId);
+            }
+            _addSnippet('download: ok');
             yield GenCompleted(
-              jobId: 'direct',
+              jobId: _jobId.isEmpty ? 'direct' : _jobId,
               localPath: directLocal,
               remoteUrl: '',
               cost: created.cost,
             );
             return;
           }
+          _addSnippet(
+            'download: ${_downloadFailureText(directFailure, directCode)}',
+          );
           await _logJson(<String, dynamic>{
             'phase': 'materialize_failed',
-            'jobId': 'direct',
+            'jobId': _jobId.isEmpty ? 'direct' : _jobId,
             'url': created.directUrl,
             'http': directCode,
+            'reason': directFailure,
           });
           yield GenerationFailure(
             UnknownGenError(
               details:
                   'Задача завершена, но не удалось скачать готовое видео '
-                  '(стадия: загрузка файла${_httpSuffix(directCode)}).',
+                  '(стадия: загрузка файла'
+                  '${_downloadFailureSuffix(directFailure, directCode)}). '
+                  '«Повторить» доскачает готовый ролик без повторной '
+                  'генерации.',
             ),
+            jobId: _jobId,
           );
           return;
         }
@@ -389,23 +419,26 @@ class AsyncJobExecutor extends GenerationExecutor {
         // MediaLocalReady. Стоимость (created.cost) — в первом
         // GenCompleted, не теряется.
         yield GenCompleted(
-          jobId: 'direct',
+          jobId: _jobId.isEmpty ? 'direct' : _jobId,
           localPath: '',
           remoteUrl: created.directUrl,
           cost: created.cost,
         );
+        if (record != null) {
+          await ActiveJobsStore.instance.remove(record.jobId);
+        }
         final local = await _materializeInBackground(
           created.directUrl,
           client: client,
           prompt: prompt,
           modelId: request.model,
-          jobId: 'direct',
+          jobId: _jobId.isEmpty ? 'direct' : _jobId,
           apiKey: request.apiKey,
         );
         if (_cancelled) return;
         if (local != null && local.isNotEmpty) {
           yield MediaLocalReady(
-            jobId: 'direct',
+            jobId: _jobId.isEmpty ? 'direct' : _jobId,
             localPath: local,
             remoteUrl: created.directUrl,
             cost: created.cost,
@@ -602,6 +635,7 @@ class AsyncJobExecutor extends GenerationExecutor {
               debugLogPath: debugLogPath,
             );
             var downloadCode = 0;
+            var downloadFailure = '';
             final authLocal = await _materializeForeground(
               res.videoUrl,
               client: client,
@@ -609,12 +643,11 @@ class AsyncJobExecutor extends GenerationExecutor {
               modelId: record.model,
               headers: authHeaders,
               onHttpStatus: (code, _) => downloadCode = code,
+              onFailure: (reason) => downloadFailure = reason,
             );
             if (_cancelled) return;
-            _addSnippet(
-              'download: ${authLocal == null ? 'HTTP $downloadCode' : 'ok'}',
-            );
             if (authLocal != null && authLocal.isNotEmpty) {
+              _addSnippet('download: ok');
               // V8-video-show-immediately: запись задачи удаляется РОВНО
               // ОДИН раз — до отдачи GenCompleted (успешное скачивание).
               await ActiveJobsStore.instance.remove(record.jobId);
@@ -631,18 +664,23 @@ class AsyncJobExecutor extends GenerationExecutor {
             // доскачет готовый ролик резюмом той же задачи (без нового
             // POST /videos и без повторной оплаты). Ошибка называет
             // стадию «загрузка файла» (L3-T-ERROR-STAGE), а не «ошибку
-            // задачи».
+            // задачи», и реальную причину сбоя (A2-4-retry).
+            _addSnippet(
+              'download: ${_downloadFailureText(downloadFailure, downloadCode)}',
+            );
             await _logJson(<String, dynamic>{
               'phase': 'materialize_failed',
               'jobId': record.jobId,
               'url': res.videoUrl,
               'http': downloadCode,
+              'reason': downloadFailure,
             });
             yield GenerationFailure(
               UnknownGenError(
                 details:
                     'Задача завершена, но не удалось скачать готовое видео '
-                    '(стадия: загрузка файла${_httpSuffix(downloadCode)}). '
+                    '(стадия: загрузка файла'
+                    '${_downloadFailureSuffix(downloadFailure, downloadCode)}). '
                     '«Повторить» доскачет готовый ролик без повторной '
                     'генерации.',
               ),
@@ -752,8 +790,9 @@ class AsyncJobExecutor extends GenerationExecutor {
 
   /// L3-routerai-video-load: СИНХРОННОЕ (до показа) скачивание готового
   /// видео, когда ссылка требует авторизационных заголовков. Ошибка
-  /// скачивания не роняет поток: возвращается null, вызывающий код
-  /// строит ошибку стадии «загрузка файла».
+  /// скачивания не роняет поток: возвращается null, а реальная причина
+  /// передаётся через [onFailure] (A2-4-retry) для текста ошибки,
+  /// сниппетов и JSONL-журнала.
   Future<String?> _materializeForeground(
     String url, {
     http.Client? client,
@@ -762,6 +801,7 @@ class AsyncJobExecutor extends GenerationExecutor {
     String jobId = '',
     required Map<String, String> headers,
     void Function(int statusCode, String contentType)? onHttpStatus,
+    void Function(String reason)? onFailure,
   }) async {
     try {
       return await ArtifactMaterializer.materializeVideo(
@@ -771,8 +811,10 @@ class AsyncJobExecutor extends GenerationExecutor {
         modelId: modelId,
         headers: headers,
         onHttpStatus: onHttpStatus,
+        onFailure: onFailure,
       );
     } catch (e, st) {
+      onFailure?.call('ошибка скачивания: $e');
       await _logJson(<String, dynamic>{
         'phase': 'materialize_failed',
         'jobId': jobId,
@@ -834,6 +876,24 @@ class AsyncJobExecutor extends GenerationExecutor {
   /// дают пустой суффикс.
   static String _httpSuffix(int code) =>
       (code > 0 && (code < 200 || code >= 300)) ? ', HTTP $code' : '';
+
+  /// A2-4-retry: суффикс ошибки стадии скачивания — реальная причина
+  /// (если её сообщил ArtifactMaterializer) плюс HTTP-код для не-2xx
+  /// ответов (например «, сервер вернул код 401, HTTP 401»). Для кода 200
+  /// HTTP-суффикс пуст, чтобы причина называлась словами, а не «HTTP».
+  static String _downloadFailureSuffix(String reason, int code) {
+    final r = reason.trim();
+    if (r.isEmpty) return _httpSuffix(code);
+    return ', $r${_httpSuffix(code)}';
+  }
+
+  /// Короткий текст сбоя скачивания для debugSnippets.
+  static String _downloadFailureText(String reason, int code) {
+    final r = reason.trim();
+    if (r.isNotEmpty) return r;
+    if (code > 0) return 'HTTP $code';
+    return 'нет ответа';
+  }
 
   /// Плавная оценка прогресса, когда провайдер его не сообщает.
   static double _defaultPercent(int attempt) {
@@ -959,7 +1019,19 @@ class AsyncJobExecutor extends GenerationExecutor {
           direct.isNotEmpty &&
           (id == null || id.isEmpty || _doneStatuses.contains(status))) {
         _addSnippet('create: ${_excerpt(rawCreateBody)}');
-        return _CreateResult(directUrl: direct, cost: createCost);
+        return _CreateResult(
+          directUrl: direct,
+          cost: createCost,
+          record: (id != null && id.isNotEmpty)
+              ? AsyncJobRecord(
+                  jobId: id!,
+                  baseUrl: base,
+                  apiKey: request.apiKey,
+                  model: request.model,
+                  prompt: prompt,
+                )
+              : null,
+        );
       }
       if (id == null || id.isEmpty) {
         final fallbackDirect = _findVideoUrl(json, 0);
@@ -1050,6 +1122,10 @@ class AsyncJobExecutor extends GenerationExecutor {
     // {base}/videos/{jobId} игнорируются, чтобы не склеить дублирующиеся
     // префиксы пути.
     _pollingUrl = _normalizePollingUrl(json);
+    // A2-4-retry: completed-ответ RouterAI несёт unsigned_urls — реальный
+    // адрес контента. Его читает _extractCompletedUrl ДО перебора
+    // _findAnyMediaUrl, поэтому в прямой ветке directUrl не становится
+    // polling_url.
     final direct = _extractCompletedUrl(json) ??
         (_doneStatuses.contains(status) ? _findAnyMediaUrl(json, 0) : null) ??
         _urlFromMessage(json);
@@ -1059,7 +1135,22 @@ class AsyncJobExecutor extends GenerationExecutor {
         (id == null || id.isEmpty || _doneStatuses.contains(status))) {
       _addSnippet('create: ${_excerpt(rawCreateBody)}');
       _pollingUrl = '';
-      return _CreateResult(directUrl: direct, cost: createCost);
+      // A2-4-retry: при прямом completed-результате запись сохраняется,
+      // чтобы неудачное скачивание можно было резюмить тем же jobId
+      // (A2-4-T-DIRECT, A2-4-T-ERROR).
+      return _CreateResult(
+        directUrl: direct,
+        cost: createCost,
+        record: (id != null && id.isNotEmpty)
+            ? AsyncJobRecord(
+                jobId: id!,
+                baseUrl: base,
+                apiKey: request.apiKey,
+                model: request.model,
+                prompt: prompt,
+              )
+            : null,
+      );
     }
     if (id == null || id.isEmpty) {
       final fallbackDirect = _findVideoUrl(json, 0);
@@ -1166,13 +1257,14 @@ class AsyncJobExecutor extends GenerationExecutor {
       if (code >= 200 && code < 300) {
         // R-MEDIA-1: RouterAI может завершить задачу без прямой ссылки
         // в JSON — тогда ролик берётся content-эндпоинтом
-        // {base}/videos/{jobId}/content (см. _parsePollBody).
+        // {base}/videos/{jobId}/content?index=0 (см. _parsePollBody,
+        // A2-4-T-FALLBACK).
         return _parsePollBody(
           resp.body,
           createdAt,
           attempt,
           fallbackContentUrl:
-              isRouterAi ? '$base/videos/$jobId/content' : '',
+              isRouterAi ? '$base/videos/$jobId/content?index=0' : '',
         );
       }
       if (code == 429 || code == 408 || code >= 500) {
@@ -1235,6 +1327,9 @@ class AsyncJobExecutor extends GenerationExecutor {
       );
     }
 
+    // A2-4-retry: _extractCompletedUrl теперь читает unsigned_urls
+    // (реальный адрес контента RouterAI) ДО _findAnyMediaUrl, поэтому
+    // polling_url не может быть принят за видео.
     final url = _extractCompletedUrl(json) ??
         (_doneStatuses.contains(status) ? _findAnyMediaUrl(json, 0) : null) ??
         _findVideoUrl(json, 0) ??
@@ -1252,11 +1347,13 @@ class AsyncJobExecutor extends GenerationExecutor {
         return _PollResult(videoUrl: url, percent: 100, cost: usageCost);
       }
       // R-MEDIA-1: RouterAI завершает задачу без прямой ссылки в JSON:
-      // готовый ролик отдаёт content-эндпоинт GET {base}/videos/{id}/content
-      // (сверено с доками RouterAI; по той же схеме работает /3d/{id}/content).
-      // Адрес отдаётся как videoUrl — скачивание выполнит
-      // ArtifactMaterializer с Authorization: Bearer
-      // (_materializeVideoHeaders), иначе routerai.ru отвечает 401.
+      // готовый ролик отдаёт content-эндпоинт
+      // GET {base}/videos/{id}/content (сверено с доками RouterAI;
+      // по той же схеме работает /3d/{id}/content). Адрес отдаётся как
+      // videoUrl — скачивание выполнит ArtifactMaterializer с
+      // Authorization: Bearer (_materializeVideoHeaders), иначе
+      // routerai.ru отвечает 401. A2-4-T-FALLBACK: fallback несёт
+      // ?index=0, а не голый /content.
       if (fallbackContentUrl.isNotEmpty) {
         return _PollResult(
           videoUrl: fallbackContentUrl,
@@ -1288,8 +1385,16 @@ class AsyncJobExecutor extends GenerationExecutor {
   }
 
   /// Извлекает URL из полей ответа медиа-задачи.
+  ///
+  /// A2-4-retry: сначала читается `unsigned_urls` (реальный адрес
+  /// контента RouterAI) — первый элемент. Это происходит ДО
+  /// блуждающего [_findAnyMediaUrl], чтобы `polling_url` (адрес статуса)
+  /// не был принят за готовое видео.
   static String? _extractCompletedUrl(Object? node) {
     if (node is! Map) return null;
+    final unsigned = _extractUnsignedUrl(node);
+    if (unsigned != null) return unsigned;
+
     final data = node['data'];
     if (data is Map) {
       final u = data['url'] ?? data['video_url'] ?? data['file_url'];
@@ -1316,6 +1421,53 @@ class AsyncJobExecutor extends GenerationExecutor {
     final topUrl = node['video_url'] ?? node['url'];
     if (topUrl is String && _isHttpOrDataUrl(topUrl)) return topUrl.trim();
 
+    return null;
+  }
+
+  /// Возвращает первый элемент `unsigned_urls` (RouterAI completed):
+  /// массив строк (или объектов с url/video_url/file_url). Рекурсивно
+  /// ищет поле во вложенных объектах ответа (data/output/result),
+  /// не завися от точной формы.
+  static String? _extractUnsignedUrl(Object? node, [int depth = 0]) {
+    if (node == null || depth > 6) return null;
+    if (node is Map) {
+      final direct = _firstUnsignedUrl(node['unsigned_urls']);
+      if (direct != null) return direct;
+      for (final entry in node.entries) {
+        final r = _extractUnsignedUrl(entry.value, depth + 1);
+        if (r != null) return r;
+      }
+      return null;
+    }
+    if (node is List) {
+      for (final item in node) {
+        final r = _extractUnsignedUrl(item, depth + 1);
+        if (r != null) return r;
+      }
+    }
+    return null;
+  }
+
+  /// Первый валидный http(s)/data URL из строки, списка или объекта.
+  static String? _firstUnsignedUrl(Object? value) {
+    if (value == null) return null;
+    if (value is String) {
+      final t = value.trim();
+      return _isHttpOrDataUrl(t) ? t : null;
+    }
+    if (value is List) {
+      for (final item in value) {
+        final r = _firstUnsignedUrl(item);
+        if (r != null) return r;
+      }
+      return null;
+    }
+    if (value is Map) {
+      for (final key in const <String>['url', 'video_url', 'file_url']) {
+        final r = _firstUnsignedUrl(value[key]);
+        if (r != null) return r;
+      }
+    }
     return null;
   }
 
@@ -1348,6 +1500,10 @@ class AsyncJobExecutor extends GenerationExecutor {
   }
 
   /// Любой валидный URL в дереве ответа, когда статус уже completed.
+  ///
+  /// A2-4-retry: ключ `polling_url` исключён из перебора так же, как
+  /// служебные `id`/`model`/`status` — polling_url является адресом
+  /// СТАТУСА задачи, а не готовым медиа.
   static String? _findAnyMediaUrl(Object? node, int depth) {
     if (node == null || depth > 8) return null;
     if (node is String) {
@@ -1366,7 +1522,12 @@ class AsyncJobExecutor extends GenerationExecutor {
       }
       for (final entry in node.entries) {
         final k = entry.key.toString().toLowerCase();
-        if (k == 'id' || k == 'model' || k == 'status') continue;
+        if (k == 'id' ||
+            k == 'model' ||
+            k == 'status' ||
+            k == 'polling_url') {
+          continue;
+        }
         final r = _findAnyMediaUrl(entry.value, depth + 1);
         if (r != null) return r;
       }
