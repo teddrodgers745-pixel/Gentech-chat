@@ -261,7 +261,7 @@ void main() {
       // Исходящий запрос нёс ровно чужой ключ: Polza-токен на RouterAI
       // не уходит никогда.
       expect(httpClient.requests, isNotEmpty);
-      final auth = httpClient.requests.first.headerValue('authorization');
+      final auth = httpClient.requests.first.headers.value('authorization');
       expect(auth, 'Bearer sk-foreign-key-not-session-9876');
       expect(
         auth,
