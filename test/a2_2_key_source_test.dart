@@ -342,6 +342,23 @@ class _A22HttpHeaders implements HttpHeaders {
   }
 
   @override
+  void addAll(Map<String, Object> headers) {
+    headers.forEach((String name, Object value) {
+      _values[name.toLowerCase()] = value.toString();
+    });
+  }
+
+  @override
+  void set(String name, Object value, {bool preserveHeaderCase = false}) {
+    _values[name.toLowerCase()] = value.toString();
+  }
+
+  @override
+  void operator []=(String name, Object value) {
+    _values[name.toLowerCase()] = value.toString();
+  }
+
+  @override
   String? value(String name) => _values[name.toLowerCase()];
 
   @override
