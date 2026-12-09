@@ -173,9 +173,9 @@ EffectiveConfig effectiveConfig() {
       return EffectiveConfig(
         baseUrl: presetUrl,
         apiKey: keyForProvider('RouterAI'),
-        model: (pr?.model ?? settings.model).trim(),
+        model: pr.model.trim(),
         systemPrompt: isUserPreset ? presetSystem : settings.systemPrompt,
-        stream: pr?.stream ?? true,
+        stream: pr.stream,
         temperature: isUserPreset ? presetTemperature : null,
         providerLabel: 'RouterAI',
       );
@@ -460,6 +460,10 @@ class PresetStore extends ChangeNotifier {
 }
 
 class AppSettings extends ChangeNotifier {
+  /// Кэш SharedPreferences для load/_persist: значение заполняет load(),
+  /// а _persist использует его без повторного getInstance.
+  SharedPreferences? _prefs;
+
   String apiKey = '';
 
   /// Адрес провайдера и модель вводятся пользователем:
