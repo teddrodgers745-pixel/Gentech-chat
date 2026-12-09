@@ -69,7 +69,7 @@ void main() {
     final chunks = await ChatService()
         .sendMessage(
           baseUrl: baseUrl(),
-          apiKey: '',
+          apiKey: 'fixture',
           model: 'example',
           messages: <Map<String, dynamic>>[
             <String, dynamic>{'role': 'user', 'content': 'Привет'},
@@ -86,7 +86,7 @@ void main() {
     final chunks = await ChatService()
         .sendMessage(
           baseUrl: baseUrl(),
-          apiKey: '',
+          apiKey: 'fixture',
           model: 'example',
           messages: <Map<String, dynamic>>[
             <String, dynamic>{'role': 'user', 'content': 'Привет'},
@@ -111,7 +111,7 @@ void main() {
     final chunks = await ChatService()
         .sendMessage(
           baseUrl: baseUrl(),
-          apiKey: '',
+          apiKey: 'fixture',
           model: 'example',
           messages: <Map<String, dynamic>>[
             <String, dynamic>{'role': 'user', 'content': 'Привет'},

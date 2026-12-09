@@ -37,6 +37,12 @@ void main() {
   setUp(() {
     SharedPreferences.setMockInitialValues(<String, Object>{});
     ChatService.nativeSearchProbe = null;
+    // A2-2: effectiveConfig() больше не подставляет пустой ключ и для
+    // Polza-адреса без ключа бросает MissingConnectionKeyException.
+    // Виджет SearchSettingsSection использует текущее подключение,
+    // поэтому тестам нужен непустой ключ — иначе секция деградирует
+    // и спокойное пояснение нативного поиска не рендерится.
+    settings.apiKey = 'pza_test_key';
   });
 
   tearDown(() {
