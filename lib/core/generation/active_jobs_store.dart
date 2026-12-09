@@ -66,6 +66,14 @@ class AsyncJobRecord {
   /// (data:URI) в запись НЕ включаются — base64 раздувало бы хранилище.
   final Map<String, dynamic> parameters;
 
+  /// A2-3-cancel-keep: задача остановлена локально («стоп» из интерфейса).
+  /// Серверная задача при этом ЖИВА и оплачена, поэтому запись НЕ удаляется,
+  /// а помечается отменённой. «Возобновить» продолжит опрос того же jobId
+  /// без нового POST и без повторной оплаты. Автоматическое восстановление
+  /// после перезапуска такие записи пропускает, пока пользователь явно не
+  /// нажмёт «Возобновить».
+  final bool cancelled;
+
   AsyncJobRecord({
     this.kind = kindVideo,
     required this.jobId,
@@ -76,6 +84,7 @@ class AsyncJobRecord {
     this.progress = 0,
     DateTime? createdAt,
     this.parameters = const <String, dynamic>{},
+    this.cancelled = false,
   }) : createdAt = createdAt ?? DateTime.now();
 
   Map<String, dynamic> toJson() => <String, dynamic>{
@@ -88,7 +97,27 @@ class AsyncJobRecord {
         'progress': progress,
         'createdAt': createdAt.toIso8601String(),
         'parameters': parameters,
+        'cancelled': cancelled,
       };
+
+  AsyncJobRecord copyWith({
+    double? progress,
+    bool? cancelled,
+    DateTime? createdAt,
+  }) {
+    return AsyncJobRecord(
+      kind: kind,
+      jobId: jobId,
+      baseUrl: baseUrl,
+      apiKey: apiKey,
+      model: model,
+      prompt: prompt,
+      progress: progress ?? this.progress,
+      createdAt: createdAt ?? this.createdAt,
+      parameters: parameters,
+      cancelled: cancelled ?? this.cancelled,
+    );
+  }
 
   /// Разбор карты параметров; null/битые значения — пустая карта.
   static Map<String, dynamic> _paramsFrom(Object? raw) {
@@ -122,6 +151,7 @@ class AsyncJobRecord {
           DateTime.tryParse((j['createdAt'] as String?) ?? '') ??
               DateTime.now(),
       parameters: _paramsFrom(j['parameters']),
+      cancelled: j['cancelled'] == true || j['canceled'] == true,
     );
   }
 }
@@ -139,6 +169,11 @@ class AsyncJobRecord {
 /// операции мутируют прочитанный список (add / []= / removeWhere),
 /// и на пустом хранилище save() падал с
 /// «Unsupported operation: Cannot add to an unmodifiable list».
+///
+/// A2-3-cancel-keep: добавлены markCancelled / markActive. Отмена
+/// сохраняет запись с cancelled=true до терминального исхода задачи;
+/// удаление происходит только при успехе/фатальной ошибке/финальном
+/// исходе, как и раньше.
 class ActiveJobsStore {
   ActiveJobsStore._();
 
@@ -218,31 +253,43 @@ class ActiveJobsStore {
   /// I1-image-job-persistence: вид задачи [AsyncJobRecord.kind]
   /// сохраняется — раньше записи воссоздавались без него.
   /// L4-routerai-image-restore: параметры запроса тоже сохраняются.
+  /// A2-3-cancel-keep: флаг cancelled также сохраняется.
   Future<void> updateProgress(String jobId, double progress) =>
       _synchronized(() async {
         final jobs = await _readAll();
         final i = jobs.indexWhere((j) => j.jobId == jobId);
         if (i < 0) return;
-        final old = jobs[i];
-        jobs[i] = AsyncJobRecord(
-          kind: old.kind,
-          jobId: old.jobId,
-          baseUrl: old.baseUrl,
-          apiKey: old.apiKey,
-          model: old.model,
-          prompt: old.prompt,
-          progress: progress,
-          createdAt: old.createdAt,
-          parameters: old.parameters,
-        );
+        jobs[i] = jobs[i].copyWith(progress: progress);
         await _persist(jobs);
       });
 
-  /// Удаляет задачу из хранилища (успех, ошибка либо отмена).
+  /// Удаляет задачу из хранилища (успех, фатальная ошибка сервера,
+  /// терминальный исход). Для локальной отмены НЕ используется —
+  /// вызывается [markCancelled].
   Future<void> remove(String jobId) => _synchronized(() async {
         final jobs = await _readAll();
         final before = jobs.length;
         jobs.removeWhere((j) => j.jobId == jobId);
         if (jobs.length != before) await _persist(jobs);
+      });
+
+  /// A2-3-cancel-keep: помечает задачу отменённой, НЕ удаляя её.
+  /// Запись остаётся в хранилище до терминального исхода, чтобы
+  /// «Возобновить» мог продолжить опрос той же оплаченной задачи.
+  Future<void> markCancelled(String jobId) => _setCancelled(jobId, true);
+
+  /// Снимает флаг отмены перед явным возобновлением («Возобновить»
+  /// либо restorePendingJobs(includeCancelled: true)). Если во время
+  /// возобновления приложение будет убито, запись снова считается
+  /// обычной pending-задачей и подхватывается автоматически.
+  Future<void> markActive(String jobId) => _setCancelled(jobId, false);
+
+  Future<void> _setCancelled(String jobId, bool value) =>
+      _synchronized(() async {
+        final jobs = await _readAll();
+        final i = jobs.indexWhere((j) => j.jobId == jobId);
+        if (i < 0) return;
+        jobs[i] = jobs[i].copyWith(cancelled: value);
+        await _persist(jobs);
       });
 }

@@ -87,6 +87,11 @@ class _ImagePollState {
 /// удаляется при завершении, фатальной ошибке и отмене (как у видео).
 /// POST /v1/media при этом не меняется.
 ///
+/// A2-3-cancel-keep: локальная отмена (PollCancelled) НЕ удаляет запись —
+/// задача на сервере жива и оплачена. Запись помечается cancelled=true и
+/// ждёт явного «Возобновить» (ImagesApiExecutor(resumeJobId: ...)), которое
+/// опрашивает ТУ ЖЕ задачу без нового POST /media.
+///
 /// L4-routerai-image-restore: синхронный RouterAI-запрос НЕ создаёт
 /// задачи у провайдера — если приложение убить во время POST /images,
 /// генерация раньше исчезала молча (карточка и снимок запроса вообще
@@ -272,9 +277,11 @@ class ImagesApiExecutor extends GenerationExecutor {
         // новую задачу — POST пропускается, идём сразу к опросу той же.
         // I1: запись задачи уже лежит в ActiveJobsStore — её обновляет
         // цикл опроса ниже.
+        // A2-3-cancel-keep: снимаем флаг отмены перед возобновлением.
         asyncJobId = resumeId;
         _jobId = asyncJobId;
         _active[_jobId] = this;
+        await ActiveJobsStore.instance.markActive(_jobId);
         yield GenProgress(jobId: asyncJobId, percent: 10);
       } else {
         // L4-routerai-image-restore: синхронный запрос картинки
@@ -505,10 +512,12 @@ class ImagesApiExecutor extends GenerationExecutor {
       if (identical(_dio, dio)) _dio = null;
       if (identical(_cancelToken, token)) _cancelToken = null;
       _active.remove(_jobId);
-      // I1: при отмене запись удаляется из хранилища (как у видео,
-      // PollCancelled). Без отмены явные удаления уже выполнены выше.
+      // A2-3-cancel-keep: локальная отмена сохраняет запись с
+      // cancelled=true, а не удаляет её: оплаченная задача на сервере
+      // остаётся доступной для «Возобновить». Без отмены явные удаления
+      // уже выполнены выше; ниже для image_sync запись стирается штатно.
       if (_cancelled && _jobId.isNotEmpty) {
-        await ActiveJobsStore.instance.remove(_jobId);
+        await ActiveJobsStore.instance.markCancelled(_jobId);
       }
       // L4-routerai-image-restore: in-flight запись синхронного запроса
       // стирается при ЛЮБОМ терминальном исходе в живом процессе —

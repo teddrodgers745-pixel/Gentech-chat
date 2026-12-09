@@ -120,13 +120,22 @@ class GenerationService {
   /// (restoreInterruptedSyncImages), явный «Повторить» отправляет новый
   /// запрос (retryInterruptedSyncImage) — и только по инициативе
   /// пользователя.
-  Stream<GenerationEvent> restorePendingJobs() async* {
+  ///
+  /// A2-3-cancel-keep: записи cancelled==true по умолчанию пропускаются:
+  /// пользователь сам нажал «стоп», автоматически возобновлять оплаченную
+  /// задачу после перезапуска не нужно. Явное «Возобновить» идёт через
+  /// [resumeJob]; при необходимости включить такие записи в массовое
+  /// восстановление вызывающий код может передать [includeCancelled].
+  Stream<GenerationEvent> restorePendingJobs({
+    bool includeCancelled = false,
+  }) async* {
     if (_customExecutor != null) return;
     final jobs = await ActiveJobsStore.instance.loadAll();
     for (final record in jobs) {
       // L4-routerai-image-restore: прерванный синхронный запрос картинки
       // ('image_sync') задачи у провайдера не имеет — опрашивать нечего.
       if (record.kind == AsyncJobRecord.kindImageSync) continue;
+      if (record.cancelled && !includeCancelled) continue;
       // V7-video-lifecycle: задача, УЖЕ опрашиваемая в текущем процессе
       // (поллер запущен этим же запуском приложения), не возобновляется
       // вторым исполнителем — иначе при возврате приложения из фона на
@@ -136,21 +145,30 @@ class GenerationService {
           ImagesApiExecutor.isJobActive(record.jobId)) {
         continue;
       }
-      if (record.kind == AsyncJobRecord.kindImage) {
+      final activeRecord = record.cancelled
+          ? record.copyWith(cancelled: false)
+          : record;
+      if (record.cancelled) {
+        await ActiveJobsStore.instance.markActive(record.jobId);
+      }
+      if (activeRecord.kind == AsyncJobRecord.kindImage) {
         // I1-image-job-persistence: картинка возобновляется опросом той
         // же задачи — POST /v1/media не выполняется.
-        final executor = ImagesApiExecutor(resumeJobId: record.jobId);
+        final executor = ImagesApiExecutor(resumeJobId: activeRecord.jobId);
         try {
           await for (final ev in executor.run(GenerationRequest(
-            baseUrl: record.baseUrl,
-            apiKey: record.apiKey,
-            model: record.model,
+            baseUrl: activeRecord.baseUrl,
+            apiKey: activeRecord.apiKey,
+            model: activeRecord.model,
             messages: <Map<String, dynamic>>[
-              <String, dynamic>{'role': 'user', 'content': record.prompt},
+              <String, dynamic>{
+                'role': 'user',
+                'content': activeRecord.prompt,
+              },
             ],
           ))) {
             if (ev is GenerationFailure && ev.jobId.isEmpty) {
-              yield GenerationFailure(ev.error, jobId: record.jobId);
+              yield GenerationFailure(ev.error, jobId: activeRecord.jobId);
             } else {
               yield ev;
             }
@@ -162,9 +180,9 @@ class GenerationService {
       }
       final executor = AsyncJobExecutor();
       try {
-        await for (final ev in executor.resume(record)) {
+        await for (final ev in executor.resume(activeRecord)) {
           if (ev is GenerationFailure && ev.jobId.isEmpty) {
-            yield GenerationFailure(ev.error, jobId: record.jobId);
+            yield GenerationFailure(ev.error, jobId: activeRecord.jobId);
           } else {
             yield ev;
           }
@@ -190,6 +208,10 @@ class GenerationService {
   /// прерванного синхронного запроса) — здесь они пропускаются:
   /// «повтор» обязан создать НОВУЮ генерацию, а не попытаться ополлить
   /// несуществующий у провайдера идентификатор.
+  ///
+  /// A2-3-cancel-keep: остановленные записи тоже пропускаются: повтор
+  /// должен создавать новую задачу по явной воле пользователя, а не
+  /// молча воскрешать старую по совпадению модель+промпт.
   Future<String?> findLiveJobId({
     required String model,
     required String prompt,
@@ -201,6 +223,7 @@ class GenerationService {
       final jobs = await ActiveJobsStore.instance.loadAll();
       for (final r in jobs) {
         if (r.kind == AsyncJobRecord.kindImageSync) continue;
+        if (r.cancelled) continue;
         if (r.model.trim() == m && r.prompt.trim() == p) {
           final id = r.jobId.trim();
           if (id.isNotEmpty) return id;
@@ -222,6 +245,10 @@ class GenerationService {
   /// нет. Явный повтор выполняет новый запрос (retryInterruptedSyncImage
   /// в чате); прямой resumeJob по такой записи даёт честную ошибку,
   /// а не опрос несуществующего taskId.
+  ///
+  /// A2-3-cancel-keep: для cancelled-записи метод снимает флаг отмены и
+  /// продолжает опрос ТОЙ ЖЕ живой задачи у провайдера; нового POST
+  /// /media или /videos не выполняется.
   Stream<GenerationEvent> resumeJob(
     String jobId, {
     String baseUrl = '',
@@ -275,22 +302,26 @@ class GenerationService {
       );
       return;
     }
-    if (rec.kind == AsyncJobRecord.kindImage) {
+    final activeRec = rec.cancelled ? rec.copyWith(cancelled: false) : rec;
+    if (rec.cancelled) {
+      await ActiveJobsStore.instance.markActive(id);
+    }
+    if (activeRec.kind == AsyncJobRecord.kindImage) {
       // I1-image-job-persistence: картинка возобновляется опросом той
       // же задачи — POST /v1/media не выполняется.
       final executor = ImagesApiExecutor(resumeJobId: id);
       _running.add(executor);
       try {
         await for (final ev in executor.run(GenerationRequest(
-          baseUrl: rec.baseUrl,
-          apiKey: rec.apiKey,
-          model: rec.model,
+          baseUrl: activeRec.baseUrl,
+          apiKey: activeRec.apiKey,
+          model: activeRec.model,
           messages: <Map<String, dynamic>>[
-            <String, dynamic>{'role': 'user', 'content': rec.prompt},
+            <String, dynamic>{'role': 'user', 'content': activeRec.prompt},
           ],
         ))) {
           if (ev is GenerationFailure && ev.jobId.isEmpty) {
-            yield GenerationFailure(ev.error, jobId: rec.jobId);
+            yield GenerationFailure(ev.error, jobId: activeRec.jobId);
           } else {
             yield ev;
           }
@@ -305,9 +336,9 @@ class GenerationService {
     final executor = AsyncJobExecutor();
     _running.add(executor);
     try {
-      await for (final ev in executor.resume(rec)) {
+      await for (final ev in executor.resume(activeRec)) {
         if (ev is GenerationFailure && ev.jobId.isEmpty) {
-          yield GenerationFailure(ev.error, jobId: rec.jobId);
+          yield GenerationFailure(ev.error, jobId: activeRec.jobId);
         } else {
           yield ev;
         }
@@ -323,6 +354,9 @@ class GenerationService {
   /// jobId. Фоновые восстановленные задачи в эту область не входят.
   ///
   /// Это локальная остановка, а не подтверждённая серверная отмена.
+  /// A2-3-cancel-keep: исполнители при этом помечают запись задачи
+  /// отменённой, но НЕ удаляют её — оплаченная серверная задача остаётся
+  /// доступной для «Возобновить».
   void cancel() {
     _cancelEpoch++;
     for (final executor in List<GenerationExecutor>.of(_running)) {

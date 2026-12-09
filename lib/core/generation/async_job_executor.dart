@@ -113,6 +113,12 @@ class _CreateResult {
 /// jobId как [JobStatusUnknown], и «Повторить» продолжает опрос ТОЙ ЖЕ
 /// задачи без нового POST /media и без новой резервации.
 ///
+/// A2-3-cancel-keep: локальная отмена (PollCancelled) НЕ удаляет запись —
+/// серверная задача уже создана и оплачена. Запись помечается в
+/// [ActiveJobsStore] как cancelled, а GenerationFailure несёт jobId,
+/// чтобы карточка предложила «Возобновить» (resumeJob опрашивает ТО ЖЕ
+/// задачу без нового POST).
+///
 /// J1-media-cost: ответ задачи GET /v1/media/{id} несёт usage
 /// (cost_rub/cost, input_tokens/output_tokens) — он извлекается и
 /// прикрепляется к GenCompleted, чтобы фактическое списание дошло до UI.
@@ -313,9 +319,22 @@ class AsyncJobExecutor extends GenerationExecutor {
     try {
       await _initDebugLog();
       final created = await _createJob(client, base, request, prompt);
+      final record = created.record;
+      // A2-3-cancel-keep: как только провайдер создал задачу, её нужно
+      // сохранить ДО проверки локальной отмены — иначе оплаченная задача
+      // на сервере будет потеряна, и «Возобновить» станет невозможным.
+      if (record != null && created.directUrl.isEmpty) {
+        _jobId = record.jobId;
+        _active[_jobId] = this;
+        await ActiveJobsStore.instance.save(record);
+      }
       if (_cancelled) {
-        yield const GenerationFailure(
-          UnknownGenError(details: 'Задача отменена.'),
+        if (_jobId.isNotEmpty) {
+          await ActiveJobsStore.instance.markCancelled(_jobId);
+        }
+        yield GenerationFailure(
+          const UnknownGenError(details: 'Задача отменена.'),
+          jobId: _jobId,
         );
         return;
       }
@@ -394,7 +413,6 @@ class AsyncJobExecutor extends GenerationExecutor {
         }
         return;
       }
-      final record = created.record;
       if (record == null) {
         yield const GenerationFailure(
           UnknownGenError(
@@ -403,9 +421,10 @@ class AsyncJobExecutor extends GenerationExecutor {
         );
         return;
       }
+      // A2-3: запись уже сохранена выше; повторно не сохраняем, чтобы
+      // не затереть возможный cancelled-флаг (хотя в этой точке отмены нет).
       _jobId = record.jobId;
       _active[_jobId] = this;
-      await ActiveJobsStore.instance.save(record);
       // F1-seedance-restore: до первого ответа провайдера процент не
       // известен — первый прогресс неопределённый («в процессе…»),
       // а не фиктивные 5%/0%.
@@ -419,8 +438,12 @@ class AsyncJobExecutor extends GenerationExecutor {
       yield* _watch(client, base, record);
     } on GenError catch (g) {
       if (_cancelled) {
-        yield const GenerationFailure(
-          UnknownGenError(details: 'Задача отменена.'),
+        if (_jobId.isNotEmpty) {
+          await ActiveJobsStore.instance.markCancelled(_jobId);
+        }
+        yield GenerationFailure(
+          const UnknownGenError(details: 'Задача отменена.'),
+          jobId: _jobId,
         );
       } else {
         // F1-retry-resume: jobId для повтора несёт только транзиентная
@@ -434,7 +457,15 @@ class AsyncJobExecutor extends GenerationExecutor {
         );
       }
     } on ParameterValidationException catch (e) {
-      if (!_cancelled) {
+      if (_cancelled) {
+        if (_jobId.isNotEmpty) {
+          await ActiveJobsStore.instance.markCancelled(_jobId);
+        }
+        yield GenerationFailure(
+          const UnknownGenError(details: 'Задача отменена.'),
+          jobId: _jobId,
+        );
+      } else {
         yield GenerationFailure(BadRequestError(details: e.message));
       }
     } catch (e, st) {
@@ -456,8 +487,12 @@ class AsyncJobExecutor extends GenerationExecutor {
           NetworkError(details: 'Не удалось выполнить генерацию видео.'),
         );
       } else {
-        yield const GenerationFailure(
-          UnknownGenError(details: 'Задача отменена.'),
+        if (_jobId.isNotEmpty) {
+          await ActiveJobsStore.instance.markCancelled(_jobId);
+        }
+        yield GenerationFailure(
+          const UnknownGenError(details: 'Задача отменена.'),
+          jobId: _jobId,
         );
       }
     } finally {
@@ -477,6 +512,8 @@ class AsyncJobExecutor extends GenerationExecutor {
     _pollingUrl = '';
     _jobId = record.jobId;
     _active[_jobId] = this;
+    // A2-3-cancel-keep: явное «Возобновить» снимает флаг отмены.
+    await ActiveJobsStore.instance.markActive(record.jobId);
     await _initDebugLog();
     final client = http.Client();
     try {
@@ -685,9 +722,13 @@ class AsyncJobExecutor extends GenerationExecutor {
         jobId: record.jobId,
       );
     } on PollCancelled {
-      await ActiveJobsStore.instance.remove(record.jobId);
-      yield const GenerationFailure(
-        UnknownGenError(details: 'Задача отменена.'),
+      // A2-3-cancel-keep: сохраняем запись (cancelled=true), а НЕ удаляем:
+      // задача на сервере жива и оплачена, «Возобновить» продолжит опрос
+      // того же jobId без нового POST.
+      await ActiveJobsStore.instance.markCancelled(record.jobId);
+      yield GenerationFailure(
+        const UnknownGenError(details: 'Задача отменена.'),
+        jobId: record.jobId,
       );
       return;
     } on PollTransientFailure catch (e) {
