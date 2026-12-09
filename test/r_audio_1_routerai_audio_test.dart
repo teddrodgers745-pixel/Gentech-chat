@@ -6,6 +6,10 @@
 // Живой сервер-двойник: локальный HttpServer на 127.0.0.1 — тестируем
 // ПОЛНЫЙ путь GenerationService -> AudioSpeechExecutor /
 // AudioTranscriptionExecutor -> ArtifactMaterializer -> события.
+//
+// A2-1: POST /audio/speech, POST /audio/transcriptions и
+// GET /generation?id= уходят с Authorization: Bearer <ключ>
+// (request.apiKey, префикс 'Bearer ' снят); 401 маппится в AuthError.
 
 import 'dart:convert';
 import 'dart:io';
@@ -19,12 +23,14 @@ import '../lib/core/generation/generation_request.dart';
 import '../lib/core/generation/generation_service.dart';
 import '../lib/core/generation/model_type_override_store.dart'
     show ModelTypes;
+import '../lib/core/models/gen_error.dart' show AuthError;
 import '../lib/services/chat_service.dart';
 import '../lib/services/tts_service.dart';
 
 /// Сервер-двойник RouterAI: POST /api/v1/audio/speech возвращает СЫРЫЕ
 /// байты аудио (+ X-Generation-Id), GET /api/v1/generation?id= возвращает
 /// total_cost, POST /api/v1/audio/transcriptions — JSON text+usage.
+/// A2-1: сервер записывает заголовок Authorization каждого запроса.
 class _AudioServer {
   _AudioServer._(this._server);
 
@@ -33,6 +39,7 @@ class _AudioServer {
   final List<String> paths = <String>[];
   final List<String> queries = <String>[];
   final List<String> bodies = <String>[];
+  final List<String> authHeaders = <String>[];
 
   // Ответ на POST /audio/speech.
   int speechStatus = 200;
@@ -62,6 +69,7 @@ class _AudioServer {
       srv.paths.add(req.uri.path);
       srv.queries.add(req.uri.query);
       srv.bodies.add(body);
+      srv.authHeaders.add(req.headers.value('authorization') ?? '');
       final rsp = req.response;
       if (req.uri.path.endsWith('/generation')) {
         rsp.statusCode = 200;
@@ -176,9 +184,17 @@ void main() {
     expect(body['response_format'], 'mp3');
     expect(body.containsKey('input_references'), isFalse);
 
+    // A2-1: POST /audio/speech уходит с Authorization: Bearer <ключ>.
+    expect(server.authHeaders.first, 'Bearer test-key');
+
     // Стоимость: GET /api/v1/generation?id=gen_777 (total_cost).
     expect(server.paths, contains('/api/v1/generation'));
     expect(server.queries, contains('id=gen_777'));
+
+    // A2-1: GET /generation — тоже с Authorization: Bearer <ключ>.
+    final costIdx = server.methods.indexOf('GET');
+    expect(costIdx, greaterThan(0));
+    expect(server.authHeaders[costIdx], 'Bearer test-key');
 
     final completed = events.whereType<GenCompleted>().toList();
     expect(completed, hasLength(1));
@@ -222,6 +238,9 @@ void main() {
     final body = jsonDecode(server.bodies.first) as Map;
     expect(body['response_format'], 'pcm');
     expect(body.containsKey('voice'), isFalse);
+
+    // A2-1: POST /audio/speech (pcm-ветка) — с Authorization: Bearer.
+    expect(server.authHeaders.first, 'Bearer test-key');
 
     final completed = events.whereType<GenCompleted>().toList();
     expect(completed, hasLength(1));
@@ -286,6 +305,9 @@ void main() {
     final ia = ref['input_audio'] as Map;
     expect(ia['data'], 'data:audio/wav;base64,$b64');
 
+    // A2-1: POST /audio/speech (клонирование) — с Authorization: Bearer.
+    expect(server.authHeaders.first, 'Bearer test-key');
+
     final completed = events.whereType<GenCompleted>().toList();
     expect(completed, hasLength(1));
     expect(completed.single.kind, 'audio');
@@ -327,6 +349,9 @@ void main() {
     expect((ia['data'] as String).startsWith('data:'), isFalse);
     expect(ia['format'], 'mp3');
 
+    // A2-1: POST /audio/transcriptions уходит с Authorization: Bearer.
+    expect(server.authHeaders.first, 'Bearer test-key');
+
     final deltas = events.whereType<GenerationDelta>().toList();
     expect(deltas, hasLength(1));
     expect(deltas.single.content, 'Привет, это тест распознавания.');
@@ -356,11 +381,78 @@ void main() {
         )
         .toList();
 
+    // A2-1: «упавший» POST тоже ушёл с Authorization: Bearer <ключ>.
+    expect(server.authHeaders.first, 'Bearer test-key');
+
     final failures = events.whereType<GenerationFailure>().toList();
     expect(failures, hasLength(1));
     expect(failures.single.error.code, 'bad_request');
     expect(failures.single.error.message, contains('unknown voice'));
     expect(events.whereType<GenCompleted>(), isEmpty);
+  });
+
+  test('A2-1-T-TTS-401: 401 от /audio/speech — Authorization был '
+      'отправлен, ошибка типизируется как AuthError', () async {
+    final server = await _AudioServer.start();
+    addTearDown(server.close);
+    server
+      ..speechStatus = 401
+      ..errorJson = '{"error":{"message":"invalid api key"}}';
+
+    final events = await GenerationService()
+        .generate(
+          GenerationRequest(
+            baseUrl: '${server.base}/api/v1',
+            apiKey: 'test-key',
+            model: 'x-ai/grok-voice-tts-1.0',
+            messages: <Map<String, dynamic>>[userMessage('Привет')],
+            stream: false,
+            routeHint: ModelTypes.tts,
+          ),
+        )
+        .toList();
+
+    // Запрос ушёл С заголовком (иначе баг «забытый Authorization»).
+    expect(server.methods.first, 'POST');
+    expect(server.paths.first, '/api/v1/audio/speech');
+    expect(server.authHeaders.first, 'Bearer test-key');
+
+    final failures = events.whereType<GenerationFailure>().toList();
+    expect(failures, hasLength(1));
+    expect(failures.single.error, isA<AuthError>());
+    expect(events.whereType<GenCompleted>(), isEmpty);
+  });
+
+  test('A2-1-T-STT-401: 401 от /audio/transcriptions — Authorization '
+      'был отправлен, ошибка типизируется как AuthError', () async {
+    final server = await _AudioServer.start();
+    addTearDown(server.close);
+    server.errorJson = '{"error":{"message":"invalid api key"}}';
+
+    final b64 = base64Encode(List<int>.generate(16, (i) => i));
+    final events = await GenerationService()
+        .generate(
+          GenerationRequest(
+            baseUrl: '${server.base}/api/v1',
+            apiKey: 'test-key',
+            model: 'openai/whisper-large-v3',
+            messages: <Map<String, dynamic>>[
+              userMessage('', audioData: b64, audioFormat: 'wav'),
+            ],
+            stream: false,
+            routeHint: ModelTypes.stt,
+          ),
+        )
+        .toList();
+
+    expect(server.methods.first, 'POST');
+    expect(server.paths.first, '/api/v1/audio/transcriptions');
+    expect(server.authHeaders.first, 'Bearer test-key');
+
+    final failures = events.whereType<GenerationFailure>().toList();
+    expect(failures, hasLength(1));
+    expect(failures.single.error, isA<AuthError>());
+    expect(events.whereType<GenerationDelta>(), isEmpty);
   });
 
   test('R-AUDIO-1-T-LOCAL: озвучка ответа чата — только локальный '

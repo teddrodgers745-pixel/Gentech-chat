@@ -35,6 +35,23 @@ abstract final class _AudioCommon {
     return m;
   }
 
+  /// Ключ БЕЗ префикса 'Bearer ' (если он был): ключ подключения может
+  /// храниться как «сырое» значение, так и вместе с префиксом —
+  /// тот же replaceFirst, что в fetchCost (A2-1).
+  static String bearerKey(String apiKey) => apiKey
+      .trim()
+      .replaceFirst(RegExp(r'^Bearer\s+', caseSensitive: false), '');
+
+  /// Заголовки авторизации для ЛЮБОГО запроса к RouterAI (A2-1):
+  /// Bearer-токен добавляется ТОЛЬКО при непустом ключе. Пустой
+  /// заголовок Authorization некоторые прокси отвергают 400-й.
+  static Map<String, String> authHeaders(String apiKey) {
+    final key = bearerKey(apiKey);
+    return <String, String>{
+      if (key.isNotEmpty) 'Authorization': 'Bearer $key',
+    };
+  }
+
   /// Извлекает input_audio-части из последнего пользовательского
   /// сообщения. Данные — сырой base64 БЕЗ префикса data:.
   static List<_AudioPart> audioParts(
@@ -124,7 +141,8 @@ abstract final class _AudioCommon {
   /// Фактическая стоимость генерации (в рублях) по X-Generation-Id:
   /// GET {base}/generation?id=... — поле total_cost (доки RouterAI).
   /// null — стоимость недоступна (контракт R4: неизвестная сумма
-  /// не подменяется нулём).
+  /// не подменяется нулём). Запрос несёт Authorization: Bearer <ключ>
+  /// (A2-1) — так же, как POST-ы чата и картинок.
   static Future<MessageCost?> fetchCost({
     required http.Client client,
     required String base,
@@ -132,15 +150,10 @@ abstract final class _AudioCommon {
     required String genId,
   }) async {
     try {
-      final key = apiKey
-          .trim()
-          .replaceFirst(RegExp(r'^Bearer\s+', caseSensitive: false), '');
       final resp = await client
           .get(
             Uri.parse('$base/generation?id=$genId'),
-            headers: <String, String>{
-              if (key.isNotEmpty) 'Authorization': 'Bearer $key',
-            },
+            headers: authHeaders(apiKey),
           )
           .timeout(const Duration(seconds: 30));
       if (resp.statusCode < 200 || resp.statusCode >= 300) return null;
@@ -160,7 +173,8 @@ abstract final class _AudioCommon {
 
 /// Исполнитель озвучки (TTS) RouterAI (R-AUDIO-1):
 /// POST {base}/audio/speech с {model, input, voice?, response_format,
-/// input_references?}. Ответ при 200 — СЫРЫЕ байты аудио (audio/mpeg или
+/// input_references?} и заголовком Authorization: Bearer <ключ> (A2-1).
+/// Ответ при 200 — СЫРЫЕ байты аудио (audio/mpeg или
 /// audio/pcm), НЕ JSON; mp3 сохраняется как есть, pcm оборачивается
 /// в 44-байтный WAV-контейнер (16 бит, mono; Gemini TTS — 24 кГц,
 /// heygen-voice-1* — 44.1 кГц). Стоимость — по заголовку X-Generation-Id
@@ -224,8 +238,11 @@ class AudioSpeechExecutor extends GenerationExecutor {
         if (refs.isNotEmpty) 'input_references': refs,
       };
       if (_cancelled) return;
+      // A2-1: Authorization: Bearer <ключ подключения> — без него
+      // живой RouterAI отвечал 401. Префикс 'Bearer ' у ключа снимается.
       final req = http.Request('POST', Uri.parse('$base/audio/speech'))
         ..headers['Content-Type'] = 'application/json'
+        ..headers.addAll(_AudioCommon.authHeaders(request.apiKey))
         ..body = jsonEncode(body);
       final resp = await client.send(req).timeout(_speechTimeout);
       final bytes = await resp.stream.toBytes();
@@ -367,7 +384,8 @@ class AudioSpeechExecutor extends GenerationExecutor {
 
 /// Исполнитель распознавания речи (STT) RouterAI (R-AUDIO-1):
 /// POST {base}/audio/transcriptions, JSON {model, input_audio: {data
-/// (сырой base64 БЕЗ префикса data:), format}}. Ответ — JSON
+/// (сырой base64 БЕЗ префикса data:), format}} и заголовком
+/// Authorization: Bearer <ключ> (A2-1). Ответ — JSON
 /// {"text": ..., "usage": {"seconds", "cost" (рубли), ...}}; текст
 /// уходит в чат как [GenerationDelta] (ответ модели).
 class AudioTranscriptionExecutor extends GenerationExecutor {
@@ -419,11 +437,14 @@ class AudioTranscriptionExecutor extends GenerationExecutor {
         if (language.isNotEmpty) 'language': language,
       };
       if (_cancelled) return;
+      // A2-1: Authorization: Bearer <ключ подключения> — без него
+      // живой RouterAI отвечал 401.
       final req = http.Request(
         'POST',
         Uri.parse('$base/audio/transcriptions'),
       )
         ..headers['Content-Type'] = 'application/json'
+        ..headers.addAll(_AudioCommon.authHeaders(request.apiKey))
         ..body = jsonEncode(body);
       final resp = await client.send(req).timeout(_transcribeTimeout);
       final bytes = await resp.stream.toBytes();

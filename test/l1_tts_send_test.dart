@@ -27,6 +27,11 @@
 // R-AUDIO-1-тестах (test/r_audio_1_routerai_audio_test.dart, функция
 // tempDirFor): каталог аудио переопределяется на temp-каталог теста до
 // вызова GenerationService.generate. Продакшен не менялся.
+//
+// A2-1: POST /audio/speech, POST /audio/transcriptions и
+// GET /generation?id= уходят с Authorization: Bearer <ключ>
+// (ключ — request.apiKey, префикс 'Bearer ' снят); 401 маппится
+// в AuthError, а не в generic-ошибку.
 
 import 'dart:convert';
 import 'dart:io';
@@ -41,11 +46,13 @@ import '../lib/core/generation/generation_request.dart';
 import '../lib/core/generation/generation_service.dart';
 import '../lib/core/generation/model_type_override_store.dart'
     show ModelTypes;
+import '../lib/core/models/gen_error.dart' show AuthError;
 import '../lib/services/chat_service.dart';
 
 /// Сервер-двойник RouterAI: POST /api/v1/audio/speech возвращает сырые
 /// байты аудио (+ X-Generation-Id), GET /api/v1/generation?id= —
 /// total_cost, POST /api/v1/audio/transcriptions — JSON text+usage.
+/// A2-1: сервер записывает заголовок Authorization каждого запроса.
 class _FakeServer {
   _FakeServer._(this._server);
 
@@ -54,6 +61,7 @@ class _FakeServer {
   final List<String> paths = <String>[];
   final List<String> queries = <String>[];
   final List<String> bodies = <String>[];
+  final List<String> authHeaders = <String>[];
 
   // Ответ на POST /audio/speech.
   int speechStatus = 200;
@@ -83,6 +91,7 @@ class _FakeServer {
       srv.paths.add(req.uri.path);
       srv.queries.add(req.uri.query);
       srv.bodies.add(body);
+      srv.authHeaders.add(req.headers.value('authorization') ?? '');
       final rsp = req.response;
       if (req.uri.path.endsWith('/generation')) {
         rsp.statusCode = 200;
@@ -180,6 +189,15 @@ void main() {
     expect(body['voice'], 'eve');
     expect(body['response_format'], 'mp3');
 
+    // A2-1: POST /audio/speech уходит с Authorization: Bearer <ключ>.
+    expect(server.authHeaders.first, 'Bearer test-key');
+
+    // A2-1: GET /generation?id=... (стоимость) — тоже с Authorization.
+    expect(server.methods, contains('GET'));
+    final costIdx = server.methods.indexOf('GET');
+    expect(server.paths[costIdx], '/api/v1/generation');
+    expect(server.authHeaders[costIdx], 'Bearer test-key');
+
     // Карточки ошибки нет: guard больше не перехватывает tts.
     expect(events.whereType<GenerationFailure>(), isEmpty);
 
@@ -240,11 +258,49 @@ void main() {
     expect((ia['data'] as String).startsWith('data:'), isFalse);
     expect(ia['data'], base64Encode(bytes));
 
+    // A2-1: POST /audio/transcriptions уходит с Authorization: Bearer.
+    expect(server.authHeaders.first, 'Bearer test-key');
+
     // Нет ошибки «не поддерживается» — есть текст транскрипции.
     expect(events.whereType<GenerationFailure>(), isEmpty);
     final deltas = events.whereType<GenerationDelta>().toList();
     expect(deltas, hasLength(1));
     expect(deltas.single.content, 'Привет, это тест распознавания.');
+  });
+
+  test('A2-1-T-TTS-401: 401 от /audio/speech маппится в AuthError — '
+      'POST при этом УШЁЛ с Authorization: Bearer <ключ>', () async {
+    final server = await _FakeServer.start();
+    addTearDown(server.close);
+    server
+      ..speechStatus = 401
+      ..errorJson = '{"error":{"message":"invalid api key"}}';
+
+    final events = await GenerationService()
+        .generate(
+          GenerationRequest(
+            baseUrl: '${server.base}/api/v1',
+            apiKey: 'test-key',
+            model: 'x-ai/grok-voice-tts-1.0',
+            messages: <Map<String, dynamic>>[
+              <String, dynamic>{'role': 'user', 'content': 'Привет'},
+            ],
+            stream: false,
+            routeHint: ModelTypes.tts,
+          ),
+        )
+        .toList();
+
+    // Заголовок был отправлен (упал именно из-за провайдера, не из-за
+    // отсутствия Authorization в запросе).
+    expect(server.methods.first, 'POST');
+    expect(server.paths.first, '/api/v1/audio/speech');
+    expect(server.authHeaders.first, 'Bearer test-key');
+
+    final failures = events.whereType<GenerationFailure>().toList();
+    expect(failures, hasLength(1));
+    expect(failures.single.error, isA<AuthError>());
+    expect(events.whereType<GenCompleted>(), isEmpty);
   });
 
   test('L1-T-GUARD-KEPT: служебные типы без маршрута остаются под '
@@ -302,6 +358,9 @@ void main() {
           ),
         )
         .toList();
+
+    // A2-1: даже «упавший» POST ушёл с Authorization: Bearer <ключ>.
+    expect(server.authHeaders.first, 'Bearer test-key');
 
     final failures = events.whereType<GenerationFailure>().toList();
     expect(failures, hasLength(1));
