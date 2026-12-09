@@ -700,6 +700,25 @@ class RouterAiAuthService extends ChangeNotifier {
     }
   }
 
+  /// A2-2: тестовая установка сессии БЕЗ сетевых побочных эффектов
+  /// (applyToSettings / _syncCatalog / _updateActivePreset не вызываются).
+  /// Используется живыми тестами A2-2 (ключ в запросе == ключ сессии).
+  @visibleForTesting
+  void debugAuthenticatedSession(String token) {
+    _accessToken = token;
+    _status = RouterAiAuthStatus.authenticated;
+    notifyListeners();
+  }
+
+  /// A2-2: сброс сессии для изоляции тестов (без сетевых побочных эффектов).
+  @visibleForTesting
+  void debugResetSession() {
+    _accessToken = null;
+    _errorMessage = null;
+    _status = RouterAiAuthStatus.unauthenticated;
+    notifyListeners();
+  }
+
   /// Отмена текущего ожидания авторизации.
   void cancelAuthFlow({String? error}) {
     _timeoutTimer?.cancel();

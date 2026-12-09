@@ -38,6 +38,12 @@ class EffectiveConfig {
   final bool stream;
   final double? temperature;
 
+  /// A2-2: имя подключения, которому принадлежит [apiKey]
+  /// ('Polza AI', 'RouterAI', 'пресета «…»', 'подключения из настроек';
+  /// '' — деградировавший незаполненный конфиг). Используется карточкой
+  /// ошибки, чтобы честно назвать нужное подключение.
+  final String providerLabel;
+
   const EffectiveConfig({
     required this.baseUrl,
     required this.apiKey,
@@ -45,7 +51,34 @@ class EffectiveConfig {
     required this.systemPrompt,
     required this.stream,
     required this.temperature,
+    this.providerLabel = '',
   });
+}
+
+/// A2-2: у активного подключения нет ключа — честная ошибка вместо
+/// подмены ключом чужого провайдера. [providerLabel] называет нужное
+/// подключение (карточка ошибки в чате показывает его пользователю).
+class MissingConnectionKeyException implements Exception {
+  final String providerLabel;
+
+  const MissingConnectionKeyException(this.providerLabel);
+
+  @override
+  String toString() =>
+      'Нет ключа для подключения $providerLabel. Войдите через '
+      '$providerLabel или укажите его API-ключ в настройках.';
+}
+
+/// A2-2: классификация подключения по адресу. 'RouterAI' и 'Polza AI'
+/// определяются по домену (тот же источник правды, что в
+/// ChatService._isRouterAi/_isPolza); '' — адрес не задан; 'custom' —
+/// сторонний провайдер с собственным ключом.
+String _connectionProviderOf(String url) {
+  final u = url.trim().toLowerCase();
+  if (u.contains('routerai.ru')) return 'RouterAI';
+  if (u.contains('polza.ai')) return 'Polza AI';
+  if (u.isEmpty) return '';
+  return 'custom';
 }
 
 /// Активный пресет имеет приоритет; если он не выбран — работают прежние
@@ -53,6 +86,11 @@ class EffectiveConfig {
 /// но пользователь авторизован в Polza AI, автоматически подставляются
 /// OAuth-токен и Base URL Polza — переключение пресетов больше не роняет
 /// запросы с ошибкой ключа.
+///
+/// A2-2: адрес и ключ ВСЕГДА из одного источника. Если у активного
+/// подключения (RouterAI, Polza) нет ключа ни в сессии, ни в пресете, ни
+/// в настройках — бросается [MissingConnectionKeyException]: Polza-токен
+/// больше НИКОГДА не уходит в запрос на routerai.ru, и наоборот.
 EffectiveConfig effectiveConfig() {
   final polzaKey =
       polzaAuth.isAuthenticated ? polzaAuth.accessToken.trim() : '';
@@ -62,45 +100,84 @@ EffectiveConfig effectiveConfig() {
       routerAiAuth.isAuthenticated ? routerAiAuth.accessToken.trim() : '';
   final routerUrl = RouterAiAuthService.routeraiBaseUrl;
 
+  final settingsUrl = settings.baseUrl.trim();
+  final settingsKey = settings.apiKey.trim();
+  final settingsProvider = _connectionProviderOf(settingsUrl);
+
+  final pr = presets.active;
+  final presetUrl = pr?.baseUrl.trim() ?? '';
+  final presetKey = pr?.apiKey.trim() ?? '';
+  final presetName = pr?.name ?? '';
+  final presetModel = pr?.model.trim() ?? '';
+  final presetSystem = pr?.systemPrompt ?? '';
+  final presetStream = pr?.stream ?? true;
+  final presetTemperature = pr?.temperature;
+  final isUserPreset = pr != null && pr.id != PresetStore.defaultPresetId;
+  final presetProvider = _connectionProviderOf(presetUrl);
+  final presetFilled = presetUrl.isNotEmpty && presetKey.isNotEmpty;
+
   // R-AUTH-1-switch: точка правды активного подключения — settings.baseUrl
   // (её записывают кнопка «Использовать в чате» и ручной ввод). Если обе
   // OAuth-сессии живы, а адрес указывает на routerai.ru — работает RouterAI;
   // иначе — Polza. Раньше Polza-ветка стояла первой и всегда перебивала
   // RouterAI: кнопка «Использовать в чате» не переключала фактический
   // маршрут запросов.
-  final settingsUrl = settings.baseUrl.trim().toLowerCase();
   final routerRequested =
-      routerKey.isNotEmpty && settingsUrl.contains('routerai.ru');
+      routerKey.isNotEmpty && settingsUrl.toLowerCase().contains('routerai.ru');
 
-  final pr = presets.active;
+  // A2-2: ключ выбирается ТОЛЬКО среди источников, принадлежащих тому же
+  // провайдеру, что и адрес запроса. Порядок: OAuth-сессия (самый свежий
+  // ключ — приоритет живого токена из «Фикса 401») -> ключ пресета того же
+  // провайдера -> ключ настроек того же провайдера. Чужой ключ (например,
+  // Polza-токен для адреса routerai.ru) не подставляется никогда; при
+  // отсутствии ключа у подключения — честная ошибка.
+  String keyForProvider(String provider) {
+    switch (provider) {
+      case 'RouterAI':
+        if (routerKey.isNotEmpty) return routerKey;
+        if (presetKey.isNotEmpty && presetProvider == 'RouterAI') {
+          return presetKey;
+        }
+        if (settingsKey.isNotEmpty && settingsProvider == 'RouterAI') {
+          return settingsKey;
+        }
+        throw const MissingConnectionKeyException('RouterAI');
+      case 'Polza AI':
+        if (polzaKey.isNotEmpty) return polzaKey;
+        if (presetKey.isNotEmpty && presetProvider == 'Polza AI') {
+          return presetKey;
+        }
+        if (settingsKey.isNotEmpty && settingsProvider == 'Polza AI') {
+          return settingsKey;
+        }
+        throw const MissingConnectionKeyException('Polza AI');
+    }
+    return '';
+  }
+
   // Фикс 401 (часть 2): при активной сессии Polza AI живой OAuth-токен
   // (polzaAuth.accessToken) имеет приоритет над settings.apiKey и ключом
   // пресета — иначе запросы уходили с устаревшим ключом из настроек либо
   // пресета и падали с «Неверный API-ключ (401)», хотя
   // polzaAuth.isAuthenticated был true. Исключение — явный пресет
   // ДРУГОГО провайдера: baseUrl содержит 'routerai.ru' и не содержит
-  // 'polza.ai' — такой пресет используется целиком (pr.baseUrl + pr.apiKey).
+  // 'polza.ai' — такой пресёт используется целиком (pr.baseUrl + ключ
+  // строго RouterAI-источников).
   if (polzaAuth.isAuthenticated) {
-    final presetUrl = pr?.baseUrl.trim() ?? '';
-    final isUserPreset = pr != null && pr.id != PresetStore.defaultPresetId;
-    final otherProvider = isUserPreset &&
-        presetUrl.contains('routerai.ru') &&
-        !presetUrl.contains('polza.ai');
+    final otherProvider = isUserPreset && presetProvider == 'RouterAI';
     if (otherProvider) {
-      final activePreset = pr;
-      final presetKey = activePreset.apiKey.trim();
-      final key = presetKey.isNotEmpty
-          ? presetKey
-          : (settings.apiKey.trim().isNotEmpty
-              ? settings.apiKey.trim()
-              : polzaKey);
+      // Пресет явно указывает на RouterAI: адрес — из пресета, ключ —
+      // ТОЛЬКО RouterAI-источники (сессия RouterAI / ключ RouterAI-пресета /
+      // ключ настроек RouterAI). Polza-токен сюда не подставляется: при
+      // отсутствии RouterAI-ключа — честная ошибка «нет ключа RouterAI».
       return EffectiveConfig(
         baseUrl: presetUrl,
-        apiKey: key,
-        model: activePreset.model.trim(),
-        systemPrompt: activePreset.systemPrompt,
-        stream: activePreset.stream,
-        temperature: activePreset.temperature,
+        apiKey: keyForProvider('RouterAI'),
+        model: (pr?.model ?? settings.model).trim(),
+        systemPrompt: isUserPreset ? presetSystem : settings.systemPrompt,
+        stream: pr?.stream ?? true,
+        temperature: isUserPreset ? presetTemperature : null,
+        providerLabel: 'RouterAI',
       );
     }
     // R-AUTH-1-switch: обе сессии авторизованы, пользователь явно активировал
@@ -117,12 +194,12 @@ EffectiveConfig effectiveConfig() {
       }());
       return EffectiveConfig(
         baseUrl: routerUrl,
-        apiKey: routerKey,
+        apiKey: keyForProvider('RouterAI'),
         model: (pr?.model ?? settings.model).trim(),
-        systemPrompt:
-            isUserPreset ? pr.systemPrompt : settings.systemPrompt,
+        systemPrompt: isUserPreset ? presetSystem : settings.systemPrompt,
         stream: pr?.stream ?? true,
-        temperature: isUserPreset ? pr.temperature : null,
+        temperature: isUserPreset ? presetTemperature : null,
+        providerLabel: 'RouterAI',
       );
     }
     // Пользователь залогинен в Polza AI и пресет не указывает явно на
@@ -140,12 +217,12 @@ EffectiveConfig effectiveConfig() {
     }());
     return EffectiveConfig(
       baseUrl: polzaUrl,
-      apiKey: polzaKey,
+      apiKey: keyForProvider('Polza AI'),
       model: (pr?.model ?? settings.model).trim(),
-      systemPrompt:
-          isUserPreset ? pr.systemPrompt : settings.systemPrompt,
+      systemPrompt: isUserPreset ? presetSystem : settings.systemPrompt,
       stream: pr?.stream ?? true,
-      temperature: isUserPreset ? pr.temperature : null,
+      temperature: isUserPreset ? presetTemperature : null,
+      providerLabel: 'Polza AI',
     );
   }
   if (routerAiAuth.isAuthenticated) {
@@ -153,7 +230,6 @@ EffectiveConfig effectiveConfig() {
     // подключение целиком из RouterAI-сессии (ключ sk-... + Base URL
     // routerai.ru/api/v1), модель и поведение — из активного пресета
     // либо настроек, как в Polza-ветке.
-    final isUserPreset = pr != null && pr.id != PresetStore.defaultPresetId;
     assert(() {
       debugPrint(
         '[auth] effectiveConfig: RouterAI OAuth активна, '
@@ -163,56 +239,82 @@ EffectiveConfig effectiveConfig() {
     }());
     return EffectiveConfig(
       baseUrl: routerUrl,
-      apiKey: routerKey,
+      apiKey: keyForProvider('RouterAI'),
       model: (pr?.model ?? settings.model).trim(),
-      systemPrompt:
-          isUserPreset ? pr.systemPrompt : settings.systemPrompt,
+      systemPrompt: isUserPreset ? presetSystem : settings.systemPrompt,
       stream: pr?.stream ?? true,
-      temperature: isUserPreset ? pr.temperature : null,
+      temperature: isUserPreset ? presetTemperature : null,
+      providerLabel: 'RouterAI',
     );
   }
-  if (pr != null && pr.id != PresetStore.defaultPresetId) {
-    // Фикс 401: адрес и ключ берутся ИЗ ОДНОГО источника — та же логика
-    // выбора подключения, что в ActiveModelController._catalogConnectionId.
-    // Пресет используется целиком, только если он заполнен ПОЛНОСТЬЮ
-    // (baseUrl и apiKey); иначе подключение целиком из глобальных настроек
-    // (с прежним фоллбэком на Polza-сессию). Прежнее по-полевое смешивание
-    // (адрес пресета + ключ из настроек/Polza) отправляло запрос на адрес
-    // пресета с чужим или устаревшим ключом -> «Неверный API-ключ (401)»,
-    // хотя авторизация Polza была активна.
-    final presetFilled =
-        pr.baseUrl.trim().isNotEmpty && pr.apiKey.trim().isNotEmpty;
-    final url = presetFilled
-        ? pr.baseUrl.trim()
-        : (settings.baseUrl.trim().isNotEmpty
-            ? settings.baseUrl.trim()
-            : (polzaKey.isNotEmpty ? polzaUrl : ''));
-    final key = presetFilled
-        ? pr.apiKey.trim()
-        : (settings.apiKey.trim().isNotEmpty
-            ? settings.apiKey.trim()
-            : polzaKey);
+  // Сессий нет. Заполненный пользовательский пресет используется ЦЕЛИКОМ:
+  // адрес и ключ из одного источника (одна сущность — нулевой риск смешения).
+  if (isUserPreset && presetFilled) {
     return EffectiveConfig(
-      baseUrl: url,
-      apiKey: key,
-      model: pr.model.trim(),
-      systemPrompt: pr.systemPrompt,
-      stream: pr.stream,
-      temperature: pr.temperature,
+      baseUrl: presetUrl,
+      apiKey: presetKey,
+      model: presetModel,
+      systemPrompt: presetSystem,
+      stream: presetStream,
+      temperature: presetTemperature,
+      providerLabel: presetProvider == 'custom'
+          ? 'пресета «$presetName»'
+          : presetProvider,
     );
   }
-  // Системный дефолтный пресет отражает глобальные настройки: адрес, ключ
-  // и системный промпт читаются из настроек «живьём», модель — из пресета
-  // (PresetStore — единственный источник истины для модели).
-  final url = settings.baseUrl.trim().isNotEmpty
-      ? settings.baseUrl.trim()
-      : (polzaKey.isNotEmpty ? polzaUrl : '');
-  final key = settings.apiKey.trim().isNotEmpty
-      ? settings.apiKey.trim()
-      : polzaKey;
+  // Подключение из глобальных настроек: адрес настроек определяет
+  // провайдера, ключ берётся только из того же источника (настройки).
+  // Прежнее по-полевое смешивание (адрес настроек/пресета + ключ Polza) —
+  // невозможно: при RouterAI/Polza-адресе без ключа бросается честная
+  // ошибка, а не подмена чужим токеном.
+  if (settingsUrl.isNotEmpty) {
+    if (settingsProvider == 'RouterAI') {
+      // Сессий нет: единственный источник ключа RouterAI — настройки.
+      if (settingsKey.isEmpty) {
+        throw const MissingConnectionKeyException('RouterAI');
+      }
+      return EffectiveConfig(
+        baseUrl: settingsUrl,
+        apiKey: settingsKey,
+        model: (pr?.model ?? settings.model).trim(),
+        systemPrompt: isUserPreset ? presetSystem : settings.systemPrompt,
+        stream: pr?.stream ?? true,
+        temperature: isUserPreset ? presetTemperature : null,
+        providerLabel: 'RouterAI',
+      );
+    }
+    if (settingsProvider == 'Polza AI') {
+      if (settingsKey.isEmpty) {
+        throw const MissingConnectionKeyException('Polza AI');
+      }
+      return EffectiveConfig(
+        baseUrl: settingsUrl,
+        apiKey: settingsKey,
+        model: (pr?.model ?? settings.model).trim(),
+        systemPrompt: isUserPreset ? presetSystem : settings.systemPrompt,
+        stream: pr?.stream ?? true,
+        temperature: isUserPreset ? presetTemperature : null,
+        providerLabel: 'Polza AI',
+      );
+    }
+    // Сторонний провайдер: адрес и ключ — из настроек (один источник).
+    // Пустой ключ здесь не подменяем чужим (сохраняем прежнее поведение).
+    return EffectiveConfig(
+      baseUrl: settingsUrl,
+      apiKey: settingsKey,
+      model: (pr?.model ?? settings.model).trim(),
+      systemPrompt: isUserPreset ? presetSystem : settings.systemPrompt,
+      stream: pr?.stream ?? true,
+      temperature: isUserPreset ? presetTemperature : null,
+      providerLabel: 'подключения из настроек',
+    );
+  }
+  // Адрес не настроен и сессий нет: прежнее деградировавшее поведение —
+  // пустые адрес и ключ (запрос всё равно невозможен); чужие ключи
+  // не подставляются.
   return EffectiveConfig(
-    baseUrl: url,
-    apiKey: key,
+    baseUrl: '',
+    apiKey: settingsKey,
     model: (pr?.model ?? settings.model).trim(),
     systemPrompt: settings.systemPrompt,
     // Тумблер «Поток (Stream)» активного (в т.ч. дефолтного) пресета
@@ -441,8 +543,6 @@ class AppSettings extends ChangeNotifier {
 
   /// Размер шрифта вынесен отдельно, чтобы щипок не перестраивал всё приложение.
   final ValueNotifier<double> fontSizeN = ValueNotifier<double>(17);
-
-  SharedPreferences? _prefs;
 
   Palette get palette =>
       palettes.firstWhere((x) => x.id == paletteId, orElse: () => palettes.first);

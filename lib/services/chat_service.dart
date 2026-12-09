@@ -1117,27 +1117,35 @@ class ChatService {
         yield chunk;
       }
     } on ChatServiceException catch (e) {
-      // R-AUTH-1-switch: 401 у активного провайдера закрывает его
-      // OAuth-сессию (ротация ключа в личном кабинете убивает старый
-      // токен мгновенно). Для routerai.ru поведение зеркально Polza:
-      // протухший токен не остаётся в состоянии authenticated, карточка
-      // переходит в «Войти через RouterAI», а ошибка показывает понятную
-      // карточку AuthError (401).
-      //
-      // R-AUTH-1-switch-heal1: RouterAI проверяется ПЕРВЫМ — по адресу,
-      // без зависимости от старого адаптера (см. [_isPolza]).
+      // A2-2: 401-logout закрывает ТОЛЬКО ту сессию, чей ключ РЕАЛЬНО
+      // ушёл в запрос. Ключ запроса (без префикса Bearer) сравнивается
+      // с токенами обеих OAuth-сессий; ключ из пресета/настроек,
+      // не совпадающий ни с одной сессией, сессии не закрывает.
+      // Раньше logout шёл по адресу запроса (_isRouterAi/_isPolza):
+      // закрывалась НЕ ТА сессия — например Polza-токен, тихо
+      // подставленный в RouterAI-запрос, разлогинивал RouterAI.
+      // Токен из сессии всегда попадает в запрос в неизменном виде,
+      // поэтому сравнение строк точно определяет «виновную» сессию.
       if (e.statusCode == 401 && !_wasCancelled) {
-        if (_isRouterAi(baseUrl)) {
-          debugPrint('[auth] routerai 401: logout, нужен повторный вход');
+        final usedKey = apiKey
+            .trim()
+            .replaceFirst(RegExp(r'^Bearer\s+', caseSensitive: false), '');
+        final routerToken = routerAiAuth.accessToken.trim();
+        final polzaToken = polzaAuth.accessToken.trim();
+        if (usedKey.isNotEmpty && usedKey == routerToken) {
+          debugPrint('[auth] 401: в запросе ушёл ключ RouterAI-сессии — '
+              'logout, нужен повторный вход');
           try {
             await routerAiAuth.logout();
           } catch (_) {}
-        } else if (_isPolza(baseUrl)) {
-          debugPrint('[auth] polza 401: logout, нужен повторный вход');
+        } else if (usedKey.isNotEmpty && usedKey == polzaToken) {
+          debugPrint('[auth] 401: в запросе ушёл ключ Polza-сессии — '
+              'logout, нужен повторный вход');
           try {
             await polzaAuth.logout();
           } catch (_) {}
         }
+        // Иначе: ключ — ручной (пресет/настройки), OAuth-сессии не трогаем.
       }
       rethrow;
     }
@@ -1187,6 +1195,22 @@ class ChatService {
     _client = client;
     try {
       final base = baseUrl.trim().replaceAll(RegExp(r'/+$'), '');
+
+      // A2-2: чистый ключ вычисляется один раз ДО запроса. Пустой ключ —
+      // честная ошибка без сетевого вызова: запрос без ключа (пустой
+      // заголовок «Bearer ») не должен покидать приложение, провайдер
+      // ответил бы 401/400.
+      final cleanKey = apiKey
+          .trim()
+          .replaceFirst(RegExp(r'^Bearer\s+', caseSensitive: false), '');
+      if (cleanKey.isEmpty) {
+        throw ChatServiceException(
+          'Нет ключа доступа: для этого подключения не настроен API-ключ. '
+          'Войдите через провайдера или укажите ключ в настройках.',
+          url: '$base/chat/completions',
+        );
+      }
+
       final uri = Uri.parse('$base/chat/completions');
       final isPolza = _isPolza(base);
       final isRouterAiConn = _isRouterAi(base);
@@ -1383,9 +1407,6 @@ class ChatService {
         if (cfg.isNotEmpty) bodyMap['image_config'] = cfg;
       }
 
-      final cleanKey = apiKey
-          .trim()
-          .replaceFirst(RegExp(r'^Bearer\s+', caseSensitive: false), '');
       final requestHeaders = <String, String>{
         'Content-Type': 'application/json',
         'Authorization': 'Bearer $cleanKey',
@@ -1778,6 +1799,13 @@ class ChatService {
       final cleanKey = key
           .trim()
           .replaceFirst(RegExp(r'^Bearer\s+', caseSensitive: false), '');
+      // A2-2: пустой ключ предзапроса — честная ошибка без сетевого вызова.
+      if (cleanKey.isEmpty) {
+        return const _SearchModelResult(
+          error: 'Предзапрос поиска не удался: у подключения нет ключа '
+              'доступа. Войдите через провайдера или укажите ключ.',
+        );
+      }
       final resp = await client
           .post(
             uri,
