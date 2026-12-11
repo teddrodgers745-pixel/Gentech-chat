@@ -281,6 +281,12 @@ const String kInterruptedImagePendingName = 'Генерация прервана
 ///    «Генерация прервана» ([kInterruptedImagePendingName]) — промпт
 ///    виден в сообщении запроса, генерация не исчезает молча, явный
 ///    «Повторить» доступен;
+///  * карточка сетевой ошибки, оставленная ОТВЕТОМ на таймаут/обрыв
+///    синхронного запроса, превращается обратно в PendingPart
+///    «Генерация прервана» (A2-5-timeout-keep): in-flight запись
+///    [AsyncJobRecord.kindImageSync] дожила до честного исхода, значит
+///    серверное состояние неизвестно и повтор должен быть явным и
+///    ровно один;
 ///  * устаревшие записи (старше 24 часов) выбрасываются из хранилища —
 ///    воскрешать нечего, карточка остаётся честно прерванной;
 ///  * НИ ОДНОГО запроса провайдеру холодный старт не отправляет:
@@ -297,10 +303,11 @@ Future<void> restoreInterruptedSyncImages() async {
     if (rec.kind != AsyncJobRecord.kindImageSync) continue;
     final id = rec.jobId.trim();
     if (id.isEmpty) continue;
+    final stale = DateTime.now().difference(rec.createdAt) >
+        const Duration(hours: 24);
     // Устаревшая запись (> 24 ч) выбрасывается: задача у провайдера
     // не существует, после такого простоя повтор бессмыслен.
-    if (DateTime.now().difference(rec.createdAt) >
-        const Duration(hours: 24)) {
+    if (stale) {
       await ActiveJobsStore.instance.remove(id);
     }
     // Карточка ожидания получает честное имя «Генерация прервана».
@@ -309,19 +316,57 @@ Future<void> restoreInterruptedSyncImages() async {
     var touchedAny = false;
     for (final chat in store.chats) {
       var chatChanged = false;
-      for (final m in chat.messages) {
-        for (int i = 0; i < m.parts.length; i++) {
-          final p = m.parts[i];
+      for (int i = 0; i < chat.messages.length; i++) {
+        final m = chat.messages[i];
+        for (int j = 0; j < m.parts.length; j++) {
+          final p = m.parts[j];
           if (p is PendingPart &&
               p.jobId.trim() == id &&
               p.name != kInterruptedImagePendingName) {
-            m.parts[i] = PendingPart(
+            m.parts[j] = PendingPart(
               name: kInterruptedImagePendingName,
               jobId: p.jobId,
               indeterminate: true,
             );
             chatChanged = true;
           }
+        }
+        if (m.role != 'user') continue;
+        final snap = m.generationSnapshot;
+        if (snap == null) continue;
+        final snapJob = snap.jobId.trim();
+        final matchesJob = snapJob == id;
+        // A2-5-timeout-keep: при живом таймауте снимок очищается
+        // (см. _generateImage), однако запись image_sync осталась.
+        // Ищем запрос пользователя по модели и промпту записи — тот же
+        // фоллбэк, что и _restorePendingForJob. Для устаревшей записи
+        // ремонт ошибки не делаем: восстанавливать нечего.
+        final matchesMeta = !stale &&
+            snapJob.isEmpty &&
+            rec.model.trim().isNotEmpty &&
+            snap.modelId.trim() == rec.model.trim() &&
+            snap.prompt.trim() == rec.prompt.trim();
+        if (!matchesJob && !matchesMeta) continue;
+        if (i + 1 >= chat.messages.length) continue;
+        final reply = chat.messages[i + 1];
+        if (reply.role != 'assistant') continue;
+        final hasPendingForId = reply.parts.any(
+          (p) => p is PendingPart && p.jobId.trim() == id,
+        );
+        if (hasPendingForId) continue;
+        // Свежая запись + карточка сетевой ошибки (таймаут) — честно
+        // показываем «Генерация прервана» с «Повторить», не оставляя
+        // пользователя наедине с непонятной ошибкой после перезапуска.
+        if (!stale && reply.errorCode.trim().isNotEmpty) {
+          reply.parts.add(PendingPart(
+            name: kInterruptedImagePendingName,
+            jobId: id,
+            indeterminate: true,
+          ));
+          reply
+            ..errorCode = ''
+            ..errorText = '';
+          chatChanged = true;
         }
       }
       if (chatChanged) {
@@ -336,9 +381,11 @@ Future<void> restoreInterruptedSyncImages() async {
 /// Явный «Повторить» на карточке «Генерация прервана»
 /// (L4-routerai-image-restore): отправляет РОВНО ОДИН новый синхронный
 /// POST /images по сохранённым данным записи (адрес, ключ, модель,
-/// промпт, параметры) и стирает запись ДО отправки — повторный тап и
-/// перезапуск приложения больше не увидят «ожидающего» запроса, второй
-/// POST возможен только по новой инициативе пользователя.
+/// промпт, параметры) и удаляет запись ДО отправки — повторный тап не
+/// создаёт второй POST. Исполнитель создаёт свежую in-flight запись под
+/// тем же идентификатором; при таймауте/сетевом исходе она остаётся в
+/// хранилище до честного исхода (A2-5-timeout-keep), поэтому после
+/// перезапуска карточка снова ремонтируется в «Генерация прервана».
 ///
 /// При успехе карточка ожидания заменяется ImagePart (фактическая
 /// стоимость — из usage ответа), jobId снимка запроса очищается:
