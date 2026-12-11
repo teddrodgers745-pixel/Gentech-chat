@@ -32,6 +32,11 @@
 // GET /generation?id= уходят с Authorization: Bearer <ключ>
 // (ключ — request.apiKey, префикс 'Bearer ' снят); 401 маппится
 // в AuthError, а не в generic-ошибку.
+//
+// A2-6: TTS-модели требуют голос (доки RouterAI: voice — обязательный,
+// кроме клонирования по input_references). Тесты, которые проверяют
+// доставку запроса до провайдера, явно выбирают голос в
+// AudioSelectionStore — как это делает панель «Озвучка».
 
 import 'dart:convert';
 import 'dart:io';
@@ -276,6 +281,12 @@ void main() {
       ..speechStatus = 401
       ..errorJson = '{"error":{"message":"invalid api key"}}';
 
+    // A2-1: даже «упавший» запрос должен дойти до провайдера: голос
+    // выбран, чтобы исполнитель не остановился на локальной проверке
+    // A2-6-T-VOICE (голос обязателен для TTS).
+    AudioSelectionStore.voice = 'eve';
+    AudioSelectionStore.responseFormat = 'mp3';
+
     final events = await GenerationService()
         .generate(
           GenerationRequest(
@@ -341,6 +352,12 @@ void main() {
     server
       ..speechStatus = 400
       ..errorJson = '{"error":{"message":"unknown voice"}}';
+
+    // Голос выбран — запрос доходит до провайдера, и тест проверяет
+    // карточку именно ПРОВАЙДЕРСКОЙ ошибки, а не локальную проверку
+    // A2-6-T-VOICE.
+    AudioSelectionStore.voice = 'eve';
+    AudioSelectionStore.responseFormat = 'mp3';
 
     // Маршрут пройден (не guard), ошибка уже от провайдера.
     expect(audioSendRouteFor(ModelTypes.tts), ModelTypes.tts);

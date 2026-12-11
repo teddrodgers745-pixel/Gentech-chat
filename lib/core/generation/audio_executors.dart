@@ -223,13 +223,27 @@ class AudioSpeechExecutor extends GenerationExecutor {
         return;
       }
       final refs = _inputReferences(request);
+      // A2-6: voice обязателен по докам RouterAI («voice» — Да, и он
+      // не передаётся только вместе с input_references). Если голос не
+      // выбран и образца для клонирования нет — локальная ошибка ДО
+      // отправки: «голый» запрос без voice не должен уходить к
+      // провайдеру (раньше он уходил и получал 400/неявный дефолт).
+      final voice = (AudioSelectionStore.voice ?? '').trim();
+      if (refs.isEmpty && voice.isEmpty) {
+        yield const GenerationFailure(
+          BadRequestError(
+            details: 'Выберите голос для озвучки. Голос не выбран, '
+                'а образца голоса для клонирования нет.',
+          ),
+        );
+        return;
+      }
       // google/gemini-*-tts отдают только pcm (mp3 -> ошибка 400),
       // heygen-voice-1* — только pcm 44.1 кГц: формат фиксируется.
       final forcedPcm = _pcmOnlyModel(model);
       final format = forcedPcm
           ? 'pcm'
           : _chooseFormat(request.parameters['response_format']);
-      final voice = (AudioSelectionStore.voice ?? '').trim();
       final body = <String, dynamic>{
         'model': model,
         'input': input,
@@ -257,6 +271,17 @@ class AudioSpeechExecutor extends GenerationExecutor {
         return;
       }
 
+      // A2-6: пустое тело 200 проверяется ДО обёртки PCM в WAV.
+      // Раньше пустой PCM проходил через wrapPcmInWav и превращался
+      // в беззвучный 44-байтный WAV; mp3 проверялся корректно, но
+      // теперь обе ветки дают одну и ту же честную ошибку.
+      if (bytes.isEmpty) {
+        yield const GenerationFailure(
+          UnknownGenError(details: 'Провайдер вернул пустое аудио.'),
+        );
+        return;
+      }
+
       final contentType =
           (resp.headers['content-type'] ?? '').toLowerCase();
       final asPcm = format == 'pcm' || contentType.contains('pcm');
@@ -274,6 +299,8 @@ class AudioSpeechExecutor extends GenerationExecutor {
         );
         ext = 'wav';
       }
+      // Страховка после обёртки: для mp3 пустые байты уже отсечены
+      // выше, для pcm пустой PCM тоже отсечён до wrapPcmInWav.
       if (data.isEmpty) {
         yield const GenerationFailure(
           UnknownGenError(details: 'Провайдер вернул пустое аудио.'),
@@ -387,7 +414,8 @@ class AudioSpeechExecutor extends GenerationExecutor {
 /// (сырой base64 БЕЗ префикса data:), format}} и заголовком
 /// Authorization: Bearer <ключ> (A2-1). Ответ — JSON
 /// {"text": ..., "usage": {"seconds", "cost" (рубли), ...}}; текст
-/// уходит в чат как [GenerationDelta] (ответ модели).
+/// уходит в чат как [GenerationDelta], фактическая стоимость — в
+/// [GenCompleted] (usage.cost либо X-Generation-Id -> /generation).
 class AudioTranscriptionExecutor extends GenerationExecutor {
   static const Duration _transcribeTimeout = Duration(seconds: 120);
 
@@ -425,51 +453,125 @@ class AudioTranscriptionExecutor extends GenerationExecutor {
         );
         return;
       }
-      final first = audios.first;
       final language =
           (request.parameters['language'] ?? '').toString().trim();
-      final body = <String, dynamic>{
-        'model': model,
-        'input_audio': <String, dynamic>{
-          'data': first.data,
-          'format': first.format,
-        },
-        if (language.isNotEmpty) 'language': language,
-      };
-      if (_cancelled) return;
-      // A2-1: Authorization: Bearer <ключ подключения> — без него
-      // живой RouterAI отвечал 401.
-      final req = http.Request(
-        'POST',
-        Uri.parse('$base/audio/transcriptions'),
-      )
-        ..headers['Content-Type'] = 'application/json'
-        ..headers.addAll(_AudioCommon.authHeaders(request.apiKey))
-        ..body = jsonEncode(body);
-      final resp = await client.send(req).timeout(_transcribeTimeout);
-      final bytes = await resp.stream.toBytes();
-      if (_cancelled) return;
-      final text = utf8.decode(bytes, allowMalformed: true);
-      if (resp.statusCode != 200) {
-        yield GenerationFailure(
-          _AudioCommon.errorFor(resp.statusCode, text),
-        );
-        return;
+
+      // A2-6: несколько прикреплённых аудио больше не выбрасываются
+      // молча. Каждый файл распознаётся отдельным POST
+      // /audio/transcriptions; тексты объединяются переводом строки,
+      // фактическая стоимость суммируется из usage.cost (либо
+      // дозапрашивается по X-Generation-Id, если usage.cost не пришёл).
+      final transcripts = <String>[];
+      final genIds = <String>[];
+      var hasCost = false;
+      var totalCost = 0.0;
+
+      void addCost(num value) {
+        hasCost = true;
+        totalCost += value.toDouble();
       }
-      String transcript = '';
-      try {
-        final j = jsonDecode(text);
-        if (j is Map) transcript = (j['text'] as String?) ?? '';
-      } catch (_) {}
-      if (transcript.isEmpty) {
-        yield const GenerationFailure(
-          UnknownGenError(
-            details: 'Провайдер не вернул текст распознавания.',
-          ),
-        );
-        return;
+
+      for (var i = 0; i < audios.length; i++) {
+        if (_cancelled) return;
+        final part = audios[i];
+        final body = <String, dynamic>{
+          'model': model,
+          'input_audio': <String, dynamic>{
+            'data': part.data,
+            'format': part.format,
+          },
+          if (language.isNotEmpty) 'language': language,
+        };
+        // A2-1: Authorization: Bearer <ключ подключения> — без него
+        // живой RouterAI отвечал 401.
+        final req = http.Request(
+          'POST',
+          Uri.parse('$base/audio/transcriptions'),
+        )
+          ..headers['Content-Type'] = 'application/json'
+          ..headers.addAll(_AudioCommon.authHeaders(request.apiKey))
+          ..body = jsonEncode(body);
+        final resp = await client.send(req).timeout(_transcribeTimeout);
+        final bytes = await resp.stream.toBytes();
+        if (_cancelled) return;
+        final text = utf8.decode(bytes, allowMalformed: true);
+        if (resp.statusCode != 200) {
+          yield GenerationFailure(
+            _AudioCommon.errorFor(resp.statusCode, text),
+          );
+          return;
+        }
+
+        String transcript = '';
+        MessageCost? cost;
+        try {
+          final j = jsonDecode(text);
+          if (j is Map) {
+            transcript = (j['text'] as String?) ?? '';
+            final usage = j['usage'];
+            if (usage is Map) {
+              final rawCost = usage['cost'];
+              if (rawCost is num) {
+                cost = MessageCost(
+                  cost: rawCost.toDouble(),
+                  currency: 'RUB',
+                );
+              }
+            }
+          }
+        } catch (_) {}
+
+        final genId = (resp.headers['x-generation-id'] ??
+                resp.headers['X-Generation-Id'] ??
+                '')
+            .trim();
+        if (genId.isNotEmpty) genIds.add(genId);
+
+        final parsedAmount = cost?.cost;
+        if (parsedAmount != null && parsedAmount.isFinite) {
+          addCost(parsedAmount);
+        } else if (genId.isNotEmpty) {
+          // A2-6: usage.cost не пришёл — фактическая стоимость по
+          // X-Generation-Id через GET /generation (доки RouterAI).
+          final fetched = await _AudioCommon.fetchCost(
+            client: client,
+            base: base,
+            apiKey: request.apiKey,
+            genId: genId,
+          );
+          final fetchedAmount = fetched?.cost;
+          if (fetchedAmount != null && fetchedAmount.isFinite) {
+            addCost(fetchedAmount);
+          }
+        }
+
+        if (transcript.trim().isEmpty) {
+          if (audios.length == 1) {
+            yield const GenerationFailure(
+              UnknownGenError(
+                details: 'Провайдер не вернул текст распознавания.',
+              ),
+            );
+            return;
+          }
+          // Явное предупреждение вместо молчаливого пропуска файла.
+          transcripts.add('Аудио ${i + 1}: не распознано.');
+        } else {
+          transcripts.add(transcript.trim());
+        }
       }
-      yield GenerationDelta(content: transcript);
+
+      if (_cancelled) return;
+      yield GenerationDelta(content: transcripts.join('\n'));
+      if (hasCost && totalCost.isFinite) {
+        yield GenCompleted(
+          jobId: genIds.isEmpty ? '' : genIds.join(','),
+          localPath: '',
+          remoteUrl: '',
+          kind: 'transcription',
+          cost: MessageCost(cost: totalCost, currency: 'RUB'),
+        );
+      }
     } on TimeoutException {
       if (!_cancelled) {
         yield const GenerationFailure(

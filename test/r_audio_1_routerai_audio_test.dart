@@ -11,6 +11,13 @@
 // GET /generation?id= уходят с Authorization: Bearer <ключ>
 // (request.apiKey, префикс 'Bearer ' снят); 401 маппится в AuthError.
 //
+// A2-6:
+//  * голос обязателен для TTS без input_references (доки RouterAI),
+//    поэтому TTS-тесты, проверяющие HTTP-доставку, явно выбирают голос;
+//  * пустое тело 200 от TTS не превращается в беззвучный WAV/mp3;
+//  * STT читает usage.cost и отдаёт фактическую цену в GenCompleted;
+//  * два прикреплённых аудио распознаются оба (без молчаливого выброса).
+//
 // A2-1-heal1 (лог CI run 48376143953, шаг Run tests, единственное
 // падение A2-1-T-STT-401 на 453:5 — «Expected: an object with length
 // of <1> / Actual: []»): причина в САМОЙ фикстуре сервера, не в
@@ -239,6 +246,10 @@ void main() {
       ..contentType = 'audio/pcm'
       ..speechHeaders = <String, String>{'x-generation-id': 'gen_42'};
 
+    // A2-6: голос обязателен и для Gemini TTS — без голоса запрос
+    // отсекается локально (доки RouterAI: voice — Да, кроме случая
+    // input_references).
+    AudioSelectionStore.voice = 'Kore';
     // Пользователь выбрал mp3 — но google/*-tts отдают только pcm
     // (запрос с mp3 завершается ошибкой): формат фиксируется pcm.
     AudioSelectionStore.responseFormat = 'mp3';
@@ -258,7 +269,7 @@ void main() {
 
     final body = jsonDecode(server.bodies.first) as Map;
     expect(body['response_format'], 'pcm');
-    expect(body.containsKey('voice'), isFalse);
+    expect(body['voice'], 'Kore');
 
     // A2-1: POST /audio/speech (pcm-ветка) — с Authorization: Bearer.
     expect(server.authHeaders.first, 'Bearer test-key');
@@ -389,6 +400,11 @@ void main() {
       ..speechStatus = 400
       ..errorJson = '{"error":{"message":"unknown voice"}}';
 
+    // A2-6: голос выбран — исполняем проверку именно ПРОВАЙДЕРСКОЙ
+    // ошибки, а не локальной проверки «голос обязателен».
+    AudioSelectionStore.voice = 'eve';
+    AudioSelectionStore.responseFormat = 'mp3';
+
     final events = await GenerationService()
         .generate(
           GenerationRequest(
@@ -419,6 +435,11 @@ void main() {
     server
       ..speechStatus = 401
       ..errorJson = '{"error":{"message":"invalid api key"}}';
+
+    // Голос выбран — иначе запрос не дойдёт до провайдера и локальный
+    // BadRequest перекроет проверку 401 -> AuthError (A2-6-T-VOICE).
+    AudioSelectionStore.voice = 'eve';
+    AudioSelectionStore.responseFormat = 'mp3';
 
     final events = await GenerationService()
         .generate(
@@ -528,5 +549,198 @@ void main() {
     ]);
     expect(plain, isA<String>());
     expect(plain, contains('Что сказано?'));
+  });
+
+  test('A2-6-T-STT-COST: usage.cost распознавания доходит в GenCompleted',
+      () async {
+    final server = await _AudioServer.start();
+    addTearDown(server.close);
+    server.transcriptionJson =
+        '{"text": "Цена распознавания", '
+        '"usage": {"seconds": 9.2, "cost": 0.19}}';
+
+    final b64 = base64Encode(List<int>.generate(32, (i) => (i * 7) % 256));
+    final events = await GenerationService()
+        .generate(
+          GenerationRequest(
+            baseUrl: '${server.base}/api/v1',
+            apiKey: 'test-key',
+            model: 'openai/whisper-large-v3',
+            messages: <Map<String, dynamic>>[
+              userMessage('', audioData: b64, audioFormat: 'wav'),
+            ],
+            stream: false,
+            routeHint: ModelTypes.stt,
+          ),
+        )
+        .toList();
+
+    final completed = events.whereType<GenCompleted>().toList();
+    expect(completed, hasLength(1));
+    expect(completed.single.kind, 'transcription');
+    expect(completed.single.cost, isNotNull);
+    expect(completed.single.cost!.cost, closeTo(0.19, 0.000001));
+
+    final deltas = events.whereType<GenerationDelta>().toList();
+    expect(deltas, hasLength(1));
+    expect(deltas.single.content, 'Цена распознавания');
+  });
+
+  test('A2-6-T-MULTI: два аудио распознаются оба без молчаливого выброса',
+      () async {
+    final server = await _AudioServer.start();
+    addTearDown(server.close);
+    server.transcriptionJson =
+        '{"text": "Текст файла", '
+        '"usage": {"seconds": 4.0, "cost": 0.19}}';
+
+    final b64a = base64Encode(List<int>.generate(20, (i) => i));
+    final b64b = base64Encode(List<int>.generate(20, (i) => (i + 5) % 256));
+
+    final events = await GenerationService()
+        .generate(
+          GenerationRequest(
+            baseUrl: '${server.base}/api/v1',
+            apiKey: 'test-key',
+            model: 'openai/whisper-large-v3',
+            messages: <Map<String, dynamic>>[
+              <String, dynamic>{
+                'role': 'user',
+                'content': <Map<String, dynamic>>[
+                  <String, dynamic>{
+                    'type': 'input_audio',
+                    'input_audio': <String, dynamic>{
+                      'data': b64a,
+                      'format': 'wav',
+                    },
+                  },
+                  <String, dynamic>{
+                    'type': 'input_audio',
+                    'input_audio': <String, dynamic>{
+                      'data': b64b,
+                      'format': 'mp3',
+                    },
+                  },
+                ],
+              },
+            ],
+            stream: false,
+            routeHint: ModelTypes.stt,
+          ),
+        )
+        .toList();
+
+    final posts =
+        server.paths.where((p) => p.endsWith('/transcriptions')).toList();
+    expect(posts, hasLength(2));
+
+    final bodies = server.bodies.map((b) => jsonDecode(b) as Map).toList();
+    expect((bodies[0]['input_audio'] as Map)['data'], b64a);
+    expect((bodies[1]['input_audio'] as Map)['data'], b64b);
+
+    final deltas = events.whereType<GenerationDelta>().toList();
+    expect(deltas, hasLength(1));
+    expect(deltas.single.content, 'Текст файла\nТекст файла');
+  });
+
+  test('A2-6-T-EMPTY: пустой ответ TTS 200 (mp3 и pcm) — честная ошибка '
+      'без беззвучного WAV/mp3', () async {
+    // ---------- mp3 ----------
+    final server = await _AudioServer.start();
+    addTearDown(server.close);
+    addTearDown(() => ArtifactMaterializer.documentsDirOverride = null);
+    final tempMp3 = await tempDirFor('a26_empty_mp3');
+    addTearDown(() => Directory(tempMp3).delete(recursive: true));
+
+    AudioSelectionStore.voice = 'eve';
+    AudioSelectionStore.responseFormat = 'mp3';
+    server
+      ..payload = const <int>[]
+      ..contentType = 'audio/mpeg'
+      ..speechHeaders = <String, String>{
+        'x-generation-id': 'gen_empty_mp3',
+      };
+
+    final mp3Events = await GenerationService()
+        .generate(
+          GenerationRequest(
+            baseUrl: '${server.base}/api/v1',
+            apiKey: 'test-key',
+            model: 'x-ai/grok-voice-tts-1.0',
+            messages: <Map<String, dynamic>>[userMessage('Пусто')],
+            stream: false,
+            routeHint: ModelTypes.tts,
+          ),
+        )
+        .toList();
+
+    expect(mp3Events.whereType<GenCompleted>(), isEmpty);
+    final mp3Failures = mp3Events.whereType<GenerationFailure>().toList();
+    expect(mp3Failures, hasLength(1));
+    expect(
+      mp3Failures.single.error.message,
+      contains('Провайдер вернул пустое аудио'),
+    );
+    expect(Directory('$tempMp3/GenTech/audio').existsSync(), isFalse);
+
+    // ---------- pcm ----------
+    final tempPcm = await tempDirFor('a26_empty_pcm');
+    addTearDown(() => Directory(tempPcm).delete(recursive: true));
+    AudioSelectionStore.voice = 'Kore';
+    AudioSelectionStore.responseFormat = 'pcm';
+    server
+      ..payload = const <int>[]
+      ..contentType = 'audio/pcm'
+      ..speechHeaders = <String, String>{
+        'x-generation-id': 'gen_empty_pcm',
+      };
+
+    final pcmEvents = await GenerationService()
+        .generate(
+          GenerationRequest(
+            baseUrl: '${server.base}/api/v1',
+            apiKey: 'test-key',
+            model: 'google/gemini-3.8-flash-tts',
+            messages: <Map<String, dynamic>>[userMessage('Пусто')],
+            stream: false,
+            routeHint: ModelTypes.tts,
+          ),
+        )
+        .toList();
+
+    expect(pcmEvents.whereType<GenCompleted>(), isEmpty);
+    final pcmFailures = pcmEvents.whereType<GenerationFailure>().toList();
+    expect(pcmFailures, hasLength(1));
+    expect(
+      pcmFailures.single.error.message,
+      contains('Провайдер вернул пустое аудио'),
+    );
+    expect(Directory('$tempPcm/GenTech/audio').existsSync(), isFalse);
+  });
+
+  test('A2-6-T-VOICE: TTS без голоса и без референса не уходит голым',
+      () async {
+    final server = await _AudioServer.start();
+    addTearDown(server.close);
+
+    final events = await GenerationService()
+        .generate(
+          GenerationRequest(
+            baseUrl: '${server.base}/api/v1',
+            apiKey: 'test-key',
+            model: 'x-ai/grok-voice-tts-1.0',
+            messages: <Map<String, dynamic>>[userMessage('Привет')],
+            stream: false,
+            routeHint: ModelTypes.tts,
+          ),
+        )
+        .toList();
+
+    // Локальная ошибка ДО отправки: ни одного HTTP-запроса.
+    expect(server.methods, isEmpty);
+    final failures = events.whereType<GenerationFailure>().toList();
+    expect(failures, hasLength(1));
+    expect(failures.single.error.code, 'bad_request');
+    expect(failures.single.error.message, contains('голос'));
   });
 }

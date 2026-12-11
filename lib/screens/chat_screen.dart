@@ -674,7 +674,7 @@ Future<void> handleRestoredJobEvent(GenerationEvent ev) async {
     if (touched != null) {
       // Прогресс (и indeterminate, и диагностика R6, п.8) — сразу в UI.
       store.touch(touched);
-      // I2-image-restore-chat: прогресс персистится по ходу опроса —
+      // I2-image-restore-chat: прогресс персистируется по ходу опроса —
       // с дросселем, чтобы не сохранять на каждый тик.
       _persistRestoreProgress(touched, ev.percent);
     }
@@ -2825,6 +2825,10 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       routeHint: ModelTypes.stt,
     );
     GenError? genError;
+    // A2-6: фактическая стоимость распознавания (usage.cost либо
+    // X-Generation-Id -> GET /generation) приходит GenCompleted и
+    // попадает в строку стоимости под текстом ответа.
+    MessageCost? transcriptionCost;
     try {
       await for (final ev in _genService.generate(request)) {
         if (ev is GenerationDelta) {
@@ -2832,6 +2836,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
           _clearPendingParts(reply);
           reply.content += ev.content;
           if (snapshot != null) snapshot.jobId = '';
+        } else if (ev is GenCompleted) {
+          // Стоимость распознавания приходит ПОСЛЕ текста.
+          transcriptionCost = ev.cost;
         } else if (ev is GenProgress) {
           _updatePending(
             reply,
@@ -2859,6 +2866,12 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       chat.messages.remove(reply);
     } else {
       reply.parts.removeWhere((p) => p is PendingPart);
+      // A2-6: стоимость распознавания — в строке стоимости под ответом
+      // и в суммарной стоимости чата. Неизвестная сумма не добавляется.
+      if (transcriptionCost != null) {
+        reply.parts.add(TextPart('', cost: transcriptionCost));
+        _addKnownRub(chat, transcriptionCost);
+      }
     }
     if (!mounted) {
       await store.save();
@@ -3037,8 +3050,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   /// Повтор последнего запроса. Читает снимок из user-сообщения и
   /// воспроизводит ИСХОДНЫЙ маршрут: видео -> /v1/media, картинка ->
   /// images API, текст -> _runCompletion, озвучка -> /audio/speech
-  /// (L1-tts-send). Без снимка (старая история) — ведёт себя как
-  /// раньше (текстовый повтор), без падения.
+  /// (L1-tts-send), распознавание -> /audio/transcriptions.
+  /// Без снимка (старая история) — ведёт себя как раньше (текстовый
+  /// повтор), без падения.
   Future<void> _regenerate() async {
     final chat = store.current;
     if (chat == null || chat.messages.isEmpty || _streaming) return;
@@ -3076,6 +3090,42 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       await _runCompletion(chat);
       return;
     }
+
+    // A2-6: tts/stt — реальные аудио-маршруты: повтор перезапускает
+    // соответствующий исполнитель, а не выбрасывает «Отправьте запрос
+    // заново». STT без повторно прикреплённого аудио честно завершится
+    // локальной ошибкой «Прикрепите аудиофайл…» от исполнителя.
+    if (route == ModelTypes.tts || route == ModelTypes.stt) {
+      if (snap.prompt.trim().isEmpty) {
+        await _addGenErrorBubble(
+          'В снимке запроса нет промпта — отправьте запрос заново.',
+        );
+        return;
+      }
+      final conn = _retryConnFor(snap);
+      if (conn == null) {
+        await _addGenErrorBubble(_retryConnectionError(snap));
+        return;
+      }
+      if (route == ModelTypes.tts) {
+        await _generateAudioSpeech(
+          chat: chat,
+          prompt: snap.prompt,
+          apiContent: snap.prompt,
+          conn: conn,
+          snapshot: snap,
+        );
+      } else {
+        await _generateAudioTranscription(
+          chat: chat,
+          apiContent: snap.prompt,
+          conn: conn,
+          snapshot: snap,
+        );
+      }
+      return;
+    }
+
     if (route != ModelTypes.image && route != ModelTypes.video) {
       await _addGenErrorBubble(
         'Не удалось восстановить маршрут запроса из снимка. '
@@ -3587,7 +3637,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
             toolbarHeight: 76,
             // U1-chat-pinch: собственная кнопка шторки — щипок сбрасывается
             // ДО открытия HistoryDrawer, состояние жеста не переживает
-            // переходы экрана. Builder нужен, чтобы Scaffold.of(ctx)
+            // переход экрана. Builder нужен, чтобы Scaffold.of(ctx)
             // нашёл этот Scaffold.
             leading: Builder(
               builder: (ctx) => IconButton(
