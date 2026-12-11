@@ -681,7 +681,7 @@ class AsyncJobExecutor extends GenerationExecutor {
                     'Задача завершена, но не удалось скачать готовое видео '
                     '(стадия: загрузка файла'
                     '${_downloadFailureSuffix(downloadFailure, downloadCode)}). '
-                    '«Повторить» доскачет готовый ролик без повторной '
+                    '«Повторить» доскачает готовый ролик без повторной '
                     'генерации.',
               ),
               jobId: record.jobId,
@@ -1024,7 +1024,7 @@ class AsyncJobExecutor extends GenerationExecutor {
           cost: createCost,
           record: (id != null && id.isNotEmpty)
               ? AsyncJobRecord(
-                  jobId: id!,
+                  jobId: id,
                   baseUrl: base,
                   apiKey: request.apiKey,
                   model: request.model,
@@ -1143,7 +1143,7 @@ class AsyncJobExecutor extends GenerationExecutor {
         cost: createCost,
         record: (id != null && id.isNotEmpty)
             ? AsyncJobRecord(
-                jobId: id!,
+                jobId: id,
                 baseUrl: base,
                 apiKey: request.apiKey,
                 model: request.model,
