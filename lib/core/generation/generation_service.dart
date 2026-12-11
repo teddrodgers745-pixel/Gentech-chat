@@ -1,5 +1,7 @@
 // Copyright (c) 2026 Minkail. All rights reserved.
 
+import 'dart:async';
+
 import '../models/gen_error.dart';
 import 'active_jobs_store.dart';
 import 'async_job_executor.dart';
@@ -19,6 +21,13 @@ class GenerationService {
   /// сюда не входят: кнопка остановки не должна останавливать их все.
   final Set<GenerationExecutor> _running = <GenerationExecutor>{};
   int _cancelEpoch = 0;
+
+  /// A2-7-double-resume: повторный вход [resumeJob] по одному jobId
+  /// блокируется ещё до регистрации исполнителя в статическом реестре
+  /// `_active`: между проверкой `isJobActive` и фактическим запуском
+  /// поллера есть асинхронное окно (загрузка записи, markActive), в
+  /// которое второй быстрый тап успевал поднять дублирующий поллер.
+  static final Set<String> _resuming = <String>{};
 
   /// Исполнитель можно подменить, например, в тестах.
   GenerationService({GenerationExecutor? executor})
@@ -126,11 +135,16 @@ class GenerationService {
   /// задачу после перезапуска не нужно. Явное «Возобновить» идёт через
   /// [resumeJob]; при необходимости включить такие записи в массовое
   /// восстановление вызывающий код может передать [includeCancelled].
+  ///
+  /// A2-7-parallel-restore: отфильтрованные записи возобновляются
+  /// параллельно — одна медленная задача больше не блокирует прогресс
+  /// другой. События всех поллеров смерживаются в общий поток.
   Stream<GenerationEvent> restorePendingJobs({
     bool includeCancelled = false,
   }) async* {
     if (_customExecutor != null) return;
     final jobs = await ActiveJobsStore.instance.loadAll();
+    final pending = <AsyncJobRecord>[];
     for (final record in jobs) {
       // L4-routerai-image-restore: прерванный синхронный запрос картинки
       // ('image_sync') задачи у провайдера не имеет — опрашивать нечего.
@@ -151,45 +165,84 @@ class GenerationService {
       if (record.cancelled) {
         await ActiveJobsStore.instance.markActive(record.jobId);
       }
-      if (activeRecord.kind == AsyncJobRecord.kindImage) {
-        // I1-image-job-persistence: картинка возобновляется опросом той
-        // же задачи — POST /v1/media не выполняется.
-        final executor = ImagesApiExecutor(resumeJobId: activeRecord.jobId);
-        try {
-          await for (final ev in executor.run(GenerationRequest(
-            baseUrl: activeRecord.baseUrl,
-            apiKey: activeRecord.apiKey,
-            model: activeRecord.model,
-            messages: <Map<String, dynamic>>[
-              <String, dynamic>{
-                'role': 'user',
-                'content': activeRecord.prompt,
-              },
-            ],
-          ))) {
-            if (ev is GenerationFailure && ev.jobId.isEmpty) {
-              yield GenerationFailure(ev.error, jobId: activeRecord.jobId);
-            } else {
-              yield ev;
-            }
+      pending.add(activeRecord);
+    }
+    if (pending.isEmpty) return;
+
+    // A2-7-parallel-restore: все eligible-записи стартуют одновременно,
+    // их события сливаются в один поток. Завершение — когда закрылись
+    // все дочерние поллеры.
+    final controller = StreamController<GenerationEvent>();
+    var remaining = pending.length;
+    for (final record in pending) {
+      _resumeRecord(record, trackInRunning: false).listen(
+        controller.add,
+        onError: (Object error, StackTrace stackTrace) {
+          controller.addError(error, stackTrace);
+        },
+        onDone: () {
+          remaining--;
+          if (remaining == 0 && !controller.isClosed) {
+            unawaited(controller.close());
           }
-        } catch (_) {
-          // Запись остаётся в хранилище для следующего восстановления.
-        }
-        continue;
-      }
-      final executor = AsyncJobExecutor();
+        },
+      );
+    }
+    yield* controller.stream;
+  }
+
+  /// Общее тело возобновления записи (video/image) для [resumeJob] и
+  /// [restorePendingJobs]. Если [trackInRunning] — исполнитель
+  /// регистрируется в [_running] (явный «Повторить» останавливается
+  /// кнопкой «стоп»); фоновые восстановленные задачи — нет.
+  Stream<GenerationEvent> _resumeRecord(
+    AsyncJobRecord record, {
+    required bool trackInRunning,
+  }) async* {
+    if (record.kind == AsyncJobRecord.kindImage) {
+      // I1-image-job-persistence: картинка возобновляется опросом той
+      // же задачи — POST /v1/media не выполняется.
+      final executor = ImagesApiExecutor(resumeJobId: record.jobId);
+      if (trackInRunning) _running.add(executor);
       try {
-        await for (final ev in executor.resume(activeRecord)) {
+        await for (final ev in executor.run(GenerationRequest(
+          baseUrl: record.baseUrl,
+          apiKey: record.apiKey,
+          model: record.model,
+          messages: <Map<String, dynamic>>[
+            <String, dynamic>{
+              'role': 'user',
+              'content': record.prompt,
+            },
+          ],
+        ))) {
           if (ev is GenerationFailure && ev.jobId.isEmpty) {
-            yield GenerationFailure(ev.error, jobId: activeRecord.jobId);
+            yield GenerationFailure(ev.error, jobId: record.jobId);
           } else {
             yield ev;
           }
         }
       } catch (_) {
         // Запись остаётся в хранилище для следующего восстановления.
+      } finally {
+        if (trackInRunning) _running.remove(executor);
       }
+      return;
+    }
+    final executor = AsyncJobExecutor();
+    if (trackInRunning) _running.add(executor);
+    try {
+      await for (final ev in executor.resume(record)) {
+        if (ev is GenerationFailure && ev.jobId.isEmpty) {
+          yield GenerationFailure(ev.error, jobId: record.jobId);
+        } else {
+          yield ev;
+        }
+      }
+    } catch (_) {
+      // Запись остаётся в хранилище для следующего восстановления.
+    } finally {
+      if (trackInRunning) _running.remove(executor);
     }
   }
 
@@ -249,6 +302,11 @@ class GenerationService {
   /// A2-3-cancel-keep: для cancelled-записи метод снимает флаг отмены и
   /// продолжает опрос ТОЙ ЖЕ живой задачи у провайдера; нового POST
   /// /media или /videos не выполняется.
+  ///
+  /// A2-7-double-resume: если задача уже опрашивается живым исполнителем
+  /// ([AsyncJobExecutor.isJobActive] / [ImagesApiExecutor.isJobActive])
+  /// либо уже возобновляется этим сервисом, второй вызов игнорируется —
+  /// дублирующий поллер не поднимается.
   Stream<GenerationEvent> resumeJob(
     String jobId, {
     String baseUrl = '',
@@ -261,6 +319,28 @@ class GenerationService {
       yield const GenerationFailure(
         UnknownGenError(details: 'Не указан идентификатор задачи.'),
       );
+      return;
+    }
+    if (_resuming.contains(id)) return;
+    _resuming.add(id);
+    try {
+      yield* _resumeJobInner(id, baseUrl, apiKey, model, prompt);
+    } finally {
+      _resuming.remove(id);
+    }
+  }
+
+  Stream<GenerationEvent> _resumeJobInner(
+    String id,
+    String baseUrl,
+    String apiKey,
+    String model,
+    String prompt,
+  ) async* {
+    // A2-7-double-resume: задача, уже опрашиваемая поллером текущего
+    // процесса, не запускается вторым исполнителем.
+    if (AsyncJobExecutor.isJobActive(id) ||
+        ImagesApiExecutor.isJobActive(id)) {
       return;
     }
     AsyncJobRecord? record;
@@ -306,48 +386,7 @@ class GenerationService {
     if (rec.cancelled) {
       await ActiveJobsStore.instance.markActive(id);
     }
-    if (activeRec.kind == AsyncJobRecord.kindImage) {
-      // I1-image-job-persistence: картинка возобновляется опросом той
-      // же задачи — POST /v1/media не выполняется.
-      final executor = ImagesApiExecutor(resumeJobId: id);
-      _running.add(executor);
-      try {
-        await for (final ev in executor.run(GenerationRequest(
-          baseUrl: activeRec.baseUrl,
-          apiKey: activeRec.apiKey,
-          model: activeRec.model,
-          messages: <Map<String, dynamic>>[
-            <String, dynamic>{'role': 'user', 'content': activeRec.prompt},
-          ],
-        ))) {
-          if (ev is GenerationFailure && ev.jobId.isEmpty) {
-            yield GenerationFailure(ev.error, jobId: activeRec.jobId);
-          } else {
-            yield ev;
-          }
-        }
-      } catch (_) {
-        // Запись остаётся в хранилище для следующего восстановления.
-      } finally {
-        _running.remove(executor);
-      }
-      return;
-    }
-    final executor = AsyncJobExecutor();
-    _running.add(executor);
-    try {
-      await for (final ev in executor.resume(activeRec)) {
-        if (ev is GenerationFailure && ev.jobId.isEmpty) {
-          yield GenerationFailure(ev.error, jobId: activeRec.jobId);
-        } else {
-          yield ev;
-        }
-      }
-    } catch (_) {
-      // Запись остаётся в хранилище для следующего восстановления.
-    } finally {
-      _running.remove(executor);
-    }
+    yield* _resumeRecord(activeRec, trackInRunning: true);
   }
 
   /// Прерывает исполнителей текущей сессии, включая запросы до получения

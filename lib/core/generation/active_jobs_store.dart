@@ -174,12 +174,19 @@ class AsyncJobRecord {
 /// сохраняет запись с cancelled=true до терминального исхода задачи;
 /// удаление происходит только при успехе/фатальной ошибке/финальном
 /// исходе, как и раньше.
+///
+/// A2-7-stale: записи старше 24 часов выбрасываются при чтении и сразу
+/// удаляются из SharedPreferences — stale-задача не опрашивается вечно.
 class ActiveJobsStore {
   ActiveJobsStore._();
 
   static final ActiveJobsStore instance = ActiveJobsStore._();
 
   static const String _key = 'active_async_jobs';
+
+  /// A2-7-stale: предельный возраст записи. Записи старше этого срока
+  /// при чтении удаляются из хранилища и не возвращаются.
+  static const Duration _maxAge = Duration(hours: 24);
 
   /// Хвост очереди сериализации: следующая операция стартует только
   /// после полного завершения предыдущей (ошибки не останавливают
@@ -196,6 +203,7 @@ class ActiveJobsStore {
 
   /// Все сохранённые задачи (в порядке добавления). Чтение также
   /// сериализуется, чтобы видеть согласованный снимок списка.
+  /// A2-7-stale: записи старше 24 часов в результат не попадают.
   Future<List<AsyncJobRecord>> loadAll() => _synchronized(_readAll);
 
   Future<List<AsyncJobRecord>> _readAll() async {
@@ -210,13 +218,27 @@ class ActiveJobsStore {
       final decoded = jsonDecode(raw);
       if (decoded is! List) return <AsyncJobRecord>[];
       final out = <AsyncJobRecord>[];
+      final now = DateTime.now();
+      var hasStale = false;
       for (final e in decoded) {
         if (e is! Map) continue;
         try {
-          out.add(AsyncJobRecord.fromJson(Map<String, dynamic>.from(e)));
+          final record = AsyncJobRecord.fromJson(Map<String, dynamic>.from(e));
+          // A2-7-stale: комментарий у AsyncJobRecord.createdAt обещает,
+          // что записи старше 24 часов выбрасываются, а не воскрешаются.
+          if (now.difference(record.createdAt) > _maxAge) {
+            hasStale = true;
+            continue;
+          }
+          out.add(record);
         } catch (_) {
           // Битая запись пропускается.
         }
+      }
+      if (hasStale) {
+        // A2-7-stale: stale-записи удаляются из хранилища при чтении,
+        // чтобы не возвращаться при следующем восстановлении.
+        await _persist(out);
       }
       return out;
     } catch (_) {
