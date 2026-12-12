@@ -107,6 +107,11 @@ void main() {
       'family/model-b',
       _spec(aspectRatios: <String>['1:1', '4:3']),
     );
+    // Спецификация опубликована под подключением 'polza' — активным
+    // подключением тоже делаем 'polza', иначе mergedParamsFor ищет
+    // с префиксом '__none__' и промахивается (транслятор уходит в ветку
+    // «без каталога» и не отбрасывает 16:9).
+    ActiveModelController.debugSetConnectionId('polza');
 
     final translated = await ParameterTranslator.translateWithCatalog(
       modelId: 'family/model-b',
