@@ -3940,13 +3940,13 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                     final m = msgs[i];
                     final isLast = i == msgs.length - 1;
                     final live = _streaming && isLast && m.role == 'assistant';
-                    final canRegen =
+                    final canRegenerate =
                         !_streaming && isLast && m.role == 'assistant';
                     final view = MessageView(
                       key: ValueKey(m.id),
                       message: m,
                       streaming: live,
-                      onRegenerate: canRegen ? _regenerate : null,
+                      onRegenerate: canRegenerate ? _regenerate : null,
                       // I2-image-restore-chat: кнопка «Повторить» на
                       // зависшей карточке ожидания — возобновление опроса
                       // той же задачи без нового POST.

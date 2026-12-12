@@ -15,10 +15,16 @@
 //  A2-8-T-GIF — GIF принимается референсом (первый кадр в PNG),
 //      HEIC/HEIF честно отклоняются отбором;
 //  A2-8-STORAGE — запись повтора никогда не содержит base64 ('images').
+//
+// A2-8-fix: BytesBuilder импортируется явно из dart:typed_data —
+// неявный импорт через dart:io устарел (deprecated_export_use);
+// опциональный параметр headers у _StubReply удалён — он ни разу
+// не передавался (unused_element_parameter).
 
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -53,7 +59,7 @@ class _StubReply {
   final int statusCode;
   final Object body; // String либо List<int>
   final Map<String, String> headers;
-  const _StubReply(this.statusCode, this.body, {this.headers = const {}});
+  const _StubReply(this.statusCode, this.body) : headers = const {};
 }
 
 _RouteHandler? _handler;
