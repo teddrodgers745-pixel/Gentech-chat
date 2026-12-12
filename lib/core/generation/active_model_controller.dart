@@ -88,11 +88,13 @@ import 'user_param_override_store.dart';
 ///    каталог модели их объявил, A2-9-T-GIF);
 ///  - [fallbackSelectionsBelongTo] — защита транслятора от отправки
 ///    устаревших значений другой модели (A2-9-T-SWITCH);
-///  - A2-9-heal1: [fallbackSelectionsBelongTo] при НЕОПРЕДЕЛЁННОЙ
-///    принадлежности (контроллер ещё не разрешал ни одной модели)
-///    возвращает true — «чужих» устаревших значений существовать не
-///    может, фоллбэк выборов панели работает прежним контрактом для
-///    модели без каталога (V7-T-DUR-CHIP).
+///  - A2-9-heal2: [hasNotResolvedAnyModel] — признак «контроллер ещё
+///    не разрешал НИ ОДНОЙ модели». В этом состоянии «чужих»
+///    устаревших значений существовать не может (значения selected*
+///    установлены панелью для ТЕКУЩЕЙ модели), поэтому транслятор
+///    применяет фоллбэк для модели БЕЗ каталога-спецификации
+///    (V7-T-DUR-CHIP). Для модели С каталогом-спецификацией работает
+///    прежний контракт A2-9-T-SWITCH ([fallbackSelectionsBelongTo]).
 class ActiveModelController extends ChangeNotifier {
   /// [SearchCapabilityResolver] пробрасывается снаружи (main.dart /
   /// место создания контроллера); по умолчанию — статический резолвер.
@@ -225,19 +227,22 @@ class ActiveModelController extends ChangeNotifier {
   /// selectedOutputFormat, selectedBackground) к модели [modelId].
   ///
   /// true — выборы можно применять как фоллбэк для [modelId]:
-  ///  - модель [modelId] последней разрешалась контроллером
-  ///    (совпадение по сырому id, нормализованному id или короткому id
-  ///    без префикса провайдера), ЛИБО
-  ///  - A2-9-heal1: принадлежность НЕ ОПРЕДЕЛЕНА — контроллер ещё не
-  ///    разрешал ни одной модели ([_activeReasoningNorm] пуст), поэтому
-  ///    устаревших значений ДРУГОЙ модели существовать не может, и
-  ///    работает прежний контракт «выбор панели — резервный источник
-  ///    транслятора» (иначе тап по чипсу длительности не доходил до
-  ///    тела POST /v1/media для модели без каталога — V7-T-DUR-CHIP).
+  /// модель [modelId] последней разрешалась контроллером (совпадение
+  /// по сырому id, нормализованному id или короткому id без префикса
+  /// провайдера).
   ///
-  /// false — выборы принадлежат другой модели/подключению (принадлежность
-  /// известна и указывает не на [modelId]): транслятор НЕ подставляет их
-  /// (устаревшие значения другой модели не отправляются).
+  /// false — выборы принадлежат другой модели/подключению, ЛИБО
+  /// контроллер ещё не разрешал ни одной модели: в обоих случаях
+  /// транслятор НЕ подставляет статические выборы как фоллбэк для
+  /// модели С каталогом-спецификацией (A2-9-T-SWITCH).
+  ///
+  /// A2-9-heal2: случай «контроллер ещё не разрешал НИ ОДНОЙ модели +
+  /// модель БЕЗ каталога-спецификации» обрабатывается ОТДЕЛЬНО в
+  /// [ParameterTranslator.translateWithCatalog] через [hasNotResolvedAnyModel]
+  /// — там «чужих» устаревших значений существовать не может
+  /// (V7-T-DUR-CHIP), и фоллбэк выборов панели работает прежним
+  /// контрактом. Здесь (для модели С каталогом) прежнее поведение
+  /// A2-9 сохранено: false — фоллбэк не применяется.
   static bool fallbackSelectionsBelongTo(String modelId) {
     final raw = modelId.trim();
     if (raw.isEmpty) return false;
@@ -245,10 +250,14 @@ class ActiveModelController extends ChangeNotifier {
     if (lastRaw != null && lastRaw.isNotEmpty && lastRaw == raw) return true;
     final activeNorm = _activeReasoningNorm;
     if (activeNorm == null || activeNorm.isEmpty) {
-      // A2-9-heal1: принадлежность не определена (контроллер ещё не
-      // разрешал ни одной модели) — «чужих» устаревших выборов быть
-      // не может, фоллбэк разрешён прежним контрактом (V7-T-DUR-CHIP).
-      return true;
+      // A2-9-heal2: вернули поведение A2-9 (false) — heal1 возвращал
+      // здесь true, что ломало контракт A2-9-T-SWITCH для модели
+      // С каталогом-спецификацией при неразрешённом контроллере
+      // (CI run 48927726403: 2 упавших теста). Случай «модель без
+      // каталога + контроллер не разрешал ни одной модели»
+      // (V7-T-DUR-CHIP) обрабатывается ОТДЕЛЬНО в трансляторе через
+      // [hasNotResolvedAnyModel].
+      return false;
     }
     final norm = ModelIdNormalizer.normalize(raw);
     if (norm.isNotEmpty && norm == activeNorm) return true;
@@ -262,6 +271,19 @@ class ActiveModelController extends ChangeNotifier {
     }
     return false;
   }
+
+  /// A2-9-heal2: true — контроллер ещё НЕ разрешал НИ ОДНОЙ модели
+  /// (ни один [_resolve] не выполнялся в текущем процессе).
+  ///
+  /// В этом состоянии статические выборы (selected*) не могут быть
+  /// «чужими»: они либо пусты (начальное состояние), либо установлены
+  /// панелью ввода для ТЕКУЩЕЙ модели (тап по чипсу, лист параметров).
+  /// Транслятор применяет фоллбэк выборов панели для модели БЕЗ
+  /// каталога-спецификации ([hasNotResolvedAnyModel] == true —
+  /// V7-T-DUR-CHIP) и блокирует его, когда активный резолв указывает
+  /// на ДРУГУЮ модель (значения могли устареть — A2-9-T-SWITCH).
+  static bool get hasNotResolvedAnyModel =>
+      _activeReasoningNorm == null || _activeReasoningNorm!.isEmpty;
 
   final PresetStore _presetController;
   final UserParamOverrideStore _overrides;
@@ -1096,8 +1118,7 @@ class ActiveModelController extends ChangeNotifier {
     String? typeOverride;
     try {
       typeOverride =
-          await ModelTypeOverrideStore
-.instance.loadOverride(modelId);
+          await ModelTypeOverrideStore.instance.loadOverride(modelId);
       if (typeOverride == null && norm.isNotEmpty && norm != modelId.trim()) {
         typeOverride =
             await ModelTypeOverrideStore.instance.loadOverride(norm);

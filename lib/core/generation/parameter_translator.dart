@@ -544,16 +544,24 @@ abstract final class ParameterTranslator {
     }
 
     final isHeuristicVid = ActiveModelController.isHeuristicVideo(modelId);
-    // A2-9-heal1: фоллбэк статических выборов контроллера применяется,
-    // когда выборы принадлежат ЭТОЙ модели (fallbackSelectionsBelongTo:
-    // совпадение id, либо принадлежность не определена — контроллер ещё
-    // не разрешал ни одной модели, «чужих» значений быть не может).
-    // Ограничение A2-9 «spec != null && spec.hasAny» снято: оно ломало
-    // документированный резервный канал «выбор панели -> тело запроса»
-    // для модели без каталога — тап по чипсу длительности не доходил до
-    // тела POST /v1/media (V7-T-DUR-CHIP, регрессия A2-9).
-    final allowControllerFallback =
-        ActiveModelController.fallbackSelectionsBelongTo(modelId);
+    // A2-9-heal2: фоллбэк статических выборов контроллера:
+    //  - модель С каталогом-спецификацией (hasSpec == true) — прежний
+    //    контракт A2-9-T-SWITCH: фоллбэк применяется только к той
+    //    модели, которая последней разрешалась контроллером
+    //    ([fallbackSelectionsBelongTo]);
+    //  - модель БЕЗ каталога-спецификации (hasSpec == false) — фоллбэк
+    //    применяется ТОЛЬКО когда контроллер ещё не разрешал НИ ОДНОЙ
+    //    модели ([hasNotResolvedAnyModel]): «чужих» устаревших значений
+    //    существовать не может (значения установлены панелью для
+    //    текущей модели — V7-T-DUR-CHIP), а при активном резолве
+    //    другой модели значения могли устареть (A2-9-T-SWITCH).
+    // heal1 возвращал true безусловно (убрал spec-guard), что
+    // ломало контракт A2-9-T-SWITCH для модели С каталогом
+    // (CI run 48927726403: 2 упавших теста).
+    final hasSpec = spec != null && spec.hasAny;
+    final allowControllerFallback = hasSpec
+        ? ActiveModelController.fallbackSelectionsBelongTo(modelId)
+        : ActiveModelController.hasNotResolvedAnyModel;
     final p = UniversalParams.fromRaw(
       rawParams,
       useControllerFallback: allowControllerFallback,
