@@ -125,7 +125,7 @@ class GenerationService {
   /// L4-routerai-image-restore: записи kind == 'image_sync' (прерванные
   /// синхронные запросы RouterAI-картинки) здесь НЕ возобновляются и НЕ
   /// переотправляются — у провайдера нет задачи, которую можно ополлить.
-  /// Карточку «Генерация прервана» ставит чат
+  /// Карточку «Генерация прердана» ставит чат
   /// (restoreInterruptedSyncImages), явный «Повторить» отправляет новый
   /// запрос (retryInterruptedSyncImage) — и только по инициативе
   /// пользователя.
@@ -139,16 +139,25 @@ class GenerationService {
   /// A2-7-parallel-restore: отфильтрованные записи возобновляются
   /// параллельно — одна медленная задача больше не блокирует прогресс
   /// другой. События всех поллеров смерживаются в общий поток.
+  ///
+  /// A2-7-fix-stale-visibility: [ActiveJobsStore.loadAll] удаляет
+  /// stale-записи (> 24 ч) из хранилища, но включает их в последний
+  /// снимок. Здесь stale-записи выбрасываются: не опрашиваются
+  /// и не воскрешаются — карточку закрывает restore-путь чата.
   Stream<GenerationEvent> restorePendingJobs({
     bool includeCancelled = false,
   }) async* {
     if (_customExecutor != null) return;
     final jobs = await ActiveJobsStore.instance.loadAll();
     final pending = <AsyncJobRecord>[];
+    final now = DateTime.now();
     for (final record in jobs) {
       // L4-routerai-image-restore: прерванный синхронный запрос картинки
       // ('image_sync') задачи у провайдера не имеет — опрашивать нечего.
       if (record.kind == AsyncJobRecord.kindImageSync) continue;
+      // A2-7-fix-stale-visibility: устаревшая запись выбрасывается,
+      // а не воскрешается — опросу не подлежит.
+      if (ActiveJobsStore.isStale(record, now: now)) continue;
       if (record.cancelled && !includeCancelled) continue;
       // V7-video-lifecycle: задача, УЖЕ опрашиваемая в текущем процессе
       // (поллер запущен этим же запуском приложения), не возобновляется
@@ -265,6 +274,9 @@ class GenerationService {
   /// A2-3-cancel-keep: остановленные записи тоже пропускаются: повтор
   /// должен создавать новую задачу по явной воле пользователя, а не
   /// молча воскрешать старую по совпадению модель+промпт.
+  ///
+  /// A2-7-fix-stale-visibility: устаревшие (> 24 ч) записи живыми
+  /// задачами не считаются — выброшенная stale-запись не воскрешается.
   Future<String?> findLiveJobId({
     required String model,
     required String prompt,
@@ -277,6 +289,7 @@ class GenerationService {
       for (final r in jobs) {
         if (r.kind == AsyncJobRecord.kindImageSync) continue;
         if (r.cancelled) continue;
+        if (ActiveJobsStore.isStale(r)) continue;
         if (r.model.trim() == m && r.prompt.trim() == p) {
           final id = r.jobId.trim();
           if (id.isNotEmpty) return id;
@@ -353,6 +366,17 @@ class GenerationService {
         }
       }
     } catch (_) {}
+    // A2-7-fix-stale-visibility: устаревшая запись не воскрешается даже
+    // явным resume — задача выброшена, опросу не подлежит.
+    if (record != null && ActiveJobsStore.isStale(record)) {
+      yield GenerationFailure(
+        const UnknownGenError(
+          details: 'Задача устарела (старше 24 часов) и не возобновляется.',
+        ),
+        jobId: id,
+      );
+      return;
+    }
     final rec = record ??
         AsyncJobRecord(
           jobId: id,

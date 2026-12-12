@@ -25,7 +25,7 @@ class AsyncJobRecord {
   /// такую запись ДО отправки запроса с ЛОКАЛЬНЫМ идентификатором
   /// ('imgsync-...'), чтобы при жёстком убийстве приложения генерация не
   /// исчезала молча: после перезапуска чат показывает карточку «Генерация
-  /// прервана» с явным «Повторить» (новый запрос по инициативе пользователя).
+  /// прердана» с явным «Повторить» (новый запрос по инициативе пользователя).
   /// Перезапуск приложения такие записи НИКОГДА не переотправляет.
   static const String kindImageSync = 'image_sync';
 
@@ -175,8 +175,12 @@ class AsyncJobRecord {
 /// удаление происходит только при успехе/фатальной ошибке/финальном
 /// исходе, как и раньше.
 ///
-/// A2-7-stale: записи старше 24 часов выбрасываются при чтении и сразу
-/// удаляются из SharedPreferences — stale-задача не опрашивается вечно.
+/// A2-7-stale + A2-7-fix: записи старше 24 часов при чтении удаляются
+/// из SharedPreferences — stale-задача не опрашивается вечно. При этом
+/// ([A2-7-fix-stale-visibility]) [loadAll] включает удалённые stale-записи
+/// в ВОЗВРАЩАЕМЫЙ снимок один последний раз: restore-путь должен УВИДЕТЬ
+/// устаревшую запись, чтобы довести её карточку до честного
+/// «Генерация прердана», а не оставить «Создание изображения» висеть.
 class ActiveJobsStore {
   ActiveJobsStore._();
 
@@ -185,8 +189,13 @@ class ActiveJobsStore {
   static const String _key = 'active_async_jobs';
 
   /// A2-7-stale: предельный возраст записи. Записи старше этого срока
-  /// при чтении удаляются из хранилища и не возвращаются.
+  /// при чтении удаляются из хранилища.
   static const Duration _maxAge = Duration(hours: 24);
+
+  /// A2-7-fix: true — запись старше предельного срока, подлежит сбросу:
+  /// не опрашивается и не воскрешается (карточка «Генерация прердана»).
+  static bool isStale(AsyncJobRecord record, {DateTime? now}) =>
+      (now ?? DateTime.now()).difference(record.createdAt) > _maxAge;
 
   /// Хвост очереди сериализации: следующая операция стартует только
   /// после полного завершения предыдущей (ошибки не останавливают
@@ -203,10 +212,20 @@ class ActiveJobsStore {
 
   /// Все сохранённые задачи (в порядке добавления). Чтение также
   /// сериализуется, чтобы видеть согласованный снимок списка.
-  /// A2-7-stale: записи старше 24 часов в результат не попадают.
-  Future<List<AsyncJobRecord>> loadAll() => _synchronized(_readAll);
+  ///
+  /// A2-7-fix-stale-visibility: записи старше 24 часов удаляются из
+  /// хранилища при этом чтении, но включаются в результат последнего
+  /// снимка — restore-путь (restoreInterruptedSyncImages /
+  /// restorePendingJobs) обязан увидеть устаревшую запись и довести её
+  /// карточку до «Генерация прердана». Потребители, которым stale
+  /// воскрешать нельзя (опрос/поиск живой задачи/явный resume),
+  /// проверяют [isStale]. Записывающие операции (save / updateProgress /
+  /// remove / markCancelled / markActive) читают БЕЗ stale — они не
+  /// возвращают выброшенное в хранилище.
+  Future<List<AsyncJobRecord>> loadAll() =>
+      _synchronized(() => _readAll(includeStale: true));
 
-  Future<List<AsyncJobRecord>> _readAll() async {
+  Future<List<AsyncJobRecord>> _readAll({bool includeStale = false}) async {
     try {
       final p = await SharedPreferences.getInstance();
       final raw = p.getString(_key);
@@ -218,6 +237,7 @@ class ActiveJobsStore {
       final decoded = jsonDecode(raw);
       if (decoded is! List) return <AsyncJobRecord>[];
       final out = <AsyncJobRecord>[];
+      final kept = <AsyncJobRecord>[];
       final now = DateTime.now();
       var hasStale = false;
       for (final e in decoded) {
@@ -228,9 +248,14 @@ class ActiveJobsStore {
           // что записи старше 24 часов выбрасываются, а не воскрешаются.
           if (now.difference(record.createdAt) > _maxAge) {
             hasStale = true;
+            // A2-7-fix-stale-visibility: в restore-снимок stale попадает
+            // ОДИН последний раз — чтобы его карточка была честно закрыта;
+            // в записывающих чтениях (includeStale == false) — нет.
+            if (includeStale) out.add(record);
             continue;
           }
           out.add(record);
+          kept.add(record);
         } catch (_) {
           // Битая запись пропускается.
         }
@@ -238,7 +263,7 @@ class ActiveJobsStore {
       if (hasStale) {
         // A2-7-stale: stale-записи удаляются из хранилища при чтении,
         // чтобы не возвращаться при следующем восстановлении.
-        await _persist(out);
+        await _persist(kept);
       }
       return out;
     } catch (_) {
