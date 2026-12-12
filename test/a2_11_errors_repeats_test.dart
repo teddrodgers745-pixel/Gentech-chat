@@ -18,9 +18,29 @@
 //
 // HTTP перехватывается HttpOverrides (и package:http, и Dio ходят через
 // dart:io HttpClient) — тот же приём, что в r_media_1_routerai_media_test.
+//
+// A2-11-heal1 (лог CI run 49001884028, шаг 9 Analyze Code — все error
+// и warning этого набора ТОЛЬКО в ЭТОМ файле):
+//  1) undefined_class 'Completer' (132:9), 'StreamSubscription' (226:3)
+//     и undefined_method 'StreamController' (228:15): dart:async НЕ
+//     импортирован — Completer/StreamController/StreamSubscription
+//     живут там, а не в dart:io. Импорт добавлен.
+//  2) deprecated_export_use 'BytesBuilder' (131:9 и 131:32): неявный
+//     импорт BytesBuilder через dart:io устарел — тот же фикс, что в
+//     зелёном a2_8_image_fixes_test (A2-8-fix): явный
+//     import 'dart:typed_data'.
+//  3) unused_element_parameter 'headers' (66:54): опциональный
+//     параметр конструктора _StubReply ни разу не передавался ни
+//     одним тестом файла (в отличие от a2_8/l4/r_media заглушки,
+//     здесь ни один сценарий не требует заголовков ответа: разбор
+//     исполнителей идёт по телу, а материализация — только data-URL).
+//     Параметр удалён; _dispatch передаёт в _StubResponse пустой
+//     набор заголовков. Поведение проверяемых сценариев не менялось.
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 // ignore: depend_on_referenced_packages
 import 'package:fake_async/fake_async.dart';
@@ -59,11 +79,12 @@ class _RecRequest {
   const _RecRequest(this.method, this.url, this.headers, this.body);
 }
 
+/// heal1: опциональный `headers` удалён — ни один тест файла не
+/// передаёт заголовки ответа (unused_element_parameter, CI 49001884028).
 class _StubReply {
   final int statusCode;
   final Object body; // String либо List<int>
-  final Map<String, String> headers;
-  const _StubReply(this.statusCode, this.body, {this.headers = const {}});
+  const _StubReply(this.statusCode, this.body);
 }
 
 _RouteHandler? _handler;
@@ -160,7 +181,11 @@ class _StubRequest implements HttpClientRequest {
     final bytes = reply.body is String
         ? utf8.encode(reply.body as String)
         : List<int>.of(reply.body as List<int>);
-    _done.complete(_StubResponse(reply.statusCode, bytes, reply.headers));
+    // heal1: у _StubReply больше нет поля headers — ответ отдаётся с
+    // пустым набором заголовков (никакой сценарий файла их не читает).
+    _done.complete(
+      _StubResponse(reply.statusCode, bytes, const <String, String>{}),
+    );
     return _done.future;
   }
 
