@@ -134,6 +134,16 @@ class _ImagePollState {
 /// providerCurrency: 'RUB' в MessageCost.fromUsage. Подстановка
 /// применяется ТОЛЬКО когда usage сам не сообщил ни cost_rub, ни
 /// currency: Polza (cost_rub) и другие провайдеры не затронуты.
+///
+/// A2-11: исходы повторяемых ошибок приведены к контракту видео:
+///  * исчерпание опроса (90 попыток) без сообщения о провале задачи —
+///    [JobTimeout] С jobId (раньше — UnknownGenError без jobId:
+///    «Повторить» не знал, какую задачу опрашивать). Запись сохранена,
+///    повтор резюмит ТУ ЖЕ задачу без нового POST /media;
+///  * `_extractAsyncJobId` принимает статусы 'created'/'submitted'/
+///    'running'/'generating' — задача в этих статусах не теряет id;
+///  * 401 фатального исхода закрывает OAuth-сессию своего подключения —
+///    единый механизм в [GenerationService] (A2-11-LOGOUT), как в чате.
 class ImagesApiExecutor extends GenerationExecutor {
   /// Выбранная пропорция изображения ('1:1', '16:9', '9:16').
   final String aspectRatio;
@@ -502,6 +512,22 @@ class ImagesApiExecutor extends GenerationExecutor {
             kind: AsyncJobRecord.kindImage,
           );
           yield GenerationDelta(content: text);
+          return;
+        }
+        // A2-11-TIMEOUT: исчерпание опроса (90 попыток) без сообщения
+        // о провале задачи — задача, возможно, ещё выполняется у
+        // провайдера и оплачена. Отдаём JobTimeout С jobId (контраст —
+        // видео, async_job_executor._watch отдавал JobTimeout с jobId
+        // всегда): запись СОХРАНЕНА в ActiveJobsStore, «Повторить»
+        // продолжит опрос ТУ ЖЕ задачи без нового POST /media.
+        final pollJobId = (asyncJobId ?? '').trim();
+        if (pollJobId.isNotEmpty) {
+          yield GenerationFailure(
+            const JobTimeout(
+              details: 'Задача не завершилась за отведённое время.',
+            ),
+            jobId: pollJobId,
+          );
           return;
         }
         // I1: истощение опроса без результата (например, после
@@ -890,13 +916,26 @@ class ImagesApiExecutor extends GenerationExecutor {
             status == 'processing' ||
             status == 'queued' ||
             status == 'starting' ||
-            status == 'in_progress') {
+            status == 'in_progress' ||
+            // A2-11-CREATED: статусы «задача принята и выполняется» —
+            // раньше задача в этих статусах теряла id и не сохранялась:
+            // повтор/restore не могли найти и опросить оплаченную задачу.
+            status == 'created' ||
+            status == 'submitted' ||
+            status == 'running' ||
+            status == 'generating') {
           return id;
         }
       }
     } catch (_) {}
     return null;
   }
+
+  /// A2-11-CREATED: тестовый доступ к извлечению идентификатора
+  /// асинхронной задачи из ответа создания.
+  @visibleForTesting
+  static String? extractAsyncJobIdForTest(String body) =>
+      _extractAsyncJobId(body);
 
   /// A2-8-T-REFS: референсы запроса. Приоритет — готовые data-URI
   /// ('images'); иначе локальные пути ('images_paths') перекодируются

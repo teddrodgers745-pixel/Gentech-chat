@@ -2,6 +2,10 @@
 
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
+
+import '../auth/polza_auth_service.dart';
+import '../auth/routerai_auth_service.dart';
 import '../models/gen_error.dart';
 import 'active_jobs_store.dart';
 import 'async_job_executor.dart';
@@ -14,6 +18,12 @@ import 'images_api_executor.dart';
 import 'model_type_override_store.dart';
 
 /// Фасад генерации. Ручной выбор типа имеет приоритет над каталогом.
+///
+/// A2-11-LOGOUT: 401 в медиа и аудио закрывает OAuth-сессию СВОЕГО
+/// подключения — единый механизм в [_with401SessionClose] (поток
+/// GenerationFailure с AuthError), как в чате (chat_service._round):
+/// ключ запроса сравнивается с токенами обеих сессий, совпавший
+/// logout() закрывает сессию, и настройки предлагают повторный вход.
 class GenerationService {
   final GenerationExecutor? _customExecutor;
 
@@ -28,6 +38,12 @@ class GenerationService {
   /// поллера есть асинхронное окно (загрузка записи, markActive), в
   /// которое второй быстрый тап успевал поднять дублирующий поллер.
   static final Set<String> _resuming = <String>{};
+
+  /// A2-11-LOGOUT: тестовый перехват закрытия сессии по 401. null —
+  /// используется реальное закрытие [_closeSessionOn401] (сравнение
+  /// ключа запроса с токенами Polza/RouterAI OAuth-сессий).
+  @visibleForTesting
+  static Future<void> Function(String apiKey)? closeSessionHookForTest;
 
   /// Исполнитель можно подменить, например, в тестах.
   GenerationService({GenerationExecutor? executor})
@@ -84,6 +100,58 @@ class GenerationService {
     }
   }
 
+  /// A2-11-LOGOUT: закрывает OAuth-сессию, чей ключ ушёл в запрос,
+  /// получивший 401 (как в чате, chat_service._round). Ключ запроса
+  /// (без префикса Bearer) сравнивается с токенами обеих OAuth-сессий;
+  /// ключ из пресета/настроек, не совпадающий ни с одной сессией,
+  /// сессии не закрывает — та же семантика доказана в A2-2.
+  static Future<void> _closeSessionOn401(String apiKey) async {
+    final usedKey = apiKey
+        .trim()
+        .replaceFirst(RegExp(r'^Bearer\s+', caseSensitive: false), '');
+    if (usedKey.isEmpty) return;
+    final routerToken = routerAiAuth.accessToken.trim();
+    if (usedKey == routerToken) {
+      debugPrint('[auth] 401 (медиа): в запросе ушёл ключ '
+          'RouterAI-сессии — logout, нужен повторный вход');
+      try {
+        await routerAiAuth.logout();
+      } catch (_) {}
+      return;
+    }
+    final polzaToken = polzaAuth.accessToken.trim();
+    if (usedKey == polzaToken) {
+      debugPrint('[auth] 401 (медиа): в запросе ушёл ключ '
+          'Polza-сессии — logout, нужен повторный вход');
+      try {
+        await polzaAuth.logout();
+      } catch (_) {}
+    }
+    // Иначе: ключ — ручной (пресет/настройки), OAuth-сессии не трогаем.
+  }
+
+  /// A2-11-LOGOUT: оборачивает поток событий исполнителя: после
+  /// GenerationFailure с AuthError (401/403) закрывает сессию
+  /// подключения, чей ключ ушёл в запрос, ДО доставки события в UI —
+  /// как в чате: пользователь видит карточку AuthError (401) при уже
+  /// закрытой сессии, и настройки предлагают повторный вход.
+  Stream<GenerationEvent> _with401SessionClose(
+    Stream<GenerationEvent> source,
+    String apiKey,
+  ) async* {
+    await for (final ev in source) {
+      if (ev is GenerationFailure && ev.error is AuthError) {
+        final hook = closeSessionHookForTest;
+        if (hook != null) {
+          await hook(apiKey);
+        } else {
+          await _closeSessionOn401(apiKey);
+        }
+      }
+      yield ev;
+    }
+  }
+
   /// Запускает генерацию по [request] и отдаёт поток событий.
   Stream<GenerationEvent> generate(GenerationRequest request) async* {
     final epoch = _cancelEpoch;
@@ -107,7 +175,8 @@ class GenerationService {
 
     _running.add(executor);
     try {
-      yield* executor.run(request);
+      // A2-11-LOGOUT: 401 в медиа/аудио закрывает сессию подключения.
+      yield* _with401SessionClose(executor.run(request), request.apiKey);
     } finally {
       _running.remove(executor);
     }
@@ -125,7 +194,7 @@ class GenerationService {
   /// L4-routerai-image-restore: записи kind == 'image_sync' (прерванные
   /// синхронные запросы RouterAI-картинки) здесь НЕ возобновляются и НЕ
   /// переотправляются — у провайдера нет задачи, которую можно ополлить.
-  /// Карточку «Генерация прердана» ставит чат
+  /// Карточку «Генерация прервана» ставит чат
   /// (restoreInterruptedSyncImages), явный «Повторить» отправляет новый
   /// запрос (retryInterruptedSyncImage) — и только по инициативе
   /// пользователя.
@@ -214,23 +283,22 @@ class GenerationService {
       final executor = ImagesApiExecutor(resumeJobId: record.jobId);
       if (trackInRunning) _running.add(executor);
       try {
-        await for (final ev in executor.run(GenerationRequest(
-          baseUrl: record.baseUrl,
-          apiKey: record.apiKey,
-          model: record.model,
-          messages: <Map<String, dynamic>>[
-            <String, dynamic>{
-              'role': 'user',
-              'content': record.prompt,
-            },
-          ],
-        ))) {
-          if (ev is GenerationFailure && ev.jobId.isEmpty) {
-            yield GenerationFailure(ev.error, jobId: record.jobId);
-          } else {
-            yield ev;
-          }
-        }
+        // A2-11-LOGOUT: 401 при опросе сохранённой задачи тоже
+        // закрывает сессию подключения задачи.
+        yield* _with401SessionClose(
+          executor.run(GenerationRequest(
+            baseUrl: record.baseUrl,
+            apiKey: record.apiKey,
+            model: record.model,
+            messages: <Map<String, dynamic>>[
+              <String, dynamic>{
+                'role': 'user',
+                'content': record.prompt,
+              },
+            ],
+          )),
+          record.apiKey,
+        );
       } catch (_) {
         // Запись остаётся в хранилище для следующего восстановления.
       } finally {
@@ -241,13 +309,9 @@ class GenerationService {
     final executor = AsyncJobExecutor();
     if (trackInRunning) _running.add(executor);
     try {
-      await for (final ev in executor.resume(record)) {
-        if (ev is GenerationFailure && ev.jobId.isEmpty) {
-          yield GenerationFailure(ev.error, jobId: record.jobId);
-        } else {
-          yield ev;
-        }
-      }
+      // A2-11-LOGOUT: 401 при опросе сохранённой задачи тоже
+      // закрывает сессию подключения задачи.
+      yield* _with401SessionClose(executor.resume(record), record.apiKey);
     } catch (_) {
       // Запись остаётся в хранилище для следующего восстановления.
     } finally {
@@ -259,7 +323,7 @@ class GenerationService {
   /// (видео или картинку) по модели и промпту — F1-retry-resume.
   /// Повтор после сетевой ошибки ОПРОСА должен возобновить опрос той же
   /// задачи, а не создавать новую с новой резервацией; если jobId по
-  /// какой-то причине не попал в снимок (приложение завершено до первого
+  /// какой-либо причине не попал в снимок (приложение завершено до первого
   /// события прогресса), живая задача находится здесь. Проваленные на
   /// сервере задачи из хранилища удаляются при фатальной ошибке — живой
   /// записи не остается, и повтор честно создаёт новую задачу.

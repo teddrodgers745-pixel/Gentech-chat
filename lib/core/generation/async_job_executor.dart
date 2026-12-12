@@ -157,8 +157,8 @@ class _CreateResult {
 ///
 /// L3-routerai-video-load: готовое видео RouterAI отдаётся ТОЛЬКО через
 /// content-эндпоинт {base}/videos/{id}/content, требующий
-/// Authorization: Bearer (доки routerai.ru «Генерация видео»,
-/// шаг «Скачивание»). Плеер по такой ссылке стримить не может: сетевой
+/// Authorization: Bearer ([_materializeVideoHeaders] вернул
+/// непустой набор). Плеер по такой ссылке стримить не может: сетевой
 /// VideoPlayerController не умеет прикладывать заголовки, его GET без
 /// Bearer отвечает 401, и карточка показывает «Не удалось загрузить
 /// видео», хотя задача создана и завершена. Поэтому ссылки, для которых
@@ -191,6 +191,11 @@ class _CreateResult {
 /// затронуты. Благодаря штампу RUB фактическая стоимость под медиа
 /// показывает «1,875 ₽», а итог чата (Chat.totalCost через
 /// _addKnownRub) включает медиа-суммы RouterAI.
+///
+/// A2-11: 2xx ответ создания БЕЗ идентификатора задачи и без прямой
+/// ссылки останавливает цикл создания честной ошибкой (раньше
+/// `continue` отправлял ВТОРОЙ POST создания на следующем пути —
+/// двойная оплата при неизвестном исходе первого).
 class AsyncJobExecutor extends GenerationExecutor {
   static const Duration _pollInterval = Duration(seconds: 5);
   static const int _maxAttempts = 150;
@@ -302,8 +307,8 @@ class AsyncJobExecutor extends GenerationExecutor {
 
   /// V7-video-lifecycle: выполняется ли опрос задачи в текущем процессе.
   /// [GenerationService.restorePendingJobs] обязан пропускать задачи,
-  /// чей исполнитель ещё жив (например, после возврата приложения из
-  /// фона), — иначе на один jobId работает второй параллельный поллер.
+  /// чей исполнитель ещё жив (например, после возврата
+  /// приложения из фона), — иначе на один jobId работает второй параллельный поллер.
   static bool isJobActive(String jobId) => _active.containsKey(jobId.trim());
 
   @override
@@ -1050,7 +1055,14 @@ class AsyncJobExecutor extends GenerationExecutor {
           _addSnippet('create: ${_excerpt(rawCreateBody)}');
           return _CreateResult(directUrl: fallbackDirect, cost: createCost);
         }
-        continue;
+        // A2-11-ONEPOST: 2xx без идентификатора задачи и без прямой
+        // ссылки — НЕ продолжаем цикл: следующий POST создания на другом
+        // пути привёл бы к ДВОЙНОЙ оплате (первый 2xx уже мог списать).
+        // Честная ошибка вместо второго POST.
+        throw const UnknownGenError(
+          details:
+              'Провайдер не создал задачу: идентификатор результата не найден.',
+        );
       }
       _addSnippet('create: ${_excerpt(rawCreateBody)}');
       return _CreateResult(
