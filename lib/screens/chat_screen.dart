@@ -682,7 +682,7 @@ Future<void> handleRestoredJobEvent(GenerationEvent ev) async {
     if (touched != null) {
       // Прогресс (и indeterminate, и диагностика R6, п.8) — сразу в UI.
       store.touch(touched);
-      // I2-image-restore-chat: прогресс персистируется по ходу опроса —
+      // I2-image-restore-chat: прогресс персистится по ходу опроса —
       // с дросселем, чтобы не сохранять на каждый тик.
       _persistRestoreProgress(touched, ev.percent);
     }
@@ -2251,7 +2251,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
           mediaUsageCost = ev.cost;
         } else if (ev is GenerationFailure) {
           // F1-retry-resume: различаем две принципиально разные ошибки.
-          // 1) Транзиентная сетевая ошибка ОПРОСА (JobStatusUnknown):
+          // 1) Транзиентная сетевая ошибка ОПРОСА
+          //    (JobStatusUnknown):
           //    картинка УЖЕ сгенерирована у провайдера, задача жива,
           //    запись не удалена — «Повторить» продолжает опрос ТОЙ ЖЕ
           //    задачи (resumeJobId в ImagesApiExecutor пропускает POST)
@@ -4048,7 +4049,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                     ),
                 ],
               ),
-            ),
+            ],
           ),
         ),
       ),
@@ -4145,7 +4146,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                   ),
               ],
             ),
-          ),
+          ],
         ),
       ),
     );
