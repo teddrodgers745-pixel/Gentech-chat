@@ -2,11 +2,13 @@
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show File;
 
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 
 import '../../app_state.dart' show settings;
+import '../../models/attachment_draft.dart' show mediaReferenceDataUri;
 import '../models/gen_error.dart';
 import '../models/gen_error_mapper.dart';
 import '../models/generation_schema.dart';
@@ -110,6 +112,21 @@ class _ImagePollState {
 /// холодный старт показывает карточку «Генерация прервана» с повтором.
 /// Терминальные исходы (успех, HTTP-ошибка 400/402/429/500, отмена)
 /// по-прежнему стирают запись: там серверное состояние известно.
+///
+/// A2-8 (картинки):
+///  * повтор image-to-image сохраняет референсы ЛОКАЛЬНЫМИ ПУТЯМИ
+///    ('images_paths') — base64 ('images') в запись повтора не попадает;
+///    при повторе пути перекодируются в data-URI (GIF — первым кадром),
+///    поэтому повтор учитывает референсы и не превращается молча в
+///    text-to-image;
+///  * 200 с пустым `data` — ошибка называет причину (`error.message`
+///    из тела, если провайдер её прислал) и показывает фактически
+///    оплаченную сумму из usage (раньше usageCost пустого ответа
+///    терялся);
+///  * текстовый ответ диалоговой image-модели /chat/completions
+///    (id `chatcmpl-…`) возвращается в чат как текст — бессмысленный
+///    опрос GET /media/chatcmpl-… не начинается (раньше приводил к
+///    ошибке «Модель не найдена» по 404).
 class ImagesApiExecutor extends GenerationExecutor {
   /// Выбранная пропорция изображения ('1:1', '16:9', '9:16').
   final String aspectRatio;
@@ -280,7 +297,12 @@ class ImagesApiExecutor extends GenerationExecutor {
     MessageCost? usageCost;
     // A5-media-content: текстовый ответ модели, если задача завершилась
     // без изображения, но с текстом (MediaStatusPresenter.content).
+    // A2-8-T-TEXT: сюда же попадает текстовый ответ диалоговой
+    // image-модели из синхронного /chat/completions.
     String pollContent = '';
+    // A2-8-T-EMPTY: причина пустого успешного ответа — error.message
+    // из тела, если провайдер прислал её рядом с пустым data.
+    var emptyReason = '';
     // A2-5-timeout-keep: исход без ответа сервера (таймаут/обрыв/unknown)
     // означает неизвестное серверное состояние. В этом случае in-flight
     // запись image_sync НЕ стирается в finally — она доживает до
@@ -323,8 +345,10 @@ class ImagesApiExecutor extends GenerationExecutor {
           _syncJobId = syncId;
           _jobId = syncId;
           _active[_jobId] = this;
-          // Референсы (data:URI) в хранилище не идут — base64 его
-          // раздувает (тот же принцип, что и в снимке повтора).
+          // A2-8-T-REFS: base64-референсы ('images') в хранилище не
+          // идут — они раздували бы запись. Локальные пути референсов
+          // ('images_paths') СОХРАНЯЮТСЯ: повтор перекодирует их в
+          // data-URI и переотправляет (GIF — первым кадром).
           final persistedParams = Map<String, dynamic>.of(request.parameters)
             ..remove('images');
           await ActiveJobsStore.instance.save(AsyncJobRecord(
@@ -364,6 +388,14 @@ class ImagesApiExecutor extends GenerationExecutor {
         usageCost = _usageFromBody(body);
         sources = _extractImageSourcesFromResponse(body);
         if (sources.isEmpty) {
+          // A2-8-T-TEXT: текстовый ответ диалоговой image-модели
+          // (/chat/completions, modalities image+text) запоминается —
+          // если изображения нет, он будет показан в чате.
+          final syncText = _textContentFromBody(body);
+          if (syncText.isNotEmpty) pollContent = syncText;
+          // A2-8-T-EMPTY: причина — error.message из тела успешного
+          // ответа с пустым data.
+          emptyReason = _errorReasonFromBody(body);
           asyncJobId = _extractAsyncJobId(body);
           if (asyncJobId != null && asyncJobId.isNotEmpty) {
             _jobId = asyncJobId;
@@ -436,8 +468,9 @@ class ImagesApiExecutor extends GenerationExecutor {
       if (_cancelled) return;
       if (sources.isEmpty) {
         // A5-media-content: провайдер завершил задачу текстовым ответом
-        // (MediaStatusPresenter.content) — показываем текст в чате вместо
-        // ошибки «Провайдер не вернул изображение.»
+        // (MediaStatusPresenter.content либо синхронный /chat/completions
+        // — A2-8-T-TEXT) — показываем текст в чате вместо ошибки
+        // «Провайдер не вернул изображение.»
         final text = pollContent.trim();
         if (text.isNotEmpty) {
           if (_jobId.isNotEmpty) {
@@ -460,8 +493,14 @@ class ImagesApiExecutor extends GenerationExecutor {
         // JobStatusUnknown и повторов) — запись СОХРАНЯЕТСЯ: задача,
         // возможно, ещё жива у провайдера и будет возобновлена
         // «Повторить»/restorePendingJobs без новой оплаты (как у видео).
-        yield const GenerationFailure(
-          UnknownGenError(details: 'Провайдер не вернул изображение.'),
+        // A2-8-T-EMPTY: ошибка называет причину (error.message из тела)
+        // и показывает фактически оплаченную сумму из usage — раньше
+        // пустой ответ терял usageCost, и оплаченная, но пустая
+        // генерация показывалась без стоимости.
+        yield GenerationFailure(
+          UnknownGenError(
+            details: _noImageDetails(emptyReason, usageCost),
+          ),
         );
         return;
       }
@@ -739,10 +778,72 @@ class ImagesApiExecutor extends GenerationExecutor {
     return '';
   }
 
+  /// A2-8-T-TEXT: текстовый ответ диалоговой модели из тела
+  /// /chat/completions (choices[].message.content); '' — текста нет.
+  /// Нужен, когда image-модель (modalities image,text) ответила ТОЛЬКО
+  /// текстом: текст показывается в чате, опрос не начинается.
+  static String _textContentFromBody(String body) {
+    try {
+      final j = jsonDecode(body);
+      if (j is Map && j['choices'] is List) {
+        for (final c in (j['choices'] as List)) {
+          if (c is Map) {
+            final msg = c['message'];
+            if (msg is Map) {
+              final t = (msg['content'] ?? '').toString().trim();
+              if (t.isNotEmpty) return t;
+            }
+          }
+        }
+      }
+    } catch (_) {}
+    return '';
+  }
+
+  /// A2-8-T-EMPTY: причина из error.message тела успешного ответа
+  /// (провайдер может прислать её рядом с пустым data); '' — причины нет.
+  static String _errorReasonFromBody(String body) {
+    try {
+      final j = jsonDecode(body);
+      if (j is Map && j['error'] is Map) {
+        final m = ((j['error'] as Map)['message'] ?? '').toString().trim();
+        if (m.isNotEmpty) return m;
+      }
+    } catch (_) {}
+    return '';
+  }
+
+  /// A2-8-T-EMPTY: формулирует ошибку «изображения нет»: причина
+  /// провайдера ([reason]) либо общий текст, плюс фактически
+  /// оплаченная сумма из usage ([cost]) — сумма оплаченной, но пустой
+  /// генерации больше не теряется.
+  static String _noImageDetails(String reason, MessageCost? cost) {
+    final r = reason.trim();
+    final base = r.isEmpty ? 'Провайдер не вернул изображение.' : r;
+    return '$base${_paidCostSuffix(cost)}';
+  }
+
+  /// Дописка о фактически оплаченной сумме: ' Оплачено: 3.4 ₽.';
+  /// '' — usage не пришёл либо сумма неизвестна.
+  static String _paidCostSuffix(MessageCost? cost) {
+    if (cost == null) return '';
+    final amount = cost.cost;
+    if (amount == null || !amount.isFinite) return '';
+    final cur = cost.currency.trim().toUpperCase();
+    final unit = cur == 'RUB' ? '₽' : cur;
+    return ' Оплачено: $amount${unit.isEmpty ? '' : ' $unit'}.';
+  }
+
   static String? _extractAsyncJobId(String body) {
     try {
       final j = jsonDecode(body);
       if (j is Map) {
+        // A2-8-T-TEXT: ответ диалоговой модели /chat/completions
+        // (есть choices) — это НЕ асинхронная media-задача. Раньше
+        // 'id: chatcmpl-…' с пустым статусом отправлял исполнителя
+        // в бессмысленный опрос GET /media/chatcmpl-…, который
+        // заканчивался ошибкой «Модель не найдена» (404).
+        if (j['choices'] is List) return null;
         final status = (j['status'] ?? j['state'] ?? '')
             .toString()
             .trim()
@@ -750,18 +851,43 @@ class ImagesApiExecutor extends GenerationExecutor {
         final id = (j['id'] ?? j['job_id'] ?? j['task_id'] ?? '')
             .toString()
             .trim();
-        if (id.isNotEmpty &&
-            (status.isEmpty ||
-                status == 'pending' ||
-                status == 'processing' ||
-                status == 'queued' ||
-                status == 'starting' ||
-                status == 'in_progress')) {
+        if (id.isEmpty) return null;
+        // Идентификатор chat-completions не адресует media-задачу.
+        if (id.startsWith('chatcmpl')) return null;
+        if (status.isEmpty ||
+            status == 'pending' ||
+            status == 'processing' ||
+            status == 'queued' ||
+            status == 'starting' ||
+            status == 'in_progress') {
           return id;
         }
       }
     } catch (_) {}
     return null;
+  }
+
+  /// A2-8-T-REFS: референсы запроса. Приоритет — готовые data-URI
+  /// ('images'); иначе локальные пути ('images_paths') перекодируются
+  /// в data-URI (GIF — первым кадром). Пустой список — референсов нет
+  /// либо файлы недоступны (UI предупреждает об этом до отправки).
+  static Future<List<String>> _resolveReferenceImages(
+    Map<String, dynamic> params,
+  ) async {
+    final direct = params['images'];
+    if (direct is List && direct.isNotEmpty) {
+      return <String>[for (final e in direct) e.toString()];
+    }
+    final paths = params['images_paths'];
+    if (paths is! List || paths.isEmpty) return const <String>[];
+    final out = <String>[];
+    for (final p in paths) {
+      final s = p?.toString() ?? '';
+      if (s.isEmpty) continue;
+      final uri = await mediaReferenceDataUri(File(s));
+      if (uri != null) out.add(uri);
+    }
+    return out;
   }
 
   /// Один запрос картинки с учётом диалекта.
@@ -787,6 +913,15 @@ class ImagesApiExecutor extends GenerationExecutor {
       ParamKeys.aspectRatio: aspectRatio,
       ...request.parameters,
     };
+    // A2-8-T-REFS: референсы приходят либо готовыми data-URI ('images'),
+    // либо локальными путями ('images_paths') — повтор хранит пути,
+    // а не base64. Пути перекодируются в data-URI перед отправкой;
+    // сырые ключи в тело провайдера не идут.
+    final refs = await _resolveReferenceImages(rawParams);
+    rawParams
+      ..remove('images')
+      ..remove('images_paths');
+    if (refs.isNotEmpty) rawParams['images'] = refs;
     final translated = await ParameterTranslator.translateWithCatalog(
       modelId: request.model,
       rawParams: rawParams,

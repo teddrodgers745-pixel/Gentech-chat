@@ -62,8 +62,12 @@ class AsyncJobRecord {
 
   /// Параметры генерации, снятые с запроса (aspect_ratio, quality, ...).
   /// L4-routerai-image-restore: нужны для явного «Повторить» прерванного
-  /// синхронного запроса; пустая карта — параметров не было. Референсы
-  /// (data:URI) в запись НЕ включаются — base64 раздувало бы хранилище.
+  /// синхронного запроса; пустая карта — параметров не было.
+  ///
+  /// A2-8-T-REFS: запись повтора хранит ссылку на референс ЛОКАЛЬНЫМ
+  /// ПУТЁМ ('images_paths'), а НЕ base64 (data:URI раздувает
+  /// SharedPreferences). Случайно попавший 'images' (base64) отбрасывается
+  /// при создании записи — [AsyncJobRecord._withoutBase64References].
   final Map<String, dynamic> parameters;
 
   /// A2-3-cancel-keep: задача остановлена локально («стоп» из интерфейса).
@@ -83,9 +87,21 @@ class AsyncJobRecord {
     required this.prompt,
     this.progress = 0,
     DateTime? createdAt,
-    this.parameters = const <String, dynamic>{},
+    Map<String, dynamic> parameters = const <String, dynamic>{},
     this.cancelled = false,
-  }) : createdAt = createdAt ?? DateTime.now();
+  })  : parameters = _withoutBase64References(parameters),
+        createdAt = createdAt ?? DateTime.now();
+
+  /// A2-8-T-REFS: base64-референсы ('images') в хранилище не попадают —
+  /// вместо них запросы хранят локальные пути ('images_paths'). Ключ
+  /// 'images' отбрасывается при создании записи, чтобы base64-блоб
+  /// никогда не записывался в SharedPreferences.
+  static Map<String, dynamic> _withoutBase64References(
+    Map<String, dynamic> params,
+  ) {
+    if (!params.containsKey('images')) return params;
+    return Map<String, dynamic>.of(params)..remove('images');
+  }
 
   Map<String, dynamic> toJson() => <String, dynamic>{
         'kind': kind,

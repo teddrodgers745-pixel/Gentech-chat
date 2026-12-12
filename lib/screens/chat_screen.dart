@@ -276,7 +276,7 @@ const String kInterruptedImagePendingName = 'Генерация прервана
 ///
 /// Вызывается при старте чата ДО запуска восстановления асинхронных
 /// задач ([GenerationService.restorePendingJobs] записи 'image_sync'
-/// пропускает — ополлить нечего):
+/// пропускают — ополлить нечего):
 ///  * карточка ожидания прерванного запроса переименовывается в
 ///    «Генерация прервана» ([kInterruptedImagePendingName]) — промпт
 ///    виден в сообщении запроса, генерация не исчезает молча, явный
@@ -386,6 +386,14 @@ Future<void> restoreInterruptedSyncImages() async {
 /// тем же идентификатором; при таймауте/сетевом исходе она остаётся в
 /// хранилище до честного исхода (A2-5-timeout-keep), поэтому после
 /// перезапуска карточка снова ремонтируется в «Генерация прервана».
+///
+/// A2-8-T-REFS: запись повтора хранит референсы ЛОКАЛЬНЫМИ ПУТЯМИ
+/// ('images_paths'), а не base64. Исполнитель перекодирует пути в
+/// data-URI перед отправкой (GIF — первым кадром), поэтому повтор
+/// учитывает референсы и не превращается молча в text-to-image. Если
+/// файлы недоступны, предупреждение «повтор без референсов» показывается
+/// ДО отправки — в [_resumePendingJobById] (точка входа кнопки
+/// «Повторить»).
 ///
 /// При успехе карточка ожидания заменяется ImagePart (фактическая
 /// стоимость — из usage ответа), jobId снимка запроса очищается:
@@ -504,7 +512,7 @@ Future<void> resumePendingVideoJobsOnForeground() async {
     final id = record.jobId.trim();
     if (id.isEmpty) continue;
     // L4-routerai-image-restore: прерванный синхронный запрос картинки
-    // не ремонтируется как видео — он адресуется явному «Повторить».
+    // не ремонтируется как видео — он адресуется явным «Повторить».
     if (record.kind == AsyncJobRecord.kindImageSync) continue;
     // Задача уже опрашивается в текущем процессе — второй поллер не
     // запускаем (V7-1: V7-T-NO-DOUBLE-POLLER).
@@ -619,7 +627,7 @@ Future<bool> repairStalledVideoJob(String jobId) async {
 ///    сразу по ссылке, файл качается фоном);
 ///  - MediaLocalReady подменяет VideoPart.fromUrl на VideoPart.fromPath
 ///    в ТОЙ ЖЕ части ТОГО ЖЕ сообщения — без дублей и без нового
-///    сообщения; галерея видит локальный путь.
+///    сообщения.
 Future<void> handleRestoredJobEvent(GenerationEvent ev) async {
   if (ev is GenCompleted) {
     _clearJobIdInSnapshot(ev.jobId);
@@ -1354,10 +1362,16 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   /// картинки RouterAI (kind 'image_sync') resumePendingJobById
   /// переадресует вызов retryInterruptedSyncImage — новый POST /images
   /// только по явной инициативе пользователя.
+  ///
+  /// A2-8-T-REFS: перед явным «Повторить» прерванного синхронного
+  /// запроса проверяется доступность сохранённых референсов — если
+  /// файлы недоступны, предупреждение «повтор без референсов»
+  /// показывается ДО отправки (молчаливого text-to-image нет).
   Future<void> _resumePendingJobById(String jobId) async {
     if (_streaming) return;
     setState(() => _streaming = true);
     try {
+      await _warnSyncRetryWithoutRefs(jobId);
       await resumePendingJobById(jobId);
     } finally {
       if (mounted) setState(() => _streaming = false);
@@ -1646,9 +1660,12 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   Future<void> _attach() async {
     if (_streaming) return;
     // G2-media-references: в режиме генерации изображения/видео скрепка
-    // прикрепляет РЕФЕРЕНСЫ — только изображения (jpg/jpeg/png/webp) и
-    // не больше maxReferenceImages из каталога активной модели. Лимит и
-    // типы берутся только из каталога, без списков-исключений.
+    // прикрепляет РЕФЕРЕНСЫ — только изображения (jpg/jpeg/png/webp/gif —
+    // A2-8-T-GIF: gif берётся первым кадром) и не больше
+    // maxReferenceImages из каталога активной модели. Лимит и типы
+    // берутся только из каталога, без списков-исключений. HEIC/HEIF
+    // референсом быть не может — честное отклонение с сообщением ДО
+    // отправки (A2-8).
     final effType = _effectiveModelType;
     final maxRefs =
         (effType == ModelTypes.image || effType == ModelTypes.video)
@@ -1674,7 +1691,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
           if (sel.limitAlreadyReached) {
             _snack('Максимум референсов для этой модели: $maxRefs');
           } else {
-            _snack('Референсы — только изображения jpg, jpeg, png, webp');
+            // A2-8-T-GIF: честное отклонение с сообщением ДО отправки.
+            _snack('Референсы — изображения jpg, jpeg, png, webp, gif '
+                '(берётся первый кадр); HEIC/HEIF не поддерживаются');
           }
           return;
         }
@@ -1682,8 +1701,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
           _snack('Максимум референсов для этой модели: $maxRefs — '
               'лишние файлы не добавлены');
         } else if (sel.rejectedWrongType > 0) {
-          _snack('Файлы не-изображения пропущены: референсы — '
-              'только jpg, jpeg, png, webp');
+          _snack('Часть файлов пропущена: референсы — изображения '
+              'jpg, jpeg, png, webp, gif (первый кадр); '
+              'HEIC/HEIF не поддерживаются');
         }
         final accepted = Set<String>.of(sel.accepted);
         fresh = fresh.where((f) => accepted.contains(f.path!)).toList();
@@ -1987,21 +2007,59 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     );
   }
 
-  /// Собирает data-URI референсов из готовых вложений (не более [maxRefs])
-  /// для params['images'] Polza Media API (G2-media-references):
-  /// каждая строка — `data:<mime>;base64,<base64>`, mime по расширению
-  /// (image/jpeg | image/png | image/webp). Неготовые, нечитаемые и
-  /// не-изображения пропускаются.
-  Future<List<String>> _mediaReferenceImages(int maxRefs) async {
-    final out = <String>[];
-    if (maxRefs <= 0) return out;
+  /// A2-8-T-REFS: собирает референсы из готовых вложений — data-URI
+  /// для тела запроса (не более [maxRefs]) и ЛОКАЛЬНЫЕ ПУТИ тех же
+  /// файлов для снимка/записи повтора (base64 в хранилище не попадает;
+  /// повтор перекодирует пути обратно в data-URI). Неготовые,
+  /// нечитаемые и не-изображения пропускаются.
+  Future<(List<String>, List<String>)> _mediaReferenceSelection(
+    int maxRefs,
+  ) async {
+    final uris = <String>[];
+    final paths = <String>[];
+    if (maxRefs <= 0) return (uris, paths);
     for (final a in _attachments) {
-      if (out.length >= maxRefs) break;
+      if (uris.length >= maxRefs) break;
       if (a.status != AttachmentStatus.ready) continue;
       final uri = await mediaReferenceDataUri(a.file);
-      if (uri != null) out.add(uri);
+      if (uri == null) continue;
+      uris.add(uri);
+      paths.add(a.file.path);
     }
-    return out;
+    return (uris, paths);
+  }
+
+  /// A2-8-T-REFS: предупреждение «повтор без референсов» ДО отправки.
+  /// Снимок/запись повтора хранит пути референсов ('images_paths');
+  /// если ни один файл недоступен, пользователь получает явное
+  /// предупреждение — молчаливого text-to-image нет.
+  void _warnRetryWithoutRefs(Map<String, dynamic> parameters) {
+    final raw = parameters['images_paths'];
+    if (raw is! List || raw.isEmpty) return;
+    final anyAvailable = raw.any((p) {
+      final s = p?.toString() ?? '';
+      return s.isNotEmpty && File(s).existsSync();
+    });
+    if (anyAvailable) return;
+    _snack('Повтор без референсов: исходные изображения недоступны — '
+        'генерация выполнится только по промпту.');
+  }
+
+  /// A2-8-T-REFS: то же предупреждение для явного «Повторить» на
+  /// карточке «Генерация прервана» (kind 'image_sync'): пути читаются
+  /// из записи ActiveJobsStore ДО отправки нового запроса.
+  Future<void> _warnSyncRetryWithoutRefs(String jobId) async {
+    try {
+      for (final r in await ActiveJobsStore.instance.loadAll()) {
+        if (r.jobId.trim() != jobId.trim()) continue;
+        if (r.kind == AsyncJobRecord.kindImageSync) {
+          _warnRetryWithoutRefs(r.parameters);
+        }
+        return;
+      }
+    } catch (_) {
+      // Хранилище недоступно — предупреждение не критично.
+    }
   }
 
   /// Генерация изображения: результат попадает в чат как сообщение
@@ -2020,10 +2078,11 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     // G2-media-references: готовые вложения кодируются в data-URI
     // (data:<mime>;base64,...) и уходят в params['images'] тела
     // POST /v1/media — не больше maxReferenceImages каталога модели.
+    // A2-8-T-GIF: GIF — первым кадром в PNG.
     final caps = _activeModel.current;
     final maxRefs =
         caps.supportsReferenceImages ? (caps.maxReferenceImages ?? 0) : 0;
-    final refs = await _mediaReferenceImages(maxRefs);
+    final (refs, refPaths) = await _mediaReferenceSelection(maxRefs);
     final params = <String, dynamic>{
       if (ratio.isNotEmpty) ParamKeys.aspectRatio: ratio,
       if ((_mediaResolution ?? '').trim().isNotEmpty)
@@ -2034,12 +2093,13 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       // модели» и уходит в input.seed Polza Media API как есть.
       if (_mediaSeed != null) ParamKeys.seed: _mediaSeed!,
     };
-    // Референсы уходят ТОЛЬКО в тело запроса: в снимок повтора они не
-    // попадают — base64 раздувало бы хранилище чатов, а повтор и так
-    // честно создаёт новую генерацию.
+    // A2-8-T-REFS: референсы уходят data-URI в тело запроса, а для
+    // повтора сохраняются ЛОКАЛЬНЫМИ ПУТЯМИ — в снимке запроса и
+    // in-flight записи ('images_paths'); base64 в хранилище не попадает.
     final requestParams = <String, dynamic>{
       ...params,
       if (refs.isNotEmpty) 'images': refs,
+      if (refPaths.isNotEmpty) 'images_paths': refPaths,
     };
     final typeOverride = await _typeOverrideFor(modelId);
     final snap = GenerationSnapshot(
@@ -2049,7 +2109,10 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       connectionBaseUrl: cfg.baseUrl.trim(),
       prompt: txt,
       typeOverride: typeOverride,
-      parameters: params,
+      parameters: <String, dynamic>{
+        ...params,
+        if (refPaths.isNotEmpty) 'images_paths': refPaths,
+      },
     );
     chat.messages.add(ChatMessage(
       id: newId(),
@@ -2086,6 +2149,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     required Map<String, dynamic> parameters,
     GenerationSnapshot? snapshot,
   }) async {
+    // A2-8-T-REFS: повтор из снимка — если референсы были сохранены,
+    // но файлы недоступны, предупреждение ДО отправки.
+    _warnRetryWithoutRefs(parameters);
     // L2-image-pending-indicator: карточка ожидания появляется СРАЗУ
     // после отправки промпта (по образцу _generateVideo) — во время
     // генерации картинки (30-60 с у Flux) пользователь видит спиннер
@@ -2146,9 +2212,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         if (ev is GenerationDelta) {
           // L2-image-pending-indicator: первый контент (markdown-ссылка
           // на картинку либо текстовый ответ вместо картинки —
-          // A5-media-content) снимает карточку ожидания ДО добавления
-          // контента — «Создание изображения…» не висит рядом с
-          // результатом, дублей нет.
+          // A5-media-content и A2-8-T-TEXT) снимает карточку ожидания
+          // ДО добавления контента — «Создание изображения…» не висит
+          // рядом с результатом, дублей нет.
           _clearPendingParts(reply);
           reply.content += ev.content;
           if (snapshot != null) snapshot.jobId = '';
@@ -2276,10 +2342,11 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     // G2-media-references: референсы image-to-video — готовые вложения
     // в data-URI, params['images'] тела POST /v1/media, не больше
     // maxReferenceImages каталога (например, 7 у grok-imagine-video-1-5).
+    // A2-8-T-GIF: GIF — первым кадром в PNG.
     final caps = _activeModel.current;
     final maxRefs =
         caps.supportsReferenceImages ? (caps.maxReferenceImages ?? 0) : 0;
-    final refs = await _mediaReferenceImages(maxRefs);
+    final (refs, refPaths) = await _mediaReferenceSelection(maxRefs);
     final params = <String, dynamic>{
       if (ratio.isNotEmpty) ParamKeys.aspectRatio: ratio,
       if (_videoDuration != null) ParamKeys.duration: _videoDuration!,
@@ -2291,10 +2358,13 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       // модели» и уходит в input.seed Polza Media API как есть.
       if (_mediaSeed != null) ParamKeys.seed: _mediaSeed!,
     };
-    // В снимок повтора референсы не попадают (base64 раздувает хранилище).
+    // A2-8-T-REFS: референсы уходят data-URI в тело запроса, а для
+    // повтора сохраняются ЛОКАЛЬНЫМИ ПУТЯМИ — в снимке запроса и
+    // in-flight записи ('images_paths'); base64 в хранилище не попадает.
     final requestParams = <String, dynamic>{
       ...params,
       if (refs.isNotEmpty) 'images': refs,
+      if (refPaths.isNotEmpty) 'images_paths': refPaths,
     };
     final typeOverride = await _typeOverrideFor(modelId);
     final snap = GenerationSnapshot(
@@ -2304,7 +2374,10 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       connectionBaseUrl: cfg.baseUrl.trim(),
       prompt: txt,
       typeOverride: typeOverride,
-      parameters: params,
+      parameters: <String, dynamic>{
+        ...params,
+        if (refPaths.isNotEmpty) 'images_paths': refPaths,
+      },
     );
     chat.messages.add(ChatMessage(
       id: newId(),
@@ -2356,6 +2429,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     required Map<String, dynamic> parameters,
     GenerationSnapshot? snapshot,
   }) async {
+    // A2-8-T-REFS: повтор из снимка — если референсы были сохранены,
+    // но файлы недоступны, предупреждение ДО отправки.
+    _warnRetryWithoutRefs(parameters);
     final reply = ChatMessage(
       id: newId(),
       role: 'assistant',
@@ -3166,6 +3242,10 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       }
     }
 
+    // A2-8-T-REFS: параметры снимка содержат локальные пути референсов
+    // ('images_paths') — исполнитель перекодирует их в data-URI перед
+    // отправкой (GIF — первым кадром), поэтому повтор учитывает
+    // референсы и не превращается молча в text-to-image.
     final params = Map<String, dynamic>.of(snap.parameters);
     if (route == ModelTypes.video) {
       await _generateVideo(
@@ -3729,7 +3809,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                 icon: const Icon(Icons.tune_rounded),
                 onPressed: () {
                   // U1-settings-guard: фокус клавиатуры снимается ДО
-                  // навигации — закрытие клавиатуры не конкурирует с разметкой нижней части SettingsScreen (тяжёлый
+                  // навигации — закрытие клавиатуры не конкурирует с
+                  // разметкой нижней части SettingsScreen (тяжёлый
                   // RichMarkdown + sync каталога при открытии).
                   // U1-chat-pinch: щипок сбрасывается перед переходом.
                   FocusManager.instance.primaryFocus?.unfocus();
@@ -3967,7 +4048,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                     ),
                 ],
               ),
-            ],
+            ),
           ),
         ),
       ),
@@ -4064,7 +4145,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                   ),
               ],
             ),
-          ],
+          ),
         ),
       ),
     );

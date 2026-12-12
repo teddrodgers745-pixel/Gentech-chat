@@ -69,8 +69,15 @@ const Set<String> _imageExtensions = <String>{
 
 /// G2-media-references: типы файлов, допустимые в качестве референсов
 /// медиа-модели (input.images POST /v1/media).
+///
+/// A2-8-T-GIF: GIF принимается референсом — в тело запроса уходит
+/// ПЕРВЫЙ КАДР, перекодированный в PNG (анимированный GIF как MIME
+/// провайдеры input.images не принимают).
+/// HEIC/HEIF референсом быть не может: декодирование формата вне
+/// системных декодеров не гарантировано, поэтому такие файлы честно
+/// отклоняются отбором с сообщением ДО отправки.
 const Set<String> kMediaReferenceExtensions = <String>{
-  'jpg', 'jpeg', 'png', 'webp',
+  'jpg', 'jpeg', 'png', 'webp', 'gif',
 };
 
 /// Расширение файла в нижнем регистре ('' — расширения нет).
@@ -95,7 +102,8 @@ String attachmentName(String path) {
 /// медиа-модели из выбранных пользователем файлов.
 ///
 /// Правила — только из каталога Polza Media API:
-///  - типы: только jpg/jpeg/png/webp ([kMediaReferenceExtensions]);
+///  - типы: jpg/jpeg/png/webp и gif ([kMediaReferenceExtensions];
+///    A2-8-T-GIF: GIF — первым кадром);
 ///  - лимит: не более [maxReferenceImages] референсов на запрос,
 ///    уже прикреплённые учитываются в [MediaReferenceSelection].
 class MediaReferenceSelection {
@@ -121,7 +129,7 @@ class MediaReferenceSelection {
 }
 
 /// Отбирает референсы медиа-модели из [paths]:
-///  - фильтрует по типу (jpg/jpeg/png/webp);
+///  - фильтрует по типу (jpg/jpeg/png/webp/gif — A2-8-T-GIF);
 ///  - не пускает больше (maxReferenceImages - currentCount) файлов;
 ///  - при maxReferenceImages <= 0 или исчерпанном лимите ничего
 ///    не добавляет ([MediaReferenceSelection.limitAlreadyReached]).
@@ -155,8 +163,8 @@ MediaReferenceSelection selectMediaReferenceFiles({
 }
 
 /// G2-media-references: MIME-тип референсного изображения по расширению;
-/// '' — файл не является референсом (поддерживаются только форматы
-/// input.images Polza Media API: jpeg/png/webp).
+/// '' — файл кодируется прямой перекодировкой (GIF обрабатывается
+/// отдельно в [mediaReferenceDataUri] — первым кадром в PNG).
 String mediaReferenceMime(String path) {
   switch (attachmentExtension(path)) {
     case 'jpg':
@@ -174,7 +182,22 @@ String mediaReferenceMime(String path) {
 /// Кодирует файл референса в data-URI `data:<mime>;base64,<...>` —
 /// формат входных изображений POST /v1/media (input.images). null —
 /// файл не изображение поддерживаемого типа либо не читается.
+///
+/// A2-8-T-GIF: GIF кодируется ПЕРВЫМ КАДРОМ в PNG
+/// (`data:image/png;base64,...`) — анимированный GIF как MIME
+/// input.images не принимает, а молчаливая потеря референса
+/// превращала image-to-image в text-to-image.
 Future<String?> mediaReferenceDataUri(File file) async {
+  if (attachmentExtension(file.path) == 'gif') {
+    try {
+      final bytes = await file.readAsBytes();
+      final frame = img.decodeGif(bytes) ?? img.decodeImage(bytes);
+      if (frame == null) return null;
+      return 'data:image/png;base64,${base64Encode(img.encodePng(frame))}';
+    } catch (_) {
+      return null;
+    }
+  }
   final mime = mediaReferenceMime(file.path);
   if (mime.isEmpty) return null;
   try {
