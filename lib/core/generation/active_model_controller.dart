@@ -39,8 +39,8 @@ import 'user_param_override_store.dart';
 ///    ([isCurrentTypeUnsupported]); аудио-типы tts/stt — полноценные
 ///    маршруты (R-AUDIO-1): при добавлении нового типа маршрутизация,
 ///    событие, сохранение и UI обновлять совместно;
-///  - публикация merged-параметров индексируется только ПОЛНЫМ id
-///    (сырой и нормализованный); короткий id без префикса провайдера
+///  - публикация merged-параметров индексируется ПОЛНЫМ id (сырой и
+///    нормализованный); короткий id без префикса провайдера
 ///    больше не используется — одноимённые модели не перезаписывают
 ///    друг друга в общем кэше.
 ///
@@ -77,6 +77,17 @@ import 'user_param_override_store.dart';
 /// AudioSpeechExecutor / AudioTranscriptionExecutor) и выставляют
 /// [ChatService.activeModelAcceptsAudioInput] — кодирование
 /// прикреплённых аудиофайлов в input_audio-части.
+///
+/// A2-9:
+///  - кэш merged/чистых параметров keyed по (connectionId, modelId):
+///    параметры одного подключения НЕ утекают в другое
+///    (A2-9-T-CONN); идентификатор активного подключения —
+///    [_lastConnectionId], обновляется в каждом [_resolve];
+///  - синхронизация выборов из каталога дополнена size (пиксельные
+///    размеры холста), output_format и background (только когда
+///    каталог модели их объявил, A2-9-T-GIF);
+///  - [fallbackSelectionsBelongTo] — защита транслятора от отправки
+///    устаревших значений другой модели (A2-9-T-SWITCH).
 class ActiveModelController extends ChangeNotifier {
   /// [SearchCapabilityResolver] пробрасывается снаружи (main.dart /
   /// место создания контроллера); по умолчанию — статический резолвер.
@@ -137,7 +148,8 @@ class ActiveModelController extends ChangeNotifier {
   };
 
   /// Нормализованный id активной модели, для которой в последний раз
-  /// выполнился [_resolve]. Используется [_probeReasoningMandatory].
+  /// выполнился [_resolve]. Используется [_probeReasoningMandatory] и
+  /// [fallbackSelectionsBelongTo] (A2-9).
   static String? _activeReasoningNorm;
 
   /// Значение reasoningNoneAllowed для активной модели.
@@ -148,6 +160,18 @@ class ActiveModelController extends ChangeNotifier {
   /// (канонический уровень из reasoningLevels; '' — уровней нет).
   /// Используется [_probeReasoningDefault] для ChatService.
   static String _activeReasoningDefault = '';
+
+  /// A2-9: сырой id модели, последней разрешённой контроллером.
+  /// Совместно с [_activeReasoningNorm] определяет, относятся ли
+  /// статические выборы (selected*) к запрошенной модели.
+  static String? _lastResolvedRawId;
+
+  /// A2-9-T-CONN: идентификатор подключения, для которого в последний
+  /// раз выполнился [_resolve] (результат [_catalogConnectionId]).
+  /// Префикс кэшей merged/чистых параметров: параметры одного
+  /// подключения не утекают в другое. null — подключение не определено
+  /// (ключ в кэше — служебный '__none__').
+  static String? _lastConnectionId;
 
   /// Проверка «reasoning обязателен» для активной модели (задача 4).
   ///
@@ -175,7 +199,7 @@ class ActiveModelController extends ChangeNotifier {
   ///
   /// Вызывается из [ChatService] через [ChatService.reasoningDefaultProbe]
   /// при построении payload reasoning для mandatory-моделей: пропуск блока
-  /// reasoning недопустим, вместо none/off подставляется дефолт каталога.
+  /// reasoning недопустим, вместо none/off подставляется default_effort каталога.
   /// '' — дефолт неизвестен (уровней у модели нет).
   static String _probeReasoningDefault(String model) {
     final active = _activeReasoningNorm;
@@ -189,6 +213,35 @@ class ActiveModelController extends ChangeNotifier {
       return _activeReasoningDefault;
     }
     return '';
+  }
+
+  /// A2-9-T-SWITCH: относятся ли статические выборы контроллера
+  /// (selectedAspectRatio, selectedDuration, ..., selectedSeed,
+  /// selectedOutputFormat, selectedBackground) к модели [modelId].
+  ///
+  /// true — модель [modelId] последней разрешалась контроллером
+  /// (совпадение по сырому id, нормализованному id или короткому id без
+  /// префикса провайдера); её выборы можно применять как фоллбэк.
+  /// false — выборы принадлежат другой модели/подключению: транслятор
+  /// НЕ подставляет их (устаревшие значения другой модели не отправляются).
+  static bool fallbackSelectionsBelongTo(String modelId) {
+    final raw = modelId.trim();
+    if (raw.isEmpty) return false;
+    final lastRaw = _lastResolvedRawId;
+    if (lastRaw != null && lastRaw.isNotEmpty && lastRaw == raw) return true;
+    final activeNorm = _activeReasoningNorm;
+    if (activeNorm == null || activeNorm.isEmpty) return false;
+    final norm = ModelIdNormalizer.normalize(raw);
+    if (norm.isNotEmpty && norm == activeNorm) return true;
+    final shortActive = ModelIdNormalizer.withoutProviderPrefix(activeNorm);
+    final shortQuery =
+        ModelIdNormalizer.withoutProviderPrefix(norm.isNotEmpty ? norm : raw);
+    if (shortActive.isNotEmpty &&
+        shortQuery.isNotEmpty &&
+        shortActive == shortQuery) {
+      return true;
+    }
+    return false;
   }
 
   final PresetStore _presetController;
@@ -236,40 +289,68 @@ class ActiveModelController extends ChangeNotifier {
   /// опубликованных [_resolve]. [ParameterTranslator.translateWithCatalog]
   /// читает их как базовый источник спецификации — GenerationRequest и
   /// исполнители при этом не меняются (минимальный канал передачи без
-  /// правки UI). Ключ — ПОЛНЫЙ id модели (сырой и нормализованный);
-  /// короткий id без префикса провайдера не используется (R6, п.2):
-  /// одноимённые модели разных подключений не перезаписывают друг друга.
+  /// правки UI).
+  ///
+  /// A2-9-T-CONN: ключ — `connectionId` + '\u001F' + ПОЛНЫЙ id модели
+  /// (сырой и нормализованный): параметры одного подключения не
+  /// перезаписывают и не «протекают» в другое. Короткий id без префикса
+  /// провайдера не используется (R6, п.2): одноимённые модели разных
+  /// подключений не сводятся к одной записи.
   static final Map<String, ModelParameters> _publishedMerged =
       <String, ModelParameters>{};
 
   /// M3-pure-catalog-reset-and-seed: реестр ЧИСТЫХ каталоговых параметров
   /// (без userOverride), опубликованных [_resolve]. Ключи — как в
-  /// [_publishedMerged] (сырой и нормализованный ПОЛНЫЙ id).
+  /// [_publishedMerged] (A2-9: с префиксом подключения).
   static final Map<String, ModelParameters> _publishedPureCatalog =
       <String, ModelParameters>{};
 
   /// Выбранные пользователем в UI медиа-пресеты (aspect_ratio, duration,
-  /// resolution, quality, seed). Служат надёжным резервным источником для
-  /// [ParameterTranslator], если вызывающий код не положил их в
-  /// GenerationRequest.parameters.
+  /// resolution, size, quality, seed, output_format, background). Служат
+  /// надёжным резервным источником для [ParameterTranslator] для ТОЙ
+  /// модели, которая последней разрешалась контроллером
+  /// ([fallbackSelectionsBelongTo]); если вызывающий код не положил их в
+  /// GenerationRequest.parameters — они применяются, иначе запрос уже
+  /// несёт явные значения.
   static String? _selectedAspectRatio;
   static int? _selectedDuration;
   static String? _selectedResolution;
+
+  /// A2-9-T-SIZE: выбранный ПИКСЕЛЬНЫЙ размер холста ('1024x1024') —
+  /// отдельный параметр 'size', не смешивается с тиром разрешения.
+  static String? _selectedSize;
   static String? _selectedQuality;
   static int? _selectedSeed;
+
+  /// A2-9-T-GIF: формат выходного файла и фон. Синхронизируются ТОЛЬКО
+  /// из mediaParams каталога ('output_formats' / 'backgrounds' RouterAI):
+  /// каталог не объявил — выбора нет, ключи в тело не создаются.
+  static String? _selectedOutputFormat;
+  static String? _selectedBackground;
 
   static String? get selectedAspectRatio => _selectedAspectRatio;
   static int? get selectedDuration => _selectedDuration;
   static String? get selectedResolution => _selectedResolution;
+
+  /// A2-9-T-SIZE: выбранный пиксельный размер холста; null — не задан.
+  static String? get selectedSize => _selectedSize;
   static String? get selectedQuality => _selectedQuality;
 
   /// M1-manual-params-seed: выбранный пользователем seed генерации;
   /// null — seed не задан (в запрос ключ 'seed' не отправляется).
   static int? get selectedSeed => _selectedSeed;
 
+  /// A2-9-T-GIF: выбранный формат выходного файла; null — каталог модели
+  /// его не объявил либо пользователь не выбрал.
+  static String? get selectedOutputFormat => _selectedOutputFormat;
+
+  /// A2-9: выбранный фон; null — каталог модели его не объявил.
+  static String? get selectedBackground => _selectedBackground;
+
   /// Выбранные медиа-параметры единой картой (aspect_ratio — String
-  /// "16:9", duration — int, resolution — String, seed — int). Пустые
-  /// значения не попадают в карту — исполнитель их просто не отправит.
+  /// "16:9", duration — int, resolution — String-тир, size — пиксели,
+  /// quality — String, seed — int, output_format/background — String).
+  /// Пустые значения не попадают в карту — исполнитель их просто не отправит.
   static Map<String, dynamic> get selectedMediaParams {
     final out = <String, dynamic>{};
     final ratio = _selectedAspectRatio;
@@ -282,12 +363,24 @@ class ActiveModelController extends ChangeNotifier {
     if (res != null && res.trim().isNotEmpty) {
       out['resolution'] = res.trim();
     }
+    final size = _selectedSize;
+    if (size != null && size.trim().isNotEmpty) {
+      out['size'] = size.trim();
+    }
     final q = _selectedQuality;
     if (q != null && q.trim().isNotEmpty) {
       out['quality'] = q.trim();
     }
     final sd = _selectedSeed;
     if (sd != null) out['seed'] = sd;
+    final of = _selectedOutputFormat;
+    if (of != null && of.trim().isNotEmpty) {
+      out['output_format'] = of.trim();
+    }
+    final bg = _selectedBackground;
+    if (bg != null && bg.trim().isNotEmpty) {
+      out['background'] = bg.trim();
+    }
     return out;
   }
 
@@ -296,8 +389,11 @@ class ActiveModelController extends ChangeNotifier {
     String? aspectRatio,
     int? duration,
     String? resolution,
+    String? size,
     String? quality,
     int? seed,
+    String? outputFormat,
+    String? background,
     bool clearNulls = false,
   }) {
     if (aspectRatio != null || clearNulls) {
@@ -313,6 +409,11 @@ class ActiveModelController extends ChangeNotifier {
       _selectedResolution =
           (clean != null && clean.isNotEmpty) ? clean : null;
     }
+    if (size != null || clearNulls) {
+      // A2-9-T-SIZE: пиксельный размер холста — отдельный выбор 'size'.
+      final clean = size?.trim();
+      _selectedSize = (clean != null && clean.isNotEmpty) ? clean : null;
+    }
     if (quality != null || clearNulls) {
       // R6-leftover-6-heal1: в блоке quality локальная clean не была
       // объявлена (осталась от шаблона двух других блоков) — фикс.
@@ -325,46 +426,102 @@ class ActiveModelController extends ChangeNotifier {
       // модели»; clearNulls из листа и при смене модели затирает его.
       _selectedSeed = (seed != null && seed >= 0) ? seed : null;
     }
+    if (outputFormat != null || clearNulls) {
+      // A2-9-T-GIF: формат выходного файла — из чипов каталога модели.
+      final clean = outputFormat?.trim();
+      _selectedOutputFormat =
+          (clean != null && clean.isNotEmpty) ? clean : null;
+    }
+    if (background != null || clearNulls) {
+      final clean = background?.trim();
+      _selectedBackground =
+          (clean != null && clean.isNotEmpty) ? clean : null;
+    }
   }
 
   /// Итоговые merged-параметры для модели (результат Stage 2b (c));
   /// null — контроллер ещё не разрешал модель либо параметров нет.
-  /// Поиск по ПОЛНЫМ id: сырой, затем нормализованный. Короткий id без
-  /// префикса провайдера больше не ищется (R6, п.2) — он мог свести
-  /// одноимённые модели разных провайдеров к одной записи.
+  ///
+  /// A2-9-T-CONN: поиск только В РАМКАХ текущего подключения
+  /// ([_lastConnectionId]): параметры, опубликованные другим
+  /// подключением, не возвращаются. Поиск по ПОЛНЫМ id: сырой, затем
+  /// нормализованный. Короткий id без префикса провайдера не ищется
+  /// (R6, п.2).
   static ModelParameters? mergedParamsFor(String modelId) {
     final raw = modelId.trim();
     if (raw.isEmpty || _publishedMerged.isEmpty) return null;
+    final prefix = _publishedKeyPrefix();
     final norm = ModelIdNormalizer.normalize(raw);
-    return _publishedMerged[raw] ?? _publishedMerged[norm];
+    return _publishedMerged['$prefix$raw'] ??
+        _publishedMerged['$prefix$norm'];
   }
 
   /// M3-pure-catalog-reset-and-seed: ЧИСТЫЕ параметры каталога для модели
   /// (БЕЗ пользовательского override; тот же путь слияния, что у
   /// [mergedParamsFor], но с user: null). null — контроллер ещё не
   /// разрешал модель либо каталог не дал ни одного поля генерации.
-  /// Поиск по ПОЛНЫМ id: сырой, затем нормализованный (как
-  /// [mergedParamsFor]).
+  /// A2-9-T-CONN: как и merged — только в рамках текущего подключения.
   static ModelParameters? catalogParamsFor(String modelId) {
     final raw = modelId.trim();
     if (raw.isEmpty || _publishedPureCatalog.isEmpty) return null;
+    final prefix = _publishedKeyPrefix();
     final norm = ModelIdNormalizer.normalize(raw);
-    return _publishedPureCatalog[raw] ?? _publishedPureCatalog[norm];
+    return _publishedPureCatalog['$prefix$raw'] ??
+        _publishedPureCatalog['$prefix$norm'];
   }
 
+  /// A2-9-T-CONN: префикс ключа кэша публикаций — идентификатор
+  /// подключения + разделитель (unit separator, в id моделей не
+  /// встречается).
+  static String _publishedKeyPrefix() =>
+      '${_lastConnectionId?.trim().isEmpty ?? true ? '__none__' : _lastConnectionId!.trim()}\u001F';
+
+  /// A2-9: тестовый доступ — публикация merged-параметров от имени
+  /// конкретного подключения (проверка изоляции кэша A2-9-T-CONN).
+  @visibleForTesting
+  static void debugPublishFor(
+    String connectionId,
+    String modelId,
+    ModelParameters? params,
+  ) =>
+      _publishParams(_publishedMerged, connectionId, modelId, params);
+
+  /// A2-9: тестовый доступ — подмена идентификатора активного
+  /// подключения («переключение подключения» в A2-9-T-CONN).
+  @visibleForTesting
+  static void debugSetConnectionId(String? id) => _lastConnectionId = id;
+
+  /// A2-9: тестовый доступ — полная очистка кэшей публикаций.
+  @visibleForTesting
+  static void debugResetPublishedParams() {
+    _publishedMerged.clear();
+    _publishedPureCatalog.clear();
+    _lastConnectionId = null;
+    _lastResolvedRawId = null;
+  }
+
+  /// A2-9-T-SIZE: тестовый доступ к [._paramsFromCatalog] — проверка
+  /// пути mediaParams каталога -> ModelParameters (sizes -> size).
+  @visibleForTesting
+  static ModelParameters? paramsFromCatalogForTest(CatalogEntry entry) =>
+      _paramsFromCatalog(entry);
+
   /// Публикует КОПИЮ [params] в [target] под сырым и нормализованным
-  /// ПОЛНЫМ идентификатором модели; прежние записи этой модели
-  /// снимаются, пустые параметры регистрацию отменяют.
+  /// ПОЛНЫМ идентификатором модели В РАМКАХ подключения [connectionId];
+  /// прежние записи этой модели ЭТОГО подключения снимаются, пустые
+  /// параметры регистрацию отменяют.
   static void _publishParams(
     Map<String, ModelParameters> target,
+    String connectionId,
     String rawModelId,
     ModelParameters? params,
   ) {
+    final conn = connectionId.trim().isEmpty ? '__none__' : connectionId.trim();
     final raw = rawModelId.trim();
     final norm = ModelIdNormalizer.normalize(rawModelId);
     target
-      ..remove(raw)
-      ..remove(norm);
+      ..remove('$conn\u001F$raw')
+      ..remove('$conn\u001F$norm');
     final p = params;
     if (p == null || !p.hasAny) return;
     final d = p.durations;
@@ -388,29 +545,31 @@ class ActiveModelController extends ChangeNotifier {
       confidence: p.confidence,
       isUserDefined: p.isUserDefined,
     );
-    if (raw.isNotEmpty) target[raw] = copy;
-    if (norm.isNotEmpty && norm != raw) target[norm] = copy;
+    if (raw.isNotEmpty) target['$conn\u001F$raw'] = copy;
+    if (norm.isNotEmpty && norm != raw) target['$conn\u001F$norm'] = copy;
   }
 
   /// Публикует merged-параметры модели (см. [_publishParams]).
   static void _publishMergedParams(
+    String connectionId,
     String rawModelId,
     ModelParameters? params,
   ) =>
-      _publishParams(_publishedMerged, rawModelId, params);
+      _publishParams(_publishedMerged, connectionId, rawModelId, params);
 
   /// M3: публикует чистые каталоговые параметры модели
   /// (см. [_publishParams]).
   static void _publishPureCatalogParams(
+    String connectionId,
     String rawModelId,
     ModelParameters? params,
   ) =>
-      _publishParams(_publishedPureCatalog, rawModelId, params);
+      _publishParams(_publishedPureCatalog, connectionId, rawModelId, params);
 
   String get currentModelId => _presetController.activePreset?.model ?? '';
 
   /// Выполняет [body] под флагом [_resolving]. Если за это время пришли
-  /// события каталога/пресета ([_pendingRefresh]), после завершения
+  /// события каталога/пресетов ([_pendingRefresh]), после завершения
   /// пересчёт повторяется — пропущенное изменение не теряется (R6, п.2).
   Future<void> _resolveGuarded(Future<void> Function() body) async {
     while (true) {
@@ -893,6 +1052,10 @@ class ActiveModelController extends ChangeNotifier {
     final norm = ModelIdNormalizer.normalize(modelId);
     final modelChanged = _lastResolvedModelId != norm;
     _lastResolvedModelId = norm;
+    // A2-9: сырой id последней разрешённой модели — для
+    // [fallbackSelectionsBelongTo] (защита от устаревших выборов
+    // другой модели).
+    _lastResolvedRawId = modelId.trim();
 
     // ---- Приоритет 0: каталог подключения (ProviderCatalogService) ----
     String? cid;
@@ -905,6 +1068,10 @@ class ActiveModelController extends ChangeNotifier {
     } catch (_) {
       entry = null;
     }
+    // A2-9-T-CONN: идентификатор активного подключения — префикс кэша
+    // merged/чистых параметров. Параметры, опубликованные другим
+    // подключением, при новом резолве больше не читаются.
+    _lastConnectionId = cid;
     if (token != _resolveToken) return;
 
     String? typeOverride;
@@ -962,7 +1129,7 @@ class ActiveModelController extends ChangeNotifier {
     if (merged != null) {
       params = merged;
       paramsSource =
-          userOverride != null ? 'override > $dynSource > curated' : dynSource;
+          userOverride != null ? 'user > $dynSource > curated' : dynSource;
     }
     if (token != _resolveToken) return;
 
@@ -1158,6 +1325,19 @@ class ActiveModelController extends ChangeNotifier {
         _selectedResolution = null;
       }
 
+      // A2-9-T-SIZE: пиксельные размеры холста (sizes каталога, например
+      // supported_image_sizes RouterAI) — отдельный выбор 'size'.
+      final sizeList = params?.sizes ?? const <String>[];
+      if (sizeList.isNotEmpty) {
+        if (modelChanged ||
+            _selectedSize == null ||
+            !sizeList.contains(_selectedSize)) {
+          _selectedSize = sizeList.first;
+        }
+      } else {
+        _selectedSize = null;
+      }
+
       final qList = params?.qualities ?? const <String>[];
       if (qList.isNotEmpty) {
         if (modelChanged ||
@@ -1167,6 +1347,33 @@ class ActiveModelController extends ChangeNotifier {
         }
       } else {
         _selectedQuality = null;
+      }
+
+      // A2-9-T-GIF: output_format и background синхронизируются ТОЛЬКО
+      // когда каталог модели их объявил (mediaParams RouterAI
+      // 'output_formats' / 'backgrounds'). Каталог не объявил — выбора
+      // нет, ключи в тело запроса не создаются (не «мёртвые», а честно
+      // отсутствующие).
+      final ofList = _strListFromCatalog(entry?.mediaParams['output_formats']);
+      if (ofList.isNotEmpty) {
+        if (modelChanged ||
+            _selectedOutputFormat == null ||
+            !ofList.contains(_selectedOutputFormat)) {
+          _selectedOutputFormat = ofList.first;
+        }
+      } else {
+        _selectedOutputFormat = null;
+      }
+
+      final bgList = _strListFromCatalog(entry?.mediaParams['backgrounds']);
+      if (bgList.isNotEmpty) {
+        if (modelChanged ||
+            _selectedBackground == null ||
+            !bgList.contains(_selectedBackground)) {
+          _selectedBackground = bgList.first;
+        }
+      } else {
+        _selectedBackground = null;
       }
 
       // M2-flow-catalog-chips-and-seed-restore: seed больше не теряется
@@ -1188,15 +1395,18 @@ class ActiveModelController extends ChangeNotifier {
       _selectedAspectRatio = null;
       _selectedDuration = null;
       _selectedResolution = null;
+      _selectedSize = null;
       _selectedQuality = null;
       _selectedSeed = null;
+      _selectedOutputFormat = null;
+      _selectedBackground = null;
     }
 
-    _publishMergedParams(modelId, params);
+    _publishMergedParams(cid ?? '__none__', modelId, params);
     // M3-pure-catalog-reset-and-seed: чистые каталоговые параметры
     // публикуются рядом с merged — ActiveModelController.catalogParamsFor
     // и ActiveModelCapabilities.catalogParams.
-    _publishPureCatalogParams(modelId, pureCatalogParams);
+    _publishPureCatalogParams(cid ?? '__none__', modelId, pureCatalogParams);
     // Задача 4 + H3: фиксируем «mandatory» и default_effort для активной
     // модели, чтобы ChatService.reasoningMandatoryProbe и
     // ChatService.reasoningDefaultProbe отвечали корректно.
@@ -1243,7 +1453,8 @@ class ActiveModelController extends ChangeNotifier {
   }
 
   /// Параметры генерации из записи каталога подключения
-  /// ([CatalogEntry]): пропорции, разрешения, длительности, качества.
+  /// ([CatalogEntry]): пропорции, разрешения, длительности, качества,
+  /// пиксельные размеры холста (mediaParams['sizes'], A2-9-T-SIZE).
   /// null — у записи нет медиа-данных.
   static ModelParameters? _paramsFromCatalog(CatalogEntry? e) {
     final en = e;
@@ -1280,10 +1491,20 @@ class ActiveModelController extends ChangeNotifier {
   }
 
   /// Размеры холста из записи каталога, если провайдер их сообщил
-  /// (mediaParams['sizes']); пустой список — данных нет. Отдельного
-  /// поля sizes у CatalogEntry нет, поэтому читаем терпимо из mediaParams.
+  /// (mediaParams['sizes'] — A2-9-T-SIZE: пиксельные размеры
+  /// supported_image_sizes RouterAI); пустой список — данных нет.
   static List<String> _entrySizes(CatalogEntry e) {
     final raw = e.mediaParams['sizes'];
+    if (raw is! List) return const <String>[];
+    return <String>[
+      for (final v in raw)
+        if (v != null && v.toString().trim().isNotEmpty) v.toString().trim(),
+    ];
+  }
+
+  /// Список строк из mediaParams каталога ('output_formats' /
+  /// 'backgrounds' RouterAI, A2-9-T-GIF). Пустой список — данных нет.
+  static List<String> _strListFromCatalog(Object? raw) {
     if (raw is! List) return const <String>[];
     return <String>[
       for (final v in raw)

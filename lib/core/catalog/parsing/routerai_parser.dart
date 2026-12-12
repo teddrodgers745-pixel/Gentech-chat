@@ -18,9 +18,13 @@ import 'reasoning_levels.dart';
 ///    capabilities.reasoning_effort.values провайдеров;
 ///  - supported_parameters (в том числе 'reasoning');
 ///  - плоские списки на верхнем уровне записи:
-///    supported_aspect_ratios, supported_image_sizes/supported_resolutions,
+///    supported_aspect_ratios, supported_resolutions,
 ///    supported_durations (строки вида '4' приводятся к int),
 ///    supported_qualities;
+///    A2-9-T-SIZE (IM1-7): supported_image_sizes — ПИКСЕЛЬНЫЕ размеры
+///    холста ('1024x1024'), сохраняются в mediaParams['sizes']
+///    (ModelParameters.sizes -> тело как 'size'), а НЕ в resolutions
+///    (тиры '720p'/'1080p'/'1K');
 ///  - max_image_references;
 ///  - цены за миллион токенов (prompt_per_million,
 ///    completion_per_million ...) либо объект pricing. Валюта каталога
@@ -37,12 +41,13 @@ import 'reasoning_levels.dart';
 ///    modalities (architecture.input_modalities — работает Vision),
 ///    maxReferenceImages (max_image_references), aspectRatios
 ///    (supported_aspect_ratios / parameters.aspect_ratio.values),
-///    resolutions (supported_image_sizes / supported_resolutions /
-///    parameters.resolution.values), durations
-///    (supported_durations / parameters.duration.values), qualities
-///    (supported_qualities / parameters.quality.values);
+///    resolutions (supported_resolutions / parameters.resolution.values),
+///    durations (supported_durations / parameters.duration.values),
+///    qualities (supported_qualities / parameters.quality.values);
 ///  - mediaParams (Stage 2c-1; ТОЛЬКО ненулевые значения — если поле
 ///    отсутствует либо null, ключ в карту НЕ добавляется):
+///    'sizes' (List<String> из supported_image_sizes — ПИКСЕЛЬНЫЕ
+///    размеры холста, A2-9-T-SIZE),
 ///    'pricing_variants' (Map<String, double> из image_pricing; базовый
 ///    вариант variant==null хранится под ключом 'default'),
 ///    'output_formats' (List<String> из supported_output_formats),
@@ -181,10 +186,15 @@ abstract final class RouterAiParser {
     final imageRefs = m['supported_image_references'];
     final imageSeed = m['image_seed'];
     final negativePrompt = m['supports_negative_prompt'];
+    // A2-9-T-SIZE (IM1-7): supported_image_sizes — ПИКСЕЛЬНЫЕ размеры
+    // холста ('1024x1024'). Уходят в mediaParams['sizes']
+    // (ModelParameters.sizes -> тело как 'size'), а НЕ в resolutions.
+    final imageSizes = asStrList(m['supported_image_sizes']);
     final mediaParams = <String, dynamic>{
       if (pricingVariants.isNotEmpty) 'pricing_variants': pricingVariants,
       if (outputFormats.isNotEmpty) 'output_formats': outputFormats,
       if (backgrounds.isNotEmpty) 'backgrounds': backgrounds,
+      if (imageSizes.isNotEmpty) 'sizes': imageSizes,
       if (maxImageCount != null) 'max_image_count': maxImageCount,
       if (maxImageRefs != null) 'max_image_references': maxImageRefs,
       if (imageRefs is bool) 'supports_image_references': imageRefs,
@@ -504,6 +514,12 @@ abstract final class RouterAiParser {
 
   /// Медиа-параметры записи формата RouterAI: плоские списки
   /// на верхнем уровне (пропорции, разрешения, длительности, качества).
+  ///
+  /// A2-9-T-SIZE (IM1-7): supported_image_sizes — ПИКСЕЛЬНЫЕ размеры
+  /// холста ('1024x1024'), в resolutions НЕ попадают (читаются отдельно
+  /// в parseEntry как mediaParams['sizes'] -> ModelParameters.sizes ->
+  /// тело как 'size'). Тиры разрешения — supported_resolutions и
+  /// parameters.resolution.values.
   static ({
     List<String> aspectRatios,
     List<String> resolutions,
@@ -517,11 +533,7 @@ abstract final class RouterAiParser {
     try {
       // Основной формат RouterAI: плоские списки на верхнем уровне.
       aspectRatios = asStrList(m['supported_aspect_ratios']);
-      resolutions = asStrList(
-        asStrList(m['supported_image_sizes']).isNotEmpty
-            ? m['supported_image_sizes']
-            : m['supported_resolutions'],
-      );
+      resolutions = asStrList(m['supported_resolutions']);
       durations = asIntList(m['supported_durations']);
       qualities = asStrList(m['supported_qualities']);
       // Дополнительно принимаем блок parameters (как у Polza), если

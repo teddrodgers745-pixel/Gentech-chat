@@ -1,11 +1,17 @@
 // Copyright (c) 2026 Minkail. All rights reserved.
 
-// Частичное исправление: для изображений больше не формируется поле
-// resolution, а duration для видео передаётся строкой.
-// Полная фильтрация по схеме Polza и передача выбора из панели не исправлены:
-// для этого нужны исходники ActiveModelController, ModelCatalogAdapter,
-// ModelInfoResolver, ModelInfo, ModelParameters, места создания
-// GenerationRequest и пример parameters из каталога Polza.
+// A2-9: параметры доводятся до тела запроса ЧЕСТНО:
+//  - output_format/background создаются в теле, когда модель их
+//    объявляет (синхронизация выбора — из mediaParams каталога в
+//    ActiveModelController; ключи больше не «мёртвые»);
+//  - значение вне списка модели НЕ подменяется первым значением
+//    каталога — ключ не отправляется (модель использует собственный
+//    дефолт, A2-9-T-SWITCH);
+//  - фоллбэк без каталога не отправляет устаревшие значения другой
+//    модели (statics контроллера применяются только к той модели,
+//    которая последней разрешалась контроллером);
+//  - пиксельные размеры ('1024x1024') идут в 'size', а не в
+//    'resolution' (A2-9-T-SIZE); тир image_size — только 1K/2K/4K/512.
 
 import '../models/generation_schema.dart';
 import '../models/model_id_normalizer.dart';
@@ -18,8 +24,10 @@ import 'user_param_override_store.dart';
 
 /// Универсальные параметры генерации, собранные интерфейсом нейтрально:
 /// пропорция (`aspect_ratio` формата "16:9"), длительность (`duration` — int),
-/// разрешение (`resolution` — строка), размер холста, качество и seed
-/// (целое неотрицательное число; null — не задан).
+/// разрешение (`resolution` — строка-тир: '720p'/'1K'/'2K'...), размер холста
+/// (`size` — пиксели '1024x1024'), качество, seed (целое неотрицательное
+/// число; null — не задан), формат выходного файла (`output_format`) и фон
+/// (`background` — A2-9: создаются только когда модель их объявила).
 class UniversalParams {
   final String? aspectRatio;
   final int? duration;
@@ -31,6 +39,15 @@ class UniversalParams {
   /// 'seed' в payload не создаётся, дефолт не выдумывается).
   final int? seed;
 
+  /// A2-9-T-GIF: формат выходного файла (RouterAI `output_format`,
+  /// каталог: mediaParams['output_formats']); null — не задан (ключ в
+  /// тело не создаётся).
+  final String? outputFormat;
+
+  /// A2-9: фон (RouterAI `background`, каталог: mediaParams['backgrounds']);
+  /// null — не задан (ключ в тело не создаётся).
+  final String? background;
+
   const UniversalParams({
     this.aspectRatio,
     this.duration,
@@ -38,12 +55,18 @@ class UniversalParams {
     this.size,
     this.quality,
     this.seed,
+    this.outputFormat,
+    this.background,
   });
 
   /// Читает нейтральные параметры из сырой карты запроса (ключи
   /// [ParamKeys] и альтернативные имена ключей), подставляя выбранные в UI
   /// значения из [ActiveModelController] как фоллбэк, если поле не было
   /// передано в [raw].
+  ///
+  /// A2-9: фоллбэк контроллера безопасен только для той модели, которая
+  /// последней разрешалась контроллером — иначе статические выборы
+  /// принадлежат другой модели и в запрос не подставляются.
   factory UniversalParams.fromRaw(
     Map<String, dynamic> raw, {
     bool useControllerFallback = true,
@@ -54,10 +77,16 @@ class UniversalParams {
     final rawDuration = _int(
       raw[ParamKeys.duration] ?? raw['seconds'] ?? raw['duration_seconds'],
     );
-    final rawResolution = _string(
+    // A2-9-T-SIZE: пиксельный размер ('1024x1024'), пришедший под ключом
+    // resolution/image_resolution, — это size, а не resolution.
+    var rawResolution = _string(
       raw[ParamKeys.resolution] ?? raw['image_resolution'],
     );
-    final rawSize = _string(raw[ParamKeys.size]);
+    var rawSize = _string(raw[ParamKeys.size]);
+    if (rawResolution != null && _isPixelSize(rawResolution)) {
+      rawSize ??= rawResolution;
+      rawResolution = null;
+    }
     final rawQuality = _string(raw[ParamKeys.quality]);
     final rawSeed = _int(raw[ParamKeys.seed] ?? raw['seed']);
 
@@ -74,7 +103,10 @@ class UniversalParams {
           (useControllerFallback
               ? _string(ActiveModelController.selectedResolution)
               : null),
-      size: rawSize,
+      size: rawSize ??
+          (useControllerFallback
+              ? _string(ActiveModelController.selectedSize)
+              : null),
       quality: rawQuality ??
           (useControllerFallback
               ? _string(ActiveModelController.selectedQuality)
@@ -82,6 +114,14 @@ class UniversalParams {
       seed: rawSeed ??
           (useControllerFallback
               ? ActiveModelController.selectedSeed
+              : null),
+      outputFormat: _string(raw['output_format']) ??
+          (useControllerFallback
+              ? _string(ActiveModelController.selectedOutputFormat)
+              : null),
+      background: _string(raw['background']) ??
+          (useControllerFallback
+              ? _string(ActiveModelController.selectedBackground)
               : null),
     );
   }
@@ -113,6 +153,12 @@ class UniversalParams {
     }
     return null;
   }
+
+  /// A2-9-T-SIZE: пиксельный размер холста вида '1024x1024' / '768x1344'
+  /// (НЕ тир разрешения '720p'/'1K').
+  static bool _isPixelSize(String value) =>
+      RegExp(r'^\d+\s*[x×]\s*\d+$', caseSensitive: false)
+          .hasMatch(value.trim());
 }
 
 /// Нормализация параметров генерации под конкретную модель.
@@ -128,7 +174,15 @@ abstract final class ParameterTranslator {
     ModelInfo model,
   ) {
     final isVideo = _isVideoGenerator(model);
-    final enriched = _enrichRawWithSelected(rawParams, isVideo: isVideo);
+    // A2-9: статические выборы контроллера (selected*) применяются как
+    // фоллбэк только к той модели, которая последней разрешалась
+    // контроллером: устаревшие значения другой модели не подставляются.
+    final enriched = _enrichRawWithSelected(
+      rawParams,
+      isVideo: isVideo,
+      useControllerFallback:
+          ActiveModelController.fallbackSelectionsBelongTo(model.id),
+    );
     final schema = model.generationSchema;
     if (schema == null) {
       return _normalizeRawTypes(enriched, isImage: model.isImageGenerator);
@@ -141,8 +195,8 @@ abstract final class ParameterTranslator {
       PayloadStyle.standardFlat => _standardFlat(clean, model),
     };
     // Если схема отфильтровала явно выбранные пользователем параметры
-    // (aspect_ratio, duration, resolution, seed), сохраняем их в
-    // корректных типах.
+    // (aspect_ratio, duration, resolution, seed, output_format,
+    // background), сохраняем их в корректных типах.
     if (schema.payloadStyle == PayloadStyle.standardFlat) {
       final p = UniversalParams.fromRaw(enriched);
       if (p.aspectRatio != null && !result.containsKey(ParamKeys.aspectRatio)) {
@@ -161,6 +215,12 @@ abstract final class ParameterTranslator {
       if (p.seed != null && !result.containsKey(ParamKeys.seed)) {
         result[ParamKeys.seed] = p.seed!;
       }
+      if (p.outputFormat != null && !result.containsKey('output_format')) {
+        result['output_format'] = p.outputFormat!;
+      }
+      if (p.background != null && !result.containsKey('background')) {
+        result['background'] = p.background!;
+      }
     }
     return result;
   }
@@ -168,35 +228,77 @@ abstract final class ParameterTranslator {
   static Map<String, dynamic> _enrichRawWithSelected(
     Map<String, dynamic> rawParams, {
     required bool isVideo,
+    bool useControllerFallback = true,
   }) {
     final out = Map<String, dynamic>.of(rawParams);
     final ratio = UniversalParams._aspectRatio(
-      out[ParamKeys.aspectRatio] ?? ActiveModelController.selectedAspectRatio,
+      out[ParamKeys.aspectRatio] ??
+          (useControllerFallback
+              ? ActiveModelController.selectedAspectRatio
+              : null),
     );
     if (ratio != null) out[ParamKeys.aspectRatio] = ratio;
 
     final dur = UniversalParams._int(
       out[ParamKeys.duration] ??
-          (isVideo ? ActiveModelController.selectedDuration : null),
+          (isVideo && useControllerFallback
+              ? ActiveModelController.selectedDuration
+              : null),
     );
     if (dur != null) out[ParamKeys.duration] = dur;
 
-    final res = UniversalParams._string(
+    // A2-9-T-SIZE: пиксельный размер под ключом resolution — это size.
+    var res = UniversalParams._string(
       out[ParamKeys.resolution] ??
           out['image_resolution'] ??
-          ActiveModelController.selectedResolution,
+          (useControllerFallback
+              ? ActiveModelController.selectedResolution
+              : null),
     );
+    if (res != null && UniversalParams._isPixelSize(res)) {
+      out
+        ..remove(ParamKeys.resolution)
+        ..remove('image_resolution');
+      if (!out.containsKey(ParamKeys.size)) {
+        out[ParamKeys.size] = res;
+      }
+      res = null;
+    }
     if (res != null) out[ParamKeys.resolution] = res;
 
     final qual = UniversalParams._string(
-      out[ParamKeys.quality] ?? ActiveModelController.selectedQuality,
+      out[ParamKeys.quality] ??
+          (useControllerFallback
+              ? ActiveModelController.selectedQuality
+              : null),
     );
     if (qual != null) out[ParamKeys.quality] = qual;
+
+    // A2-9-T-GIF: output_format/background доходят до тела, когда заданы
+    // (выбор синхронизирован контроллером из каталога модели).
+    final of = UniversalParams._string(
+      out['output_format'] ??
+          (useControllerFallback
+              ? ActiveModelController.selectedOutputFormat
+              : null),
+    );
+    if (of != null) out['output_format'] = of;
+
+    final bg = UniversalParams._string(
+      out['background'] ??
+          (useControllerFallback
+              ? ActiveModelController.selectedBackground
+              : null),
+    );
+    if (bg != null) out['background'] = bg;
 
     // M1: seed — только явный выбор пользователя (лист параметров);
     // контроллер служит резервным источником того же выбора.
     final seed = UniversalParams._int(
-      out[ParamKeys.seed] ?? ActiveModelController.selectedSeed,
+      out[ParamKeys.seed] ??
+          (useControllerFallback
+              ? ActiveModelController.selectedSeed
+              : null),
     );
     if (seed != null) out[ParamKeys.seed] = seed;
     return out;
@@ -214,6 +316,8 @@ abstract final class ParameterTranslator {
     if (p.size != null) out[ParamKeys.size] = p.size!;
     if (p.quality != null) out[ParamKeys.quality] = p.quality!;
     if (p.seed != null) out[ParamKeys.seed] = p.seed!;
+    if (p.outputFormat != null) out['output_format'] = p.outputFormat!;
+    if (p.background != null) out['background'] = p.background!;
     return out;
   }
 
@@ -226,12 +330,6 @@ abstract final class ParameterTranslator {
   ///   2) сырой id без лишних пробелов;
   ///   3) короткий id без префикса провайдера
   ///      [ModelIdNormalizer.withoutProviderPrefix].
-  ///
-  /// Раньше транслятор читал override ТОЛЬКО по сырому modelId
-  /// (`ov.load(modelId)`): панель сохраняла override по нормализованному
-  /// id, при расхождении ключей (регистр, префикс models/, пробелы) load
-  /// возвращал null, mergedParamsFor содержал старый spec, и toVideoBody
-  /// МОЛЧА сбрасывал выбранную длительность на дефолт каталога.
   static Future<ModelParameters?> _loadUserOverrideFor(
     String modelId,
     UserParamOverrideStore ov,
@@ -267,8 +365,16 @@ abstract final class ParameterTranslator {
   /// Тело параметров REST-запроса генерации изображения.
   ///
   /// Поля, которых нет в схеме модели ([spec]), не отправляются.
-  /// Значения, которых нет в списке допустимых, заменяются на дефолт
-  /// (первый элемент каталога) — не первое попавшееся значение контроллера.
+  ///
+  /// A2-9-T-SWITCH: явно выбранное значение, НЕ входящее в список
+  /// допустимых модели, больше не подменяется первым значением каталога —
+  /// ключ не отправляется вовсе, модель использует собственный дефолт.
+  /// Когда выбор не сделан (null) — отправляется первое значение каталога
+  /// (это дефолт каталога, а не подмена чужого значения).
+  ///
+  /// A2-9-T-GIF: `output_format`/`background` создаются, когда заданы
+  /// (выбор синхронизируется контроллером ТОЛЬКО из mediaParams каталога).
+  ///
   /// Seed: приоритет — пользователь ([UniversalParams.seed]), фоллбэк —
   /// [ModelParameters.seed] из merged-спецификации (M2-flow); null —
   /// ключ 'seed' не создаётся, дефолт не выдумывается.
@@ -284,29 +390,32 @@ abstract final class ParameterTranslator {
 
     if (acceptsAspectRatio && spec.aspectRatios.isNotEmpty) {
       final raw = p.aspectRatio;
-      final chosen = (raw != null && spec.aspectRatios.contains(raw))
-          ? raw
-          : spec.aspectRatios.first;
-      out[ParamKeys.aspectRatio] = chosen;
+      if (raw == null || spec.aspectRatios.contains(raw)) {
+        out[ParamKeys.aspectRatio] = raw ?? spec.aspectRatios.first;
+      }
     }
 
     if (acceptsSize && spec.sizes.isNotEmpty) {
       final raw = p.size;
-      final chosen = (raw != null && spec.sizes.contains(raw))
-          ? raw
-          : spec.sizes.first;
-      out[ParamKeys.size] = chosen;
+      if (raw == null || spec.sizes.contains(raw)) {
+        out[ParamKeys.size] = raw ?? spec.sizes.first;
+      }
     }
 
     if (spec.resolutions.isNotEmpty) {
       final raw = p.resolution;
-      final chosen = (raw != null && spec.resolutions.contains(raw))
-          ? raw
-          : spec.resolutions.first;
-      out[ParamKeys.resolution] = chosen;
+      if (raw == null || spec.resolutions.contains(raw)) {
+        out[ParamKeys.resolution] = raw ?? spec.resolutions.first;
+      }
     }
 
     _addQuality(out, p, spec);
+
+    // A2-9-T-GIF: мёртвые ключи оживают — создаются ровно тогда, когда
+    // значение задано (панелью из каталога либо явным запросом).
+    if (p.outputFormat != null) out['output_format'] = p.outputFormat;
+    if (p.background != null) out['background'] = p.background;
+
     // M2-flow-catalog-chips-and-seed-restore: seed пользователя имеет
     // приоритет; если пользователь не задал — берём seed из
     // merged-спецификации (spec.seed, слитый _mergeFieldLevel из
@@ -323,7 +432,9 @@ abstract final class ParameterTranslator {
   ///
   /// Поля, которых нет в схеме модели, не отправляются; duration берётся
   /// из `defaultValue` каталога (у Seedance это 15), а не из первого
-  /// элемента списка. Seed: приоритет — пользователь ([UniversalParams.seed]),
+  /// элемента списка. A2-9-T-SWITCH: явно выбранное значение вне списка
+  /// модели не подменяется первым значением — ключ не отправляется.
+  /// Seed: приоритет — пользователь ([UniversalParams.seed]),
   /// фоллбэк — [ModelParameters.seed] из merged-спецификации (M2-flow).
   static Map<String, dynamic> toVideoBody(
     UniversalParams p,
@@ -337,18 +448,17 @@ abstract final class ParameterTranslator {
 
     if (acceptsAspectRatio && spec.aspectRatios.isNotEmpty) {
       final raw = p.aspectRatio;
-      final chosen = (raw != null && spec.aspectRatios.contains(raw))
-          ? raw
-          : spec.aspectRatios.first;
-      out[ParamKeys.aspectRatio] = chosen;
+      // A2-9-T-SWITCH: чужое значение не подменяется первым значением.
+      if (raw == null || spec.aspectRatios.contains(raw)) {
+        out[ParamKeys.aspectRatio] = raw ?? spec.aspectRatios.first;
+      }
     }
 
     if (acceptsSize && spec.sizes.isNotEmpty) {
       final raw = p.size;
-      final chosen = (raw != null && spec.sizes.contains(raw))
-          ? raw
-          : spec.sizes.first;
-      out[ParamKeys.size] = chosen;
+      if (raw == null || spec.sizes.contains(raw)) {
+        out[ParamKeys.size] = raw ?? spec.sizes.first;
+      }
     }
 
     final durationRange = spec.durations;
@@ -364,17 +474,17 @@ abstract final class ParameterTranslator {
 
     if (spec.resolutions.isNotEmpty) {
       final raw = p.resolution;
-      final chosen = (raw != null && spec.resolutions.contains(raw))
-          ? raw
-          : spec.resolutions.first;
-      out[ParamKeys.resolution] = chosen;
+      if (raw == null || spec.resolutions.contains(raw)) {
+        out[ParamKeys.resolution] = raw ?? spec.resolutions.first;
+      }
     }
 
     _addQuality(out, p, spec);
-    // M2-flow-catalog-chips-and-seed-restore: seed пользователя имеет
-    // приоритет; если пользователь не задал — берём seed из
-    // merged-спецификации (spec.seed, слитый _mergeFieldLevel из
-    // UserParamOverrideStore). Оба null — ключ не создаётся.
+
+    // A2-9-T-GIF: создаются только когда заданы.
+    if (p.outputFormat != null) out['output_format'] = p.outputFormat;
+    if (p.background != null) out['background'] = p.background;
+
     final seedChoice = p.seed ?? spec.seed;
     if (seedChoice != null) {
       out[ParamKeys.seed] = seedChoice;
@@ -408,7 +518,8 @@ abstract final class ParameterTranslator {
 
   /// Точка входа для исполнителей: собирает и приводит параметры
   /// `aspect_ratio` (String), `duration` (int), `resolution` (String),
-  /// `seed` (int — M1).
+  /// `size` (пиксели), `seed` (int — M1), `output_format`/`background`
+  /// (A2-9).
   static Future<Map<String, dynamic>> translateWithCatalog({
     required String modelId,
     required Map<String, dynamic> rawParams,
@@ -433,7 +544,18 @@ abstract final class ParameterTranslator {
     }
 
     final isHeuristicVid = ActiveModelController.isHeuristicVideo(modelId);
-    final p = UniversalParams.fromRaw(rawParams, useControllerFallback: true);
+    // A2-9: фоллбэк статических выборов контроллера применяется только
+    // когда они принадлежат ЭТОЙ модели. Для модели без каталога
+    // (spec == null) устаревшие значения другой модели/подключения не
+    // отправляются вовсе — только явно переданные в rawParams.
+    final allowControllerFallback =
+        spec != null &&
+        spec.hasAny &&
+        ActiveModelController.fallbackSelectionsBelongTo(modelId);
+    final p = UniversalParams.fromRaw(
+      rawParams,
+      useControllerFallback: allowControllerFallback,
+    );
 
     // G2/K1-media-references: референсные изображения — ДАННЫЕ запроса,
     // а не параметр генерации: они проходят через трансляцию как есть
@@ -463,6 +585,9 @@ abstract final class ParameterTranslator {
           !fb.containsKey('image_resolution')) {
         fb[ParamKeys.resolution] = p.resolution!;
       }
+      if (p.size != null && !fb.containsKey(ParamKeys.size)) {
+        fb[ParamKeys.size] = p.size!;
+      }
       if (p.quality != null && !fb.containsKey(ParamKeys.quality)) {
         fb[ParamKeys.quality] = p.quality!;
       }
@@ -470,6 +595,13 @@ abstract final class ParameterTranslator {
       // тела запроса как int.
       if (p.seed != null && !fb.containsKey(ParamKeys.seed)) {
         fb[ParamKeys.seed] = p.seed!;
+      }
+      // A2-9-T-GIF: output_format/background — только когда заданы.
+      if (p.outputFormat != null && !fb.containsKey('output_format')) {
+        fb['output_format'] = p.outputFormat!;
+      }
+      if (p.background != null && !fb.containsKey('background')) {
+        fb['background'] = p.background!;
       }
       if (refs != null) fb['images'] = refs;
       return fb;
@@ -591,7 +723,7 @@ abstract final class ParameterTranslator {
   /// живым каталогом RouterAI: supported_parameters включает
   /// `input_references`). seed передаётся строго int; строки '4'
   /// нормализуются. `output_format`/`background` добавляются только
-  /// если модель их объявила в translated.
+  /// если модель их объявила в translated (A2-9-T-GIF).
   static Map<String, dynamic> toRouterAiImageBody(
     String model,
     String prompt,
@@ -841,8 +973,11 @@ abstract final class ParameterTranslator {
   }
 
   /// Качество: только если модель его перечисляет.
-  /// Если `p.quality` не входит в список — берём первый допустимый
-  /// (дефолт определяется значением каталога, а не контроллером).
+  ///
+  /// A2-9-T-SWITCH: явно выбранное значение вне списка модели НЕ
+  /// подменяется первым значением каталога — ключ не отправляется
+  /// (модель использует собственный дефолт). Когда выбор не сделан —
+  /// отправляется первое значение каталога (дефолт каталога).
   static void _addQuality(
     Map<String, dynamic> out,
     UniversalParams p,
@@ -850,10 +985,9 @@ abstract final class ParameterTranslator {
   ) {
     if (spec.qualities.isEmpty) return;
     final raw = p.quality;
-    final chosen = (raw != null && spec.qualities.contains(raw))
-        ? raw
-        : spec.qualities.first;
-    out[ParamKeys.quality] = chosen;
+    if (raw == null || spec.qualities.contains(raw)) {
+      out[ParamKeys.quality] = raw ?? spec.qualities.first;
+    }
   }
 
   // ---------- стили payload (прежний путь по GenerationSchema) ----------

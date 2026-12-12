@@ -784,10 +784,19 @@ class ChatService {
     return s;
   }
 
+  /// A2-9 (IM1-8): `image_config.image_size` принимает ТОЛЬКО тиры
+  /// '1K'/'2K'/'4K'/'512'. Пиксельные размеры ('1024x1024') и прочие
+  /// строки в image_size не попадают — пиксели идут в 'size', а не в
+  /// image_size (A2-9-T-SIZE).
+  static bool _isImageConfigSizeTier(String value) {
+    final t = value.trim().toUpperCase();
+    return t == '1K' || t == '2K' || t == '4K' || t == '512';
+  }
+
   /// Эффективный режим поиска с учётом возможностей модели:
   /// «нативный» у модели БЕЗ нативного поиска переводится в «провайдер» —
   /// серверный инструмент поиска даёт реальные источники и не даёт
-  /// модели выдумывать ссылки. Остальные режимы — как выбрано.
+  /// модели выдумывать ссылки. Остальные режимы — как выбран.
   ///
   /// L5-routerai-search-modes: то же правило применено к RouterAI —
   /// как в фиксе Polza. Модель без нативного поиска (например
@@ -1395,6 +1404,12 @@ class ChatService {
       // ниже, в _materializeChatImage. Проверка RouterAI — по адресу
       // (isRouterAiConn): старый адаптер отвечает 'polza' и для
       // routerai.ru, поэтому полагаться на него нельзя.
+      //
+      // A2-9 (IM1-8): image_config.image_size — ТОЛЬКО тиры
+      // '1K'/'2K'/'4K'/'512'. Застоявшееся/чужое значение
+      // selectedResolution (пиксели '1024x1024', '720p' и т.п.) в
+      // image_size не подставляется — поле не создаётся, модель
+      // использует собственный дефолт (без молчаливой подмены).
       if (isRouterAiConn && _chatImageOutputEnabled(base, model)) {
         bodyMap['modalities'] = <String>['image', 'text'];
         final cfg = <String, dynamic>{};
@@ -1403,7 +1418,9 @@ class ChatService {
         if (ratio != null) cfg['aspect_ratio'] = ratio;
         final imageSize =
             _plainString(ActiveModelController.selectedResolution);
-        if (imageSize != null) cfg['image_size'] = imageSize;
+        if (imageSize != null && _isImageConfigSizeTier(imageSize)) {
+          cfg['image_size'] = imageSize;
+        }
         if (cfg.isNotEmpty) bodyMap['image_config'] = cfg;
       }
 
@@ -2138,7 +2155,7 @@ class ChatService {
 
   /// Разбор citations/annotations (плоских и вложенных url_citation).
   /// Делегируем в [SearchSourceParser] — единая логика для
-  /// Polza (provider/modelAsTool), для обычных ответов и для ответов
+  /// Polza (provider/modelAsTool), для обычных ответов чата и для ответов
   /// RouterAI (annotations[].url_citation — формат совпадает).
   static List<String> _sourcesFrom(Object? raw) {
     return SearchSourceParser.extractFromMap(raw);
