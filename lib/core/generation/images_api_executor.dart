@@ -937,6 +937,15 @@ class ImagesApiExecutor extends GenerationExecutor {
   static String? extractAsyncJobIdForTest(String body) =>
       _extractAsyncJobId(body);
 
+  /// A2-11-fix: второй тестовый хук, который вызывает тест
+  /// (test/a2_11_errors_repeats_test.dart — проверка терминального
+  /// статуса 'failed'); алиас [extractAsyncJobIdForTest]. Сигнатура
+  /// совпадает с приватным [_extractAsyncJobId] — приём статусов
+  /// проверяется напрямую.
+  @visibleForTesting
+  static String? extractAsyncJobIdTest(String body) =>
+      _extractAsyncJobId(body);
+
   /// A2-8-T-REFS: референсы запроса. Приоритет — готовые data-URI
   /// ('images'); иначе локальные пути ('images_paths') перекодируются
   /// в data-URI (GIF — первым кадром). Пустой список — референсов нет
