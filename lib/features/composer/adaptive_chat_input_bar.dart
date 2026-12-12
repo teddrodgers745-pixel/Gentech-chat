@@ -107,6 +107,13 @@ import 'modes/image_gen_mode.dart';
 ///    «Видео»/«Изображение» 15 -> 18 (pending-карточка в чате —
 ///    18 -> 24, см. message_view.dart).
 ///
+/// A2-12-chips-typing-rows: коллапс при наборе — не «узкая полоска»
+/// в один ряд, а 2 полных ряда чипсов + край третьего (подсказка
+/// скролла): [kChipsCollapsedHeight] 44 -> 76. Панель по-прежнему
+/// не превышает [kPanelMaxHeight] ни в одном состоянии (с полосой
+/// референсов кап чипсов уменьшается), прокрутка чипсов при наборе
+/// не снимает фокус — работает как в L7, не трогается.
+///
 /// L7-fix-runtests (лог CI run 47948103325, шаг Run tests): область
 /// чипсов первоначально строилась на SingleChildScrollView — и в
 /// дереве медиа-композера появился ВТОРОЙ виджет этого типа (первый —
@@ -130,11 +137,19 @@ class AdaptiveChatInputBar extends StatefulWidget {
   ///   (поле в фокусе, клавиатура открыта): панель сворачивается
   ///   сильнее, чат остаётся виден, чипсы продолжают листаться БЕЗ
   ///   выхода из набора текста (прокрутка не снимает фокус).
+  ///   A2-12-chips-typing-rows: 76 — это 2 полных ряда чипсов
+  ///   (чип ≈ 29px + runSpacing 6) + край третьего ряда — подсказка,
+  ///   что чипсы листаются свайпом; при этом панель остаётся
+  ///   в пределах [kPanelMaxHeight] (при полосе референсов кап чипсов
+  ///   уменьшается).
   /// - [kPanelMaxHeight] — суммарный кап панели (поле + чипсы + кнопки):
   ///   держится по построению, в том числе с полосой референсов
   ///   (кап чипсов в этом случае уменьшается).
   static const double kChipsMaxHeight = 132;
-  static const double kChipsCollapsedHeight = 44;
+
+  /// A2-12-chips-typing-rows: 44 было ≈ 1,5 ряда — «узкая полоска»
+  /// при наборе; 76 = 2 полных ряда + край третьего (подсказка скролла).
+  static const double kChipsCollapsedHeight = 76;
   static const double kPanelMaxHeight = 340;
 
   final ModelConfig config;
@@ -1461,6 +1476,10 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
   /// L7-composer-chips-icons: область чипсов внутри капа высоты с
   /// вертикальной прокруткой; при наборе текста (фокус поля) область
   /// сворачивается сильнее, прокрутка не снимает фокус.
+  ///
+  /// A2-12-chips-typing-rows: коллапс при наборе — 76 (2 полных ряда
+  /// чипсов + край третьего ряда, подсказка скролла), а не узкая
+  /// полоска в один ряд. Панель по-прежнему <= [kPanelMaxHeight].
   Widget _buildMediaComposer(BuildContext context, {required bool isVideo}) {
     return ListenableBuilder(
       listenable: settings,
