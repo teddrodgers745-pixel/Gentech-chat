@@ -106,8 +106,7 @@
 //     несуществующий член базового класса. Аннотация снята, метод
 //     оставлен: если член интерфейса существует с этой сигнатурой, он
 //     по-прежнему неявно переопределяется (поведение то же); если не
-//     существует — это собственный метод фейка, вызовы из тестируемого
-//     пути не идут.
+//     существует — вызовов из тестируемого пути нет.
 // Сам тест и проверяемое поведение не изменились.
 //
 // L3-fix-runtests (лог CI run 47701349551, шаг 10 Run tests:
@@ -128,8 +127,8 @@
 //     798px при доступных 598px.
 //  2) L3-T-VIDEO-LOADS (UI) — тот же виджет и та же фикстура, те же
 //     причины (второе падение счетчика «-2»).
-// Обе причины — тестовое окружение, а не продакшен: у реальной платформы
-// размер в событии initialized приходит ВСЕГДА, а вне заглушенного HTTP
+// Обе причины — тестовое окружение, а не продакшен: у реальной
+// платформы размер в событии initialized приходит ВСЕГДА, а вне заглушенного HTTP
 // шрифт скачивается штатно. Фикс: а) фейк отдаёт size: Size(1920, 1080)
 // в событии initialized — детерминированные 16:9, как у реальной
 // платформы; б) GoogleFonts.config.allowRuntimeFetching = false в
@@ -210,6 +209,16 @@
 // своими фейками) нет. pumpWidget(SizedBox.shrink) в teardown сохранён:
 // он снимает дерево и отменяет таймеры карточки при живом фейке.
 // Проверяемые утверждения не ослаблены, продакшен не менялся.
+//
+// A2-10: медиа-стоимость RouterAI — валюта. usage медиа-ответов
+// RouterAI сообщает cost БЕЗ валюты (все цены — в рублях, R-COST-1).
+// Исполнители передают providerCurrency: 'RUB' в MessageCost.fromUsage
+// (создание RouterAI-задачи, опрос статуса, синхронный /images), поэтому:
+//  - фактическая стоимость под медиа показывает «1,875 ₽» (символ ₽
+//    появляется; факт — без «≈» и с полной точностью);
+//  - итог чата (Chat.totalCost через _addKnownRub, который принимает
+//    только RUB) включает медиа-суммы RouterAI;
+//  - оценка каталога той же суммы выглядит единообразно: «≈ 1,88 ₽».
 
 import 'dart:async';
 import 'dart:convert';
@@ -237,6 +246,8 @@ import '../lib/core/generation/generation_request.dart';
 import '../lib/core/generation/images_api_executor.dart';
 // ignore: avoid_relative_lib_imports
 import '../lib/core/generation/parameter_translator.dart';
+// ignore: avoid_relative_lib_imports
+import '../lib/core/models/cost_estimate.dart';
 // ignore: avoid_relative_lib_imports
 import '../lib/services/chat_service.dart';
 // ignore: avoid_relative_lib_imports
@@ -654,6 +665,118 @@ void main() {
     expect(deltas.last.content, contains('![изображение](file://'));
   });
 
+  test('A2-10-T-RUB: медиа RouterAI с usage.cost получают валюту RUB — '
+      'formatted показывает «1,875 ₽» (факт без «≈»), итог чата включает '
+      'медиа-суммы через MessageCost.currency == RUB', () async {
+    // A2-10-T-FMT: оценка каталога той же суммы — «≈ 1,88 ₽»
+    // (два знака и «≈»), факт — «1,875 ₽» (полная точность, без «≈»).
+    final estimate = CostEstimator.estimate(
+      modelId: 'bytedance/seedance-2.0',
+      prompt: 'a2-10',
+      mediaParams: <String, dynamic>{
+        'video_pricing_raw': <dynamic>[
+          <String, dynamic>{
+            'unit': 'second',
+            'variant': null,
+            'price': 0.46875,
+          },
+        ],
+        'resolution_default': '1K',
+      },
+      durationSeconds: 4,
+      hasVideo: true,
+    );
+    expect(estimate.isKnown, isTrue);
+    expect(estimate.currency, 'RUB');
+    expect(estimate.formatted, '≈ 1,88 ₽');
+
+    // 1) Синхронная картинка RouterAI: usage {cost: 1.875} без валюты.
+    _handler = (req) async {
+      final path = Uri.parse(req.url).path;
+      if (req.method == 'POST' && path.endsWith('/images')) {
+        return _StubReply(
+          200,
+          jsonEncode(<String, dynamic>{
+            'data': <Map<String, dynamic>>[
+              <String, dynamic>{'b64_json': base64Encode(_pngBytes)},
+            ],
+            'usage': <String, dynamic>{'cost': 1.875},
+          }),
+        );
+      }
+      return _StubReply(404, '{}');
+    };
+    final imageEvents = await _drain(
+      ImagesApiExecutor(aspectRatio: '1:1').run(
+        const GenerationRequest(
+          baseUrl: 'https://routerai.ru/api/v1',
+          apiKey: 'test-key',
+          model: 'recraft/recraft-v4-pro',
+          messages: <Map<String, dynamic>>[
+            <String, dynamic>{'role': 'user', 'content': 'a2-10 image'},
+          ],
+          parameters: <String, dynamic>{},
+          stream: false,
+        ),
+      ),
+    );
+    expect(imageEvents.whereType<GenerationFailure>(), isEmpty);
+    final imgDone = imageEvents.whereType<GenCompleted>().single;
+    expect(imgDone.cost, isNotNull);
+    expect(imgDone.cost!.currency, 'RUB',
+        reason: 'A2-10: подключение RouterAI знает, что цена в рублях');
+    expect(imgDone.cost!.cost, 1.875);
+    // A2-10-T-FMT: факт сохраняет полную точность и НЕ несёт «≈».
+    expect(imgDone.cost!.formatted, '1,875 ₽');
+
+    // 2) Видео RouterAI: usage приходит в completed-ответе опроса.
+    _handler = (req) async {
+      final path = Uri.parse(req.url).path;
+      if (req.method == 'POST' && path.endsWith('/videos')) {
+        return _StubReply(
+          202,
+          jsonEncode(<String, dynamic>{
+            'id': 'job_a2_10_rub',
+            'status': 'pending',
+          }),
+        );
+      }
+      if (req.method == 'GET' && path.endsWith('/videos/job_a2_10_rub')) {
+        return _StubReply(
+          200,
+          jsonEncode(<String, dynamic>{
+            'id': 'job_a2_10_rub',
+            'status': 'completed',
+            'progress': 100,
+            'url': 'https://cdn.example.com/a2_10_rub.mp4',
+            'usage': <String, dynamic>{'cost': 1.875},
+          }),
+        );
+      }
+      return _StubReply(404, '{}');
+    };
+    final videoEvents = await _drain(
+      AsyncJobExecutor().run(
+        const GenerationRequest(
+          baseUrl: 'https://routerai.ru/api/v1',
+          apiKey: 'test-key',
+          model: 'bytedance/seedance-2.0',
+          messages: <Map<String, dynamic>>[
+            <String, dynamic>{'role': 'user', 'content': 'a2-10 video'},
+          ],
+          stream: false,
+        ),
+      ),
+    );
+    expect(videoEvents.whereType<GenerationFailure>(), isEmpty);
+    final vidDone = videoEvents.whereType<GenCompleted>().single;
+    expect(vidDone.cost, isNotNull);
+    expect(vidDone.cost!.currency, 'RUB',
+        reason: 'A2-10: опрос RouterAI получает валюту RUB от подключения');
+    expect(vidDone.cost!.cost, 1.875);
+    expect(vidDone.cost!.formatted, '1,875 ₽');
+  });
+
   test('R-MEDIA-1-T-CHAT-IMAGE: modalities ["image","text"], картинки из '
       'message.images и delta.images отображаются при content: null',
       () async {
@@ -820,7 +943,9 @@ void main() {
 
     // Создание: ровно один POST строго на /videos (без перебора /media
     // и /videos/generations).
-    final posts = _sent.where((r) => r.method == 'POST').toList();
+    final posts = _sent
+        .where((r) => r.method == 'POST')
+        .toList();
     expect(posts, hasLength(1));
     expect(Uri.parse(posts.single.url).path, endsWith('/api/v1/videos'));
 
@@ -1059,7 +1184,11 @@ void main() {
     expect(posts, hasLength(1));
     final gets = _sent.where((r) => r.method == 'GET').toList();
     expect(gets, hasLength(1));
-    expect(Uri.parse(gets.single.url).path.endsWith('/videos/job_a2_direct/content'), isTrue);
+    expect(
+      Uri.parse(gets.single.url).path
+          .endsWith('/videos/job_a2_direct/content'),
+      isTrue,
+    );
     expect(
       Uri.parse(gets.single.url).path.endsWith('/videos/job_a2_direct'),
       isFalse,

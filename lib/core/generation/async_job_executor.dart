@@ -181,6 +181,16 @@ class _CreateResult {
 /// Ошибка скачивания несёт не только стадию «загрузка файла», но и
 /// реальную причину (нет ответа / 200 с не-видео телом / пустое тело /
 /// превышение лимита) — в текст ошибки, debugSnippets и JSONL-журнал.
+///
+/// A2-10: медиа-стоимость RouterAI — валюта. RouterAI не передаёт
+/// валюту в usage (все цены — в рублях, R-COST-1), поэтому слой,
+/// знающий подключение, передаёт providerCurrency: 'RUB' в
+/// MessageCost.fromUsage — и в ответе создания, и в ответе опроса
+/// статуса. Подстановка применяется ТОЛЬКО когда usage сам не сообщил
+/// ни cost_rub, ни currency: Polza (cost_rub) и другие провайдеры не
+/// затронуты. Благодаря штампу RUB фактическая стоимость под медиа
+/// показывает «1,875 ₽», а итог чата (Chat.totalCost через
+/// _addKnownRub) включает медиа-суммы RouterAI.
 class AsyncJobExecutor extends GenerationExecutor {
   static const Duration _pollInterval = Duration(seconds: 5);
   static const int _maxAttempts = 150;
@@ -1005,6 +1015,7 @@ class AsyncJobExecutor extends GenerationExecutor {
       // не теряются молча — в лог и в сниппеты.
       _handleWarnings(json, phase: 'create');
       // J1-media-cost: usage в ответе создания (мгновенная генерация).
+      // Polza-usage несёт cost_rub — валюта RUB определяется им сам.
       final createCost =
           MessageCost.fromUsage(MessageCost.findUsageIn(json));
       final status = (_findStatus(json, 0) ?? '').trim().toLowerCase();
@@ -1112,7 +1123,12 @@ class AsyncJobExecutor extends GenerationExecutor {
     // A5-media-warnings: предупреждения провайдера не теряются молча.
     _handleWarnings(json, phase: 'create');
     // J1-media-cost: usage в ответе создания (мгновенная генерация).
-    final createCost = MessageCost.fromUsage(MessageCost.findUsageIn(json));
+    // A2-10: RouterAI не передаёт валюту в usage — известное
+    // подключение передаёт RUB (все цены RouterAI в рублях, R-COST-1).
+    final createCost = MessageCost.fromUsage(
+      MessageCost.findUsageIn(json),
+      providerCurrency: 'RUB',
+    );
     final status = (_findStatus(json, 0) ?? '').trim().toLowerCase();
     if (_failedStatuses.contains(status)) {
       throw UnknownGenError(details: _pollErrorText(json));
@@ -1265,6 +1281,11 @@ class AsyncJobExecutor extends GenerationExecutor {
           attempt,
           fallbackContentUrl:
               isRouterAi ? '$base/videos/$jobId/content?index=0' : '',
+          // A2-10: usage RouterAI не сообщает валюту — известное
+          // подключение передаёт RUB (все цены RouterAI в рублях,
+          // R-COST-1). Polza-usage несёт cost_rub — валюта RUB
+          // определяется им сам, подстановка не применяется.
+          providerCurrency: isRouterAi ? 'RUB' : '',
         );
       }
       if (code == 429 || code == 408 || code >= 500) {
@@ -1298,6 +1319,7 @@ class AsyncJobExecutor extends GenerationExecutor {
     DateTime createdAt,
     int attempt, {
     String fallbackContentUrl = '',
+    String providerCurrency = '',
   }) {
     Object? json;
     try {
@@ -1318,8 +1340,13 @@ class AsyncJobExecutor extends GenerationExecutor {
 
     // J1-media-cost: usage готовой задачи (cost_rub/cost,
     // input_tokens/output_tokens) разбирается в MessageCost.
-    final usageCost =
-        MessageCost.fromUsage(MessageCost.findUsageIn(json));
+    // A2-10: [providerCurrency] — валюта подключения ('RUB' для
+    // RouterAI), применяется только когда usage сам не сообщил
+    // cost_rub/currency.
+    final usageCost = MessageCost.fromUsage(
+      MessageCost.findUsageIn(json),
+      providerCurrency: providerCurrency.isEmpty ? null : providerCurrency,
+    );
 
     if (_failedStatuses.contains(status)) {
       return _PollResult(

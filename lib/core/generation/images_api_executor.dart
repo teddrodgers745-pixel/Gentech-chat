@@ -127,6 +127,13 @@ class _ImagePollState {
 ///    (id `chatcmpl-…`) возвращается в чат как текст — бессмысленный
 ///    опрос GET /media/chatcmpl-… не начинается (раньше приводил к
 ///    ошибке «Модель не найдена» по 404).
+///
+/// A2-10: медиа-стоимость RouterAI — валюта. Синхронный POST /images и
+/// опрос media-задач получают usage.cost БЕЗ валюты (все цены RouterAI —
+/// в рублях, R-COST-1), поэтому слой, знающий подключение, передаёт
+/// providerCurrency: 'RUB' в MessageCost.fromUsage. Подстановка
+/// применяется ТОЛЬКО когда usage сам не сообщил ни cost_rub, ни
+/// currency: Polza (cost_rub) и другие провайдеры не затронуты.
 class ImagesApiExecutor extends GenerationExecutor {
   /// Выбранная пропорция изображения ('1:1', '16:9', '9:16').
   final String aspectRatio;
@@ -385,7 +392,15 @@ class ImagesApiExecutor extends GenerationExecutor {
         _logWarningsFromBody(body);
         // J1-media-cost: usage может прийти уже в ответе создания
         // (мгновенная генерация без задачи).
-        usageCost = _usageFromBody(body);
+        // A2-10: синхронный RouterAI /images сообщает cost БЕЗ валюты —
+        // подключение передаёт RUB (все цены RouterAI в рублях,
+        // R-COST-1). Подстановка применяется только когда usage сам
+        // не сообщил cost_rub/currency.
+        usageCost = _usageFromBody(
+          body,
+          providerCurrency:
+              base.toLowerCase().contains('routerai.ru') ? 'RUB' : null,
+        );
         sources = _extractImageSourcesFromResponse(body);
         if (sources.isEmpty) {
           // A2-8-T-TEXT: текстовый ответ диалоговой image-модели
@@ -696,7 +711,14 @@ class ImagesApiExecutor extends GenerationExecutor {
     // проигнорирован») — в отладочный лог.
     _logWarnings(json);
     // J1-media-cost: usage задачи (cost_rub/cost, токены) — в MessageCost.
-    final usageCost = MessageCost.fromUsage(MessageCost.findUsageIn(json));
+    // A2-10: usage RouterAI не сообщает валюту — известное подключение
+    // передаёт RUB (все цены RouterAI в рублях, R-COST-1). Подстановка
+    // применяется только когда usage сам не сообщил cost_rub/currency.
+    final usageCost = MessageCost.fromUsage(
+      MessageCost.findUsageIn(json),
+      providerCurrency:
+          base.toLowerCase().contains('routerai.ru') ? 'RUB' : null,
+    );
     final status = (json['status'] ?? json['state'] ?? '')
         .toString()
         .trim()
@@ -738,9 +760,18 @@ class ImagesApiExecutor extends GenerationExecutor {
 
   /// Стоимость из usage в теле ответа провайдера; null — usage нет
   /// либо тело не разбирается (J1-media-cost).
-  static MessageCost? _usageFromBody(String body) {
+  ///
+  /// A2-10: [providerCurrency] — валюта подключения, штампуется, когда
+  /// usage не сообщает её сам (RouterAI — 'RUB', R-COST-1).
+  static MessageCost? _usageFromBody(
+    String body, {
+    String? providerCurrency,
+  }) {
     try {
-      return MessageCost.fromUsage(MessageCost.findUsageIn(jsonDecode(body)));
+      return MessageCost.fromUsage(
+        MessageCost.findUsageIn(jsonDecode(body)),
+        providerCurrency: providerCurrency,
+      );
     } catch (_) {
       return null;
     }
