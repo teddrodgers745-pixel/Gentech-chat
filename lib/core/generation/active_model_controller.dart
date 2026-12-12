@@ -87,7 +87,12 @@ import 'user_param_override_store.dart';
 ///    размеры холста), output_format и background (только когда
 ///    каталог модели их объявил, A2-9-T-GIF);
 ///  - [fallbackSelectionsBelongTo] — защита транслятора от отправки
-///    устаревших значений другой модели (A2-9-T-SWITCH).
+///    устаревших значений другой модели (A2-9-T-SWITCH);
+///  - A2-9-heal1: [fallbackSelectionsBelongTo] при НЕОПРЕДЕЛЁННОЙ
+///    принадлежности (контроллер ещё не разрешал ни одной модели)
+///    возвращает true — «чужих» устаревших значений существовать не
+///    может, фоллбэк выборов панели работает прежним контрактом для
+///    модели без каталога (V7-T-DUR-CHIP).
 class ActiveModelController extends ChangeNotifier {
   /// [SearchCapabilityResolver] пробрасывается снаружи (main.dart /
   /// место создания контроллера); по умолчанию — статический резолвер.
@@ -199,7 +204,7 @@ class ActiveModelController extends ChangeNotifier {
   ///
   /// Вызывается из [ChatService] через [ChatService.reasoningDefaultProbe]
   /// при построении payload reasoning для mandatory-моделей: пропуск блока
-  /// reasoning недопустим, вместо none/off подставляется default_effort каталога.
+  /// reasoning недопустим, вместо none/off подставляется дефолт каталога.
   /// '' — дефолт неизвестен (уровней у модели нет).
   static String _probeReasoningDefault(String model) {
     final active = _activeReasoningNorm;
@@ -219,18 +224,32 @@ class ActiveModelController extends ChangeNotifier {
   /// (selectedAspectRatio, selectedDuration, ..., selectedSeed,
   /// selectedOutputFormat, selectedBackground) к модели [modelId].
   ///
-  /// true — модель [modelId] последней разрешалась контроллером
-  /// (совпадение по сырому id, нормализованному id или короткому id без
-  /// префикса провайдера); её выборы можно применять как фоллбэк.
-  /// false — выборы принадлежат другой модели/подключению: транслятор
-  /// НЕ подставляет их (устаревшие значения другой модели не отправляются).
+  /// true — выборы можно применять как фоллбэк для [modelId]:
+  ///  - модель [modelId] последней разрешалась контроллером
+  ///    (совпадение по сырому id, нормализованному id или короткому id
+  ///    без префикса провайдера), ЛИБО
+  ///  - A2-9-heal1: принадлежность НЕ ОПРЕДЕЛЕНА — контроллер ещё не
+  ///    разрешал ни одной модели ([_activeReasoningNorm] пуст), поэтому
+  ///    устаревших значений ДРУГОЙ модели существовать не может, и
+  ///    работает прежний контракт «выбор панели — резервный источник
+  ///    транслятора» (иначе тап по чипсу длительности не доходил до
+  ///    тела POST /v1/media для модели без каталога — V7-T-DUR-CHIP).
+  ///
+  /// false — выборы принадлежат другой модели/подключению (принадлежность
+  /// известна и указывает не на [modelId]): транслятор НЕ подставляет их
+  /// (устаревшие значения другой модели не отправляются).
   static bool fallbackSelectionsBelongTo(String modelId) {
     final raw = modelId.trim();
     if (raw.isEmpty) return false;
     final lastRaw = _lastResolvedRawId;
     if (lastRaw != null && lastRaw.isNotEmpty && lastRaw == raw) return true;
     final activeNorm = _activeReasoningNorm;
-    if (activeNorm == null || activeNorm.isEmpty) return false;
+    if (activeNorm == null || activeNorm.isEmpty) {
+      // A2-9-heal1: принадлежность не определена (контроллер ещё не
+      // разрешал ни одной модели) — «чужих» устаревших выборов быть
+      // не может, фоллбэк разрешён прежним контрактом (V7-T-DUR-CHIP).
+      return true;
+    }
     final norm = ModelIdNormalizer.normalize(raw);
     if (norm.isNotEmpty && norm == activeNorm) return true;
     final shortActive = ModelIdNormalizer.withoutProviderPrefix(activeNorm);
@@ -500,7 +519,7 @@ class ActiveModelController extends ChangeNotifier {
     _lastResolvedRawId = null;
   }
 
-  /// A2-9-T-SIZE: тестовый доступ к [._paramsFromCatalog] — проверка
+  /// A2-9-T-SIZE: тестовый доступ к [_paramsFromCatalog] — проверка
   /// пути mediaParams каталога -> ModelParameters (sizes -> size).
   @visibleForTesting
   static ModelParameters? paramsFromCatalogForTest(CatalogEntry entry) =>
@@ -1077,7 +1096,8 @@ class ActiveModelController extends ChangeNotifier {
     String? typeOverride;
     try {
       typeOverride =
-          await ModelTypeOverrideStore.instance.loadOverride(modelId);
+          await ModelTypeOverrideStore
+.instance.loadOverride(modelId);
       if (typeOverride == null && norm.isNotEmpty && norm != modelId.trim()) {
         typeOverride =
             await ModelTypeOverrideStore.instance.loadOverride(norm);

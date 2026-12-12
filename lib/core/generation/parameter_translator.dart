@@ -544,13 +544,15 @@ abstract final class ParameterTranslator {
     }
 
     final isHeuristicVid = ActiveModelController.isHeuristicVideo(modelId);
-    // A2-9: фоллбэк статических выборов контроллера применяется только
-    // когда они принадлежат ЭТОЙ модели. Для модели без каталога
-    // (spec == null) устаревшие значения другой модели/подключения не
-    // отправляются вовсе — только явно переданные в rawParams.
+    // A2-9-heal1: фоллбэк статических выборов контроллера применяется,
+    // когда выборы принадлежат ЭТОЙ модели (fallbackSelectionsBelongTo:
+    // совпадение id, либо принадлежность не определена — контроллер ещё
+    // не разрешал ни одной модели, «чужих» значений быть не может).
+    // Ограничение A2-9 «spec != null && spec.hasAny» снято: оно ломало
+    // документированный резервный канал «выбор панели -> тело запроса»
+    // для модели без каталога — тап по чипсу длительности не доходил до
+    // тела POST /v1/media (V7-T-DUR-CHIP, регрессия A2-9).
     final allowControllerFallback =
-        spec != null &&
-        spec.hasAny &&
         ActiveModelController.fallbackSelectionsBelongTo(modelId);
     final p = UniversalParams.fromRaw(
       rawParams,
