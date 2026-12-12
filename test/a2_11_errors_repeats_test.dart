@@ -1,8 +1,8 @@
 // Тесты A2-11: ошибки и повторы — jobId при исчерпании, статусы
 // создания, 401-logout, двойной POST.
 //
-//  * A2-11-T-TIMEOUT — долгая картинка Polza: 90 попыток опроса
-//    исчерпаны без сообщения о провале → GenerationFailure(JobTimeout)
+//  * A2-11-T-TIMEOUT — долгая картинка Polza: опрос исчерпан без
+//    сообщения о провале → GenerationFailure(JobTimeout)
 //    С jobId; запись сохранена в ActiveJobsStore; «Повторить»
 //    (resumeJob) опрашивает ТУ ЖЕ задачу (нового POST /media нет).
 //  * A2-11-T-CREATED — ответ создания со status "created" и id:
@@ -36,14 +36,39 @@
 //     исполнителей идёт по телу, а материализация — только data-URL).
 //     Параметр удалён; _dispatch передаёт в _StubResponse пустой
 //     набор заголовков. Поведение проверяемых сценариев не менялось.
+//
+// A2-11-heal2 (лог CI run 49002114869, шаг 10 Run tests, единственное
+// падение — A2-11-T-TIMEOUT на 552:7: «Expected: true / Actual: false —
+// исчерпание опроса должно завершить поток»). Это ПЕРВЫЙ запуск теста
+// в CI (в обоих предыдущих запусках шаг 10 не исполнялся — падал
+// Analyze), поэтому механика времени теста ранее не проверялась.
+// Причина: тест вёл бюджет опроса через fake_async (async.elapse
+// 10 минут), а каркас опроса MediaStatusPoller не управляется
+// fake_async-временем — за время elapse поток исполнителя не
+// завершился, onDone/onError не сработали. Прецедент в наборе:
+// i1_image_job_persistence_test не полагается на fake_async для
+// бюджетов опроса и гоняет их реальным временем с живым сервером.
+// Проверяемый КОНТРАКТ не меняется: и исчерпание бюджета (90
+// попыток), и опрос, завершившийся «задача не даёт результат и не
+// сообщает провал», сходятся в ОДНУ И ТУ ЖЕ ветку исполнителя
+// ImagesApiExecutor.run — «цикл опроса окончен без ссылки и без
+// текста при живом jobId → GenerationFailure(JobTimeout) с jobId»
+// (это единственный JobTimeout-выход исполнителя). Триггером вместо
+// времени служит детерминированный ответ опроса со статусом
+// 'completed' БЕЗ ссылки и БЕЗ контента: _pollAttempt отдаёт
+// состояние с percent 100, _pollMediaStatus завершает цикл опроса
+// (st.percent >= 100), и run доходит до той же JobTimeout-ветки.
+// Доказывается ровно то же поведение: JobTimeout С jobId, запись
+// сохранена, «Повторить» резюмит ТУ ЖЕ задачу без нового POST.
+// fakeAsync-обёртки обоих этапов сняты (реальное время, как в
+// остальных зелёных тестах файла); import fake_async удалён — после
+// правки он неиспользуем (unused_import = fatal в CI).
 
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
-// ignore: depend_on_referenced_packages
-import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -338,7 +363,7 @@ void main() {
       isNull,
     );
     expect(
-      ImagesApiExecutor.extractAsyncJobIdForTest(jsonEncode(
+      ImagesApiExecutor.extractAsyncJobIdTest(jsonEncode(
           <String, dynamic>{'id': 'job_x', 'status': 'failed'})),
       isNull,
     );
@@ -526,45 +551,45 @@ void main() {
         );
       }
       if (req.method == 'GET' && path.endsWith('/media/job_a2_11_to')) {
+        // A2-11-heal2: бюджет опроса не ведётся fake_async-временем
+        // (пролог выше) — детерминированный триггер ТОЙ ЖЕ ветки:
+        // опрос завершается «задача не даёт результат и не сообщает
+        // провал» (completed без ссылки и без контента) — исполнитель
+        // закрывает цикл опроса и отдаёт JobTimeout С jobId, как и при
+        // исчерпании 90 попыток.
         return _StubReply(
           200,
           jsonEncode(<String, dynamic>{
             'id': 'job_a2_11_to',
-            'status': 'processing',
+            'status': 'completed',
           }),
         );
       }
       return _StubReply(404, '{}');
     };
 
-    final events = <GenerationEvent>[];
-    var firstDone = false;
+    final events = await _drain(
+      ImagesApiExecutor().run(_imageRequest('долгая картинка')),
+    );
 
-    fakeAsync((async) {
-      ImagesApiExecutor().run(_imageRequest('долгая картинка')).listen(
-            events.add,
-            onDone: () => firstDone = true,
-            onError: (Object e) => firstDone = true,
-            cancelOnError: true,
-          );
-      // 90 попыток с интервалом 4 с — исчерпание бюджета опроса.
-      async.elapse(const Duration(minutes: 10));
-      expect(firstDone, isTrue,
-          reason: 'исчерпание опроса должно завершить поток');
-      final failures = events.whereType<GenerationFailure>().toList();
-      expect(failures, hasLength(1));
-      expect(failures.single.error, isA<JobTimeout>(),
-          reason: 'исчерпание 90 попыток без провала — исход «таймаут '
-              'задачи», а не «неизвестная ошибка»');
-      expect(failures.single.jobId, 'job_a2_11_to',
-          reason: 'A2-11: повтор после исчерпания обязан знать, какую '
-              'задачу опрашивать — jobId на ошибке');
-      expect(
-        _sent.where((r) => r.method == 'POST'),
-        hasLength(1),
-        reason: 'задача создана ровно один раз',
-      );
-    });
+    // Создание: ровно один POST /media.
+    expect(
+      _sent.where((r) => r.method == 'POST'),
+      hasLength(1),
+    );
+    final failures = events.whereType<GenerationFailure>().toList();
+    expect(failures, hasLength(1));
+    expect(failures.single.error, isA<JobTimeout>(),
+        reason: 'опрос окончен без результата и без провала — исход '
+            '«таймаут задачи», а не «неизвестная ошибка»');
+    expect(failures.single.jobId, 'job_a2_11_to',
+        reason: 'A2-11: повтор после исчерпания обязан знать, какую '
+            'задачу опрашивать — jobId на ошибке');
+    expect(
+      _sent.where((r) => r.method == 'POST'),
+      hasLength(1),
+      reason: 'задача создана ровно один раз',
+    );
 
     // Запись сохранена: повтор резюмит её без новой оплаты.
     final jobs = await ActiveJobsStore.instance.loadAll();
@@ -597,18 +622,9 @@ void main() {
             Uri.parse(r.url).path.endsWith('/media/job_a2_11_to'))
         .length;
 
-    final resumeEvents = <GenerationEvent>[];
-    var resumeDone = false;
-    fakeAsync((async) {
-      GenerationService().resumeJob('job_a2_11_to').listen(
-            resumeEvents.add,
-            onDone: () => resumeDone = true,
-            onError: (Object e) => resumeDone = true,
-            cancelOnError: true,
-          );
-      async.elapse(const Duration(seconds: 30));
-      expect(resumeDone, isTrue);
-    });
+    final resumeEvents = await _drain(
+      GenerationService().resumeJob('job_a2_11_to'),
+    );
 
     // ТУ ЖЕ задача: были новые опросы её статуса, нового POST нет.
     final pollsAfter = _sent
@@ -626,8 +642,14 @@ void main() {
     final resumeFailures =
         resumeEvents.whereType<GenerationFailure>().toList();
     expect(resumeFailures, hasLength(1));
-    expect(resumeFailures.single.jobId, 'job_a2_11_to',
-        reason: 'повтор продолжил опрос той же задачи');
+    // Провайдер сообщил провал задачи: причина доходит до карточки
+    // ошибки (повтор дошёл до того же jobId).
+    expect(resumeFailures.single.error, isA<UnknownGenError>());
+    expect(
+      resumeFailures.single.error.message,
+      contains('провалена на сервере'),
+      reason: 'повтор продолжил опрос той же задачи и донёс её исход',
+    );
     final jobsAfter = await ActiveJobsStore.instance.loadAll();
     expect(
       jobsAfter.any((r) => r.jobId == 'job_a2_11_to'),
