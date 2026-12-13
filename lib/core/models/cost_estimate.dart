@@ -2,6 +2,7 @@
 
 // ignore: unused_import
 import '../providers/heuristic_rules.dart';
+import '../utils/currency_format.dart';
 import 'model_info.dart';
 
 /// Предварительная оценка стоимости одного запроса.
@@ -149,7 +150,7 @@ abstract final class CostEstimator {
     }
 
     // Каталог-дефолт разрешения: когда пользователь не задал явное
-    // значение,  фактический тариф определяется дефолтом каталога
+    // значение, фактический тариф определяется дефолтом каталога
     // (catalog_parsing сохраняет его как `resolution_default`).
     final selectedResolution = _nonEmptyString(resolution) ??
         _nonEmptyString(media?['resolution_default']);
@@ -829,23 +830,16 @@ abstract final class CostEstimator {
     return null;
   }
 
+  /// Форматирование суммы оценки — ЕДИНАЯ политика L10-money-format
+  /// ([CurrencyFormat.amountText]): суммы от 0,01 — ровно два знака
+  /// ('14,09 ₽'), положительные суммы меньше 0,01 — до четырёх знаков
+  /// ('0,0012'), сумма, округляющаяся в ноль, — '< 0,0001'. Валюта
+  /// отображается как раньше (RUB — ₽, USD — префикс $, иное — код).
+  ///
+  /// Исходная сумма ([CostEstimate.estimatedUsd]) сохраняется без
+  /// округления — округляется только отображение.
   static String _formatMoney(double value, String currency) {
-    String text;
-    if ((value != 0 && value.abs() < 0.00000001) || value.abs() >= 1e21) {
-      text = value.toString();
-    } else if (value.abs() >= 0.01) {
-      // Оценка — ориентировочная сумма: отображаем с точностью до
-      // копеек (фактическая стоимость сохраняет полную точность
-      // отдельно, в MessageCost.formatted).
-      text = value.toStringAsFixed(2);
-      text = text.replaceFirst(RegExp(r'0+$'), '');
-      text = text.replaceFirst(RegExp(r'\.$'), '');
-    } else {
-      text = value.toStringAsFixed(8);
-      text = text.replaceFirst(RegExp(r'0+$'), '');
-      text = text.replaceFirst(RegExp(r'\.$'), '');
-    }
-    text = text.replaceAll('.', ',');
+    final text = CurrencyFormat.amountText(value);
     switch (currency) {
       case 'RUB':
         return '$text ₽';

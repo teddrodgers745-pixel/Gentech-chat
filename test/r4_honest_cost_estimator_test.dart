@@ -37,12 +37,10 @@ void main() {
       expect(estimate.isKnown, isTrue);
       expect(estimate.currency, 'RUB');
       expect(estimate.estimatedUsd, closeTo(1.875, 0.0000001));
-      // R-COST-1-fix-runtests (CI run 47574712749): с R-COST-1 отображение
-      // ОЦЕНКИ округляется до копеек (_formatMoney: суммы >= 0,01 —
-      // toStringAsFixed(2)), т.к. приёмка R-COST-1-T-TIERS требует
-      // «≈ 14,09 ₽» из живых 14.0909158. Точность самого выбранного тира
-      // по-прежнему сохраняется в estimatedUsd (см. expect выше) —
-      // строковое contains('1,875') было устаревшим контрактом R4.
+      // L10-money-format: отображение оценки — ЕДИНАЯ политика сумм
+      // (от 0,01 — ровно два знака): 1,875 ₽ показывается как «1,88 ₽».
+      // Точность выбранного тира по-прежнему сохраняется в estimatedUsd
+      // (см. expect выше) — округляется только отображение.
       expect(estimate.formatted, contains('1,88'));
     });
 
@@ -188,11 +186,14 @@ void main() {
       expect(cost!.currency.trim().toUpperCase(), isNot('USD'));
     });
 
-    test('T2-UNIT-COST-PRECISION: дробная рублёвая сумма не округляется до копеек',
-        () {
+    test('T2-UNIT-COST-PRECISION-L10: сумма от копейки — ровно два знака', () {
       const cost = MessageCost(cost: 1.875, currency: 'RUB');
 
-      expect(cost.formatted, '1,875 ₽');
+      // L10-money-format: единая политика отображения — суммы от 0,01
+      // показываются ровно двумя знаками; исходное число 1.875
+      // сохраняется в cost без округления.
+      expect(cost.formatted, '1,88 ₽');
+      expect(cost.cost, 1.875);
     });
   });
 }

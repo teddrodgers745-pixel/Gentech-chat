@@ -503,7 +503,7 @@ Future<void> resumePendingVideoJobsOnForeground() async {
   try {
     jobs = await ActiveJobsStore.instance.loadAll();
   } catch (_) {
-    // Хранилище задач недоступно — ремонтовать нечем; перезапуск
+    // Хранилище задач недоступно — ремонтировать нечем; перезапуск
     // подписки всё равно безопасен.
     startRestoreSubscription();
     return;
@@ -2292,12 +2292,13 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       // в сохранённый чат PendingPart изображений не попадает ни в
       // каком исходе (картинка/текст уже в контенте, стоимость — ниже).
       reply.parts.removeWhere((p) => p is PendingPart);
-      // J1-media-cost: фактический usage провайдера (из GenCompleted)
+      // L10-money-format: фактический usage провайдера (из GenCompleted)
       // имеет приоритет над оценкой каталога — оценка это прогноз,
-      // а не списание. Если usage не пришёл, остаётся прежнее поведение:
-      // известная рублёвая оценка каталога в стоимости сообщения.
+      // а не списание. Если usage не пришёл, строка собирается ИЗ
+      // ОЦЕНКИ: она помечается «(оценка)» (isEstimate) и НЕ прибавляется
+      // к фактическому итогу чата (факта нет — итог не растёт, R4).
       // Неизвестная оценка не превращается в 1,5 ₽, USD не переводится
-      // фиксированным курсом — оценка и списание раздельны (R4).
+      // фиксированным курсом — оценка и списание раздельны.
       MessageCost? lineCost = mediaUsageCost;
       if (lineCost == null) {
         final amount = estimate.estimatedUsd;
@@ -2306,12 +2307,18 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
             amount != null &&
             amount.isFinite &&
             currency == 'RUB') {
-          lineCost = MessageCost(cost: amount, currency: 'RUB');
+          lineCost = MessageCost(
+            cost: amount,
+            currency: 'RUB',
+            isEstimate: true,
+          );
         }
       }
       if (lineCost != null) {
         reply.parts.add(TextPart('', cost: lineCost));
-        _addKnownRub(chat, lineCost);
+        // Итог чата увеличивает только фактическое списание: оценка
+        // (isEstimate) в сумму не идёт ни при каком формате.
+        if (!lineCost.isEstimate) _addKnownRub(chat, lineCost);
       }
     }
     if (genError == null &&
@@ -3639,6 +3646,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   /// сумму: неизвестная сумма (cost == null), нечисловое значение или
   /// сумма в чужой валюте не прибавляется и не переводится наугад
   /// фиксированным курсом. «Нет суммы» — это null cost, а не ноль.
+  ///
+  /// L10-money-format: суммы с признаком оценки (isEstimate == true)
+  /// сюда не доходят — факт и прогноз раздельны (см. _generateImage).
   static void _addKnownRub(Chat chat, MessageCost cost) {
     final amount = cost.cost;
     if (amount == null || !amount.isFinite) return;
@@ -4146,7 +4156,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                   ),
               ],
             ),
-          ],
+          ),
         ),
       ),
     );

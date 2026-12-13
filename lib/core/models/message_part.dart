@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Minkail. All rights reserved.
 
+import '../utils/currency_format.dart';
 import 'gen_error.dart';
 
 /// Часть составного сообщения: то, из чего состоит пользовательский запрос
@@ -34,11 +35,22 @@ class MessageCost {
   /// Токены выхода (ответ модели).
   final int completionTokens;
 
+  /// L10-money-format: происхождение суммы. true — сумма получена из
+  /// ПРЕДВАРИТЕЛЬНОЙ ОЦЕНКИ каталога (CostEstimator): это прогноз,
+  /// а не списание — строка помечается «(оценка)» в интерфейсе и такая
+  /// сумма НЕ увеличивает фактический итог чата. false — фактическая
+  /// стоимость из usage провайдера. В хранилище признак пишется всегда
+  /// ('isEstimate'); записи, сохранённые до L10 (без признака),
+  /// читаются как факты — отличить их в данных невозможно, но новый код
+  /// оценки в фактический итог больше не добавляет.
+  final bool isEstimate;
+
   const MessageCost({
     this.cost,
     this.currency = '',
     this.promptTokens = 0,
     this.completionTokens = 0,
+    this.isEstimate = false,
   });
 
   /// Символ валюты для интерфейса. Известная валюта не выдумывается:
@@ -50,19 +62,22 @@ class MessageCost {
     return cur;
   }
 
-  /// Сумма в формате интерфейса с сохранением фактической точности
-  /// ('1,875 ₽' — дробные копейки не отбрасываются; '0,42 ₽' — запятая
-  /// как десятичный разделитель). Стоимость неизвестна (null) —
-  /// возвращается 'Стоимость неизвестна', ноль не подставляется.
+  /// Сумма в формате интерфейса по ЕДИНОЙ политике L10-money-format
+  /// (см. [CurrencyFormat.amountText]): суммы от 0,01 — ровно два
+  /// знака ('0,86 ₽'), меньше — до четырёх ('0,0012 ₽'), ноль в
+  /// округлении — '< 0,0001 ₽', фактический ноль — '0,00 ₽'. Хранилище
+  /// при этом сохраняет исходное число без округления — округляется
+  /// только отображение. Стоимость неизвестна (null) — возвращается
+  /// 'Стоимость неизвестна', ноль не подставляется. Суммы с признаком
+  /// [isEstimate] помечаются ' (оценка)' — оценка не выдаётся за
+  /// фактическое списание.
   String get formatted {
     final c = cost;
     if (c == null) return 'Стоимость неизвестна';
-    var text = c.toStringAsFixed(8);
-    text = text.replaceFirst(RegExp(r'0+$'), '');
-    text = text.replaceFirst(RegExp(r'\.$'), '');
-    text = text.replaceAll('.', ',');
+    final text = CurrencyFormat.amountText(c);
+    final marked = isEstimate ? '$text (оценка)' : text;
     final sym = symbol;
-    return sym.isEmpty ? text : '$text $sym';
+    return sym.isEmpty ? marked : '$marked $sym';
   }
 
   /// Всего токенов (вход + выход).
@@ -73,12 +88,16 @@ class MessageCost {
         'currency': currency,
         'promptTokens': promptTokens,
         'completionTokens': completionTokens,
+        // L10: признак происхождения пишется всегда — сохранённая
+        // оценка не выдаётся за фактическое списание при чтении.
+        'isEstimate': isEstimate,
       };
 
   /// Терпимый разбор сохранённой стоимости: отсутствие полей не
   /// подменяется значениями по умолчанию (cost не становится 0,
-  /// валюта не становится 'USD') — нулевой списание и неизвестная
-  /// сумма различимы.
+  /// валюта не становится 'USD') — нулевое списание и неизвестная
+  /// сумма различимы. Признак оценки ('isEstimate') читается, если он
+  /// был записан; у записей до L10 его нет — они читаются как факты.
   factory MessageCost.fromJson(Map j) => MessageCost(
         cost: _num(j['cost']),
         currency: j['currency'] is String
@@ -86,6 +105,7 @@ class MessageCost {
             : '',
         promptTokens: _num(j['promptTokens'])?.toInt() ?? 0,
         completionTokens: _num(j['completionTokens'])?.toInt() ?? 0,
+        isEstimate: j['isEstimate'] == true,
       );
 
   /// Разбор статистики использования провайдера.
@@ -94,7 +114,8 @@ class MessageCost {
   /// имеет приоритет над cost/total_cost, а валюта — 'RUB'. Сумма без
   /// валюты провайдера ('cost' без 'currency') не считается долларом:
   /// валюта остаётся пустой. Для ответов без cost_rub прежний порядок
-  /// разбора сохранён.
+  /// разбора сохранён. Результат — ФАКТ (isEstimate == false): usage
+  /// сообщает уже списанную сумму (доки Polza, Usage Accounting).
   ///
   /// R-COST-1: параметр [providerCurrency] фиксирует валюту провайдера,
   /// когда ответ не сообщает её сам. Ответы routerai.ru считают
