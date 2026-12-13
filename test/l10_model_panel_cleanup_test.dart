@@ -10,7 +10,49 @@
 //
 // Тесты не полагаются на сеть: HttpClient подменяется через
 // HttpOverrides.global (как в a6_oauth_live_refresh_test.dart),
-// ответы кладёт сам тест. Переопределение восстанавливается в tearDown.
+// ответы кладёт сам тест.
+//
+// L10-model-panel-cleanup-fix-heal1 (лог CI run 49156515216, шаг 10 Run
+// tests, падения ТОЛЬКО здесь: L10-PANEL-T-SELECT на 359:5 и
+// L10-PANEL-T-REFRESH на 403:5 — оба на ОДНОМ ожидании _pumpUntilModels,
+// строка 304: «список моделей не появился за 60 шагов»; T-CLEAN зелёный):
+//
+// Оба упавших теста падают на ПЕРВОЙ прокачке панели с подготовкой,
+// В ТОЧНОСТИ идентичной зелёному T-CLEAN (та же _resetState, тот же
+// enqueue, та же _pumpPanel). Единственное различие — ПОРЯДОК ТЕСТА,
+// т.е. межтестовое состояние. Доказательство из лога: «[caps] polza-l10:
+// моделей 2…» печатается ровно ОДИН РАЗ — на sync первого теста; у
+// T-SELECT/T-REFRESH sync не завершается вовсе: запрос повисает, и ни
+// завершения, ни caps-лога нет.
+//
+// Причина — старый тестовый паттерн HttpOverrides. Панель ходит в
+// ГЛОБАЛЬНЫЙ синглтон providerCatalog (ProviderCatalogService), который
+// держит свой долгоживущий HTTP-клиент, созданный ЛЕНИВО при первом sync —
+// в зоне и с overrides ПЕРВОГО теста файла. Перезапись HttpOverrides.global
+// в каждом тесте (новый _FakeHttpOverrides + addTearDown-null) не влияет
+// на уже созданный клиент сервиса: запросы второго и третьего тестов
+// уходили в фейк первого теста с ПУСТОЙ очередью ответов и молча висели
+// в _closedWaiting — список моделей не появлялся. Подтверждение паттерна
+// в наборе: A6-T-REFRESH-UI (панель, первый контакт с глобальным сервисом
+// в своём файле-изолейте) — зелёный; повторное использование глобального
+// сервиса следующими тестами с другими overrides — висит.
+//
+// Фикс (минимальный, строго по логу — точки падения _pumpUntilModels):
+// ОДИН _FakeHttpOverrides на весь файл, установленный в setUpAll и не
+// перезаписываемый между тестами. Любой HttpClient, созданный глобальным
+// сервисом при первом sync, навсегда связан с общим фейком, и каждый тест
+// кладёт свои ответы в очередь ЭТОГО фейка перед прокачкой. Порядок
+// запросов детерминирован: каждый тест доводит свои запросы до конца
+// (очередь и _closedWaiting пусты на границах тестов), поэтому ответы
+// не перемешиваются: T-CLEAN — 1 запрос/1 ответ; T-SELECT — 1+1
+// (первичная загрузка + переоткрытие); T-REFRESH — 1 (загрузка) + 1
+// (кнопка «Загрузить модели», 403). Утверждения не ослаблены: проверка
+// нового сетевого запроса в T-REFRESH считает requestCount на общем
+// клиенте ПОСЛЕ первичной загрузки этого теста. Хелпер _installOverrides
+// удалён — после правки он неиспользуем (unused_element = fatal в CI).
+// Продакшен-файлы не менялись: дифф 1c580b8 (детальный текст ошибки в
+// catch + сохранение выбора в подключение) к первой прокачке панели не
+// относится и теперь впервые реально проверяется живым тестом.
 
 import 'dart:async';
 import 'dart:convert';
@@ -253,15 +295,6 @@ String _modelsBody(List<String> ids) => jsonEncode(<String, dynamic>{
       ],
     });
 
-void _installOverrides(_FakeHttpOverrides overrides) {
-  // Dart 3.9: у HttpOverrides остался только сеттер global — геттер
-  // удалён из SDK. Каждый тест ставит свои overrides, tearDown обнуляет.
-  HttpOverrides.global = overrides;
-  addTearDown(() {
-    HttpOverrides.global = null;
-  });
-}
-
 /// Изолированное состояние теста: чистое хранилище и подключение,
 /// совпадающее с реквизитами панели (effectiveConfig отдаёт ту же пару
 /// адрес/ключ — выбор модели разрешён без ошибок «чужой профиль»).
@@ -312,13 +345,29 @@ Future<void> _disposePanel(WidgetTester tester) async {
 // ---------- тесты ----------
 
 void main() {
+  // L10-model-panel-cleanup-fix-heal1: один фейковый HttpClient на весь
+  // файл вместо подмены HttpOverrides.global в каждом тесте. Глобальный
+  // сервис каталога (providerCatalog), которым пользуется панель, создаёт
+  // свой HTTP-клиент лениво — при первом sync, в зоне первого теста, — и
+  // дальше ходит ИМЕННО в него. Один общий фейк получает все запросы всех
+  // тестов; каждый тест кладёт свой ответ в очередь ПЕРЕД прокачкой
+  // панели (см. подробности в шапке файла).
+  late _FakeHttpOverrides overrides;
+
+  setUpAll(() {
+    overrides = _FakeHttpOverrides();
+    HttpOverrides.global = overrides;
+  });
+
+  tearDownAll(() {
+    HttpOverrides.global = null;
+  });
+
   testWidgets(
       'L10-PANEL-T-CLEAN: в панели нет «обновлено», видимого '
       '«Выберите модель» и «Подключение:»; dropdown доступен '
       'и имеет семантическое имя', (tester) async {
     await _resetState();
-    final overrides = _FakeHttpOverrides();
-    _installOverrides(overrides);
     overrides.client
         .enqueueResponse(_modelsBody(const <String>['m-a', 'm-b']));
 
@@ -350,8 +399,6 @@ void main() {
       'подключение и остаётся выбранным после переоткрытия панели',
       (tester) async {
     await _resetState();
-    final overrides = _FakeHttpOverrides();
-    _installOverrides(overrides);
     overrides.client
         .enqueueResponse(_modelsBody(const <String>['m-a', 'm-b']));
 
@@ -394,8 +441,6 @@ void main() {
       'новый сетевой запрос, ошибка остаётся видимой, список не '
       'исчезает', (tester) async {
     await _resetState();
-    final overrides = _FakeHttpOverrides();
-    _installOverrides(overrides);
     overrides.client
         .enqueueResponse(_modelsBody(const <String>['m-a', 'm-b']));
 
