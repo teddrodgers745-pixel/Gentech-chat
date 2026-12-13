@@ -276,10 +276,13 @@ class _ConnectionModelsPanelState extends State<ConnectionModelsPanel> {
               // убрана — семантическое имя dropdown сохранено: пока модель
               // не выбрана, screen reader объявляет «Выберите модель»;
               // после выбора — идентификатор выбранной модели.
+              // L10-heal1 (анализатор dead_null_aware_expression): в ветке
+              // «модель выбрана» dropdownValue гарантированно не null —
+              // резервный `?? ''` удалён.
               Semantics(
                 label: dropdownValue == null
                     ? 'Выберите модель'
-                    : 'Модель: ${dropdownValue ?? ''}',
+                    : 'Модель: $dropdownValue',
                 child: DropdownButtonFormField<String>(
                   key: ValueKey<String?>(dropdownValue),
                   initialValue: dropdownValue,

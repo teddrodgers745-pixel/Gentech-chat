@@ -1,17 +1,15 @@
 НЕДОСТАЮЩИЕ ФАЙЛЫ: нет
 
-## Причина
-Пользователь просил убрать три служебные строки из панели моделей подключения: статус «Моделей: N · обновлено ЧЧ:ММ:СС» (расходовал место и не несёт ценности), видимую подпись dropdown «Выберите модель» («там и так понятно») и строку «Подключение: адрес» (дублировала заголовок карточки).
-
-## Что изменено по слоям
-1. **UI** — `lib/widgets/connection_models_panel.dart`: удалены блок статуса (`_lastSyncedAt`), ставший неиспользуемым `_formatTime`, строка «Подключение: $_base» и `labelText: 'Выберите модель'`. Вместо видимой подписи dropdown обёрнут в `Semantics`: пока модель не выбрана — метка «Выберите модель», после выбора — «Модель: <id>» (screen reader объявляет имя, экран не загромождён). То же сделано во втором dropdown — `lib/widgets/global_connection_section.dart`.
-2. **State/Service** — вся функциональность сохранена: ручная кнопка «Загрузить модели» (withAccountRefresh), периодический таймер (2 ч), показ `_error`/`_selectionError`, автоактивация OAuth-владельца подключения и сохранение через `presets.updateActivePresetModel`. Сервис `ProviderCatalogService.lastSyncedAt` НЕ удалён — им пользуются тесты и другие потребители; удалены только поля/методы времени в самой панели.
-3. **Storage/Serialization** — формат не менялся: модель хранится в активном пресете (`SharedPreferences` через `storage`), переживает перезапуск; глобальная секция пишет через `settings.setConnection`.
-4. **Тесты** — новый `test/l10_model_panel_cleanup_test.dart` покрывает приёмку (T-CLEAN / T-SELECT / T-REFRESH) на фейковом HTTP-слое. Старый UI-тест `A6-T-REFRESH-UI` в `a6_oauth_live_refresh_test.dart` обновлён: он проверял удалённую строку «Моделей: N · обновлено …» и теперь доказывает отсутствие трёх убранных строк и наличие dropdown с семантической меткой (сервисные тесты force/TTL не тронуты — lastSyncedAt остаётся честной меткой в сервисе).
-
-## Как проверить живым тестом
-`flutter test test/l10_model_panel_cleanup_test.dart test/a6_oauth_live_refresh_test.dart`:
-- T-CLEAN: каталог загружен → в дереве нет «обновлено», видимого «Выберите модель», «Подключение:»; Semantics-метка есть.
-- T-SELECT: выбор второй модели → `presets.active.model == 'm-b'`, `effectiveConfig().model == 'm-b'`, после переоткрытия панели dropdown показывает её же.
-- T-REFRESH: нажатие кнопки → requestCount растёт, ошибка 403 видна, список не исчез.
-Живой прогон руками: Настройки → карточка Polza/RouterAI → «Загрузить модели» — статусная строка и подписи отсутствуют, dropdown работает, выбор сохраняется после перезапуска приложения.
+HEAL по логу CI run 49137913914 (шаг 9 Analyze Code, единственные
+fatal-проблемы — два warning `dead_null_aware_expression`):
+- lib/widgets/connection_models_panel.dart:282:51 и
+  lib/widgets/global_connection_section.dart:268:51 — в семантической
+  метке Semantics, введённой L10-model-panel-cleanup, ветка
+  «модель выбрана» использует `${dropdownValue ?? ''}`, хотя в этой
+  ветке dropdownValue гарантированно не null. Резервный `?? ''`
+  удалён → `'Модель: $dropdownValue'` (то же самое значение).
+Остальные 49 issues в логе — info (prefer_const_constructors,
+deprecated_member_use с `--no-fatal-infos`) — не fatal, не правились
+(жёсткое правило HEAL: минимальный фикс строго по логу). Тесты
+(a6_oauth_live_refresh_test, l10_model_panel_cleanup_test) не тронуты —
+проверяемая метка Semantics не изменилась.
