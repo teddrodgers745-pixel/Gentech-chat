@@ -42,12 +42,6 @@ class _ConnectionModelsPanelState extends State<ConnectionModelsPanel> {
   List<String> _models = const <String>[];
   Timer? _autoRefreshTimer;
 
-  /// A6-oauth-live-refresh: живая метка последнего успешного обновления
-  /// каталога. Инициализируется из кэша providerCatalog (в том числе
-  /// загруженного с диска после перезапуска) и обновляется после каждого
-  /// успешного _loadModels().
-  DateTime? _lastSyncedAt;
-
   /// Ответ запроса с предыдущими параметрами подключения не должен
   /// заменять список, загруженный для нового подключения.
   int _requestVersion = 0;
@@ -55,7 +49,6 @@ class _ConnectionModelsPanelState extends State<ConnectionModelsPanel> {
   @override
   void initState() {
     super.initState();
-    _lastSyncedAt = providerCatalog.lastSyncedAt(widget.connectionId);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) unawaited(_loadModels());
     });
@@ -79,7 +72,6 @@ class _ConnectionModelsPanelState extends State<ConnectionModelsPanel> {
     _error = null;
     _selectionError = null;
     _models = const <String>[];
-    _lastSyncedAt = providerCatalog.lastSyncedAt(widget.connectionId);
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) unawaited(_loadModels());
@@ -166,12 +158,6 @@ class _ConnectionModelsPanelState extends State<ConnectionModelsPanel> {
         if (ids.isEmpty && _error == null) {
           _error = 'Сервер не вернул ни одной модели.';
         }
-        // Метка времени сдвигается только при успешном ответе: при ошибке
-        // в кэше ничего не изменилось и «обновлено ...» остаётся честным.
-        if (result.error == null) {
-          _lastSyncedAt = providerCatalog.lastSyncedAt(connectionId) ??
-              DateTime.now();
-        }
       });
     } catch (_) {
       if (!mounted || version != _requestVersion) return;
@@ -199,12 +185,6 @@ class _ConnectionModelsPanelState extends State<ConnectionModelsPanel> {
     }
     return _matchesEffectiveConnection(effectiveConfig());
   }
-
-  /// ЧЧ:ММ:СС для строки статуса.
-  static String _formatTime(DateTime t) =>
-      '${t.hour.toString().padLeft(2, '0')}:'
-      '${t.minute.toString().padLeft(2, '0')}:'
-      '${t.second.toString().padLeft(2, '0')}';
 
   Future<void> _pickModel(String v) async {
     if (!_matchesEffectiveConnection(effectiveConfig())) {
@@ -272,17 +252,6 @@ class _ConnectionModelsPanelState extends State<ConnectionModelsPanel> {
                   : const Icon(Icons.keyboard_double_arrow_down, size: 24),
               label: const Text('Загрузить модели'),
             ),
-            // A6-oauth-live-refresh: живой статус рядом с кнопкой —
-            // число моделей и метка времени последнего обновления.
-            if (_lastSyncedAt != null) ...[
-              const SizedBox(height: 4),
-              Text(
-                'Моделей: ${_models.length} · '
-                'обновлено ${_formatTime(_lastSyncedAt!)}',
-                softWrap: true,
-                style: TextStyle(color: p.muted, fontSize: 12),
-              ),
-            ],
             if (_error != null)
               Padding(
                 padding: const EdgeInsets.only(top: 4),
@@ -303,33 +272,34 @@ class _ConnectionModelsPanelState extends State<ConnectionModelsPanel> {
               ),
             if (_models.isNotEmpty) ...[
               const SizedBox(height: 4),
-              DropdownButtonFormField<String>(
-                key: ValueKey<String?>(dropdownValue),
-                initialValue: dropdownValue,
-                isExpanded: true,
-                decoration: const InputDecoration(
-                  labelText: 'Выберите модель',
-                ),
-                items: [
-                  for (final m in _models)
-                    DropdownMenuItem<String>(
-                      value: m,
-                      child: Text(
-                        m,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
+              // L10-model-panel-cleanup: видимая подпись «Выберите модель»
+              // убрана — семантическое имя dropdown сохранено: пока модель
+              // не выбрана, screen reader объявляет «Выберите модель»;
+              // после выбора — идентификатор выбранной модели.
+              Semantics(
+                label: dropdownValue == null
+                    ? 'Выберите модель'
+                    : 'Модель: ${dropdownValue ?? ''}',
+                child: DropdownButtonFormField<String>(
+                  key: ValueKey<String?>(dropdownValue),
+                  initialValue: dropdownValue,
+                  isExpanded: true,
+                  decoration: const InputDecoration(),
+                  items: [
+                    for (final m in _models)
+                      DropdownMenuItem<String>(
+                        value: m,
+                        child: Text(
+                          m,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
                       ),
-                    ),
-                ],
-                onChanged: (v) {
-                  if (v != null) _pickModel(v);
-                },
-              ),
-              const SizedBox(height: 4),
-              Text(
-                'Подключение: $_base',
-                softWrap: true,
-                style: TextStyle(color: p.muted, fontSize: 12),
+                  ],
+                  onChanged: (v) {
+                    if (v != null) _pickModel(v);
+                  },
+                ),
               ),
             ],
           ],

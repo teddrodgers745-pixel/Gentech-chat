@@ -258,32 +258,39 @@ class _GlobalConnectionSectionState extends State<GlobalConnectionSection> {
               ),
             if (_models.isNotEmpty) ...[
               const SizedBox(height: 4),
-              DropdownButtonFormField<String>(
-                key: ValueKey<String?>(dropdownValue),
-                initialValue: dropdownValue,
-                isExpanded: true,
-                decoration: const InputDecoration(
-                  labelText: 'Выберите модель',
-                ),
-                items: [
-                  for (final m in _models)
-                    DropdownMenuItem<String>(
-                      value: m,
-                      child: Text(
-                        m,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
+              // L10-model-panel-cleanup: видимая подпись «Выберите модель»
+              // убрана — семантическое имя dropdown сохранено: пока модель
+              // не выбрана, screen reader объявляет «Выберите модель»;
+              // после выбора — идентификатор выбранной модели.
+              Semantics(
+                label: dropdownValue == null
+                    ? 'Выберите модель'
+                    : 'Модель: ${dropdownValue ?? ''}',
+                child: DropdownButtonFormField<String>(
+                  key: ValueKey<String?>(dropdownValue),
+                  initialValue: dropdownValue,
+                  isExpanded: true,
+                  decoration: const InputDecoration(),
+                  items: [
+                    for (final m in _models)
+                      DropdownMenuItem<String>(
+                        value: m,
+                        child: Text(
+                          m,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
                       ),
-                    ),
-                ],
-                onChanged: (v) {
-                  if (v == null) return;
-                  _model.text = v;
-                  _model.selection =
-                      TextSelection.collapsed(offset: v.length);
-                  _changed();
-                  setState(() {});
-                },
+                  ],
+                  onChanged: (v) {
+                    if (v == null) return;
+                    _model.text = v;
+                    _model.selection =
+                        TextSelection.collapsed(offset: v.length);
+                    _changed();
+                    setState(() {});
+                  },
+                ),
               ),
             ],
           ],
@@ -292,4 +299,3 @@ class _GlobalConnectionSectionState extends State<GlobalConnectionSection> {
     );
   }
 }
-

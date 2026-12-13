@@ -5,8 +5,11 @@
 // sync(force: false), не возвращает кэшированный результат, а выполняет
 // реальный сетевой запрос (_download) и обновляет lastSyncedAt.
 // A6-T-REFRESH-UI: ConnectionModelsPanel показывает спиннер во время
-// загрузки и живую строку «Моделей: N · обновлено ЧЧ:ММ:СС» после
-// успешного sync(force: true).
+// загрузки и выпадающий список моделей после успешного sync(force: true).
+// L10-model-panel-cleanup: строка статуса «Моделей: N · обновлено
+// ЧЧ:ММ:СС» удалена по требованию пользователя — теперь UI-тест
+// проверяет отсутствие этой строки и наличие dropdown с семантической
+// меткой.
 //
 // Тесты не полагаются на сеть: HttpClient подменяется через
 // HttpOverrides.global (как в f5_image_reload_test), ответы кладёт
@@ -373,9 +376,9 @@ void main() {
   });
 
   testWidgets(
-      'A6-T-REFRESH-UI: спиннер во время загрузки и статус '
-      '«Моделей: N · обновлено ЧЧ:ММ:СС» после успешного обновления',
-      (tester) async {
+      'A6-T-REFRESH-UI: спиннер во время загрузки и dropdown '
+      'моделей после успешного обновления (L10: строка «обновлено» '
+      'удалена)', (tester) async {
     SharedPreferences.setMockInitialValues(<String, Object>{});
     final overrides = _FakeHttpOverrides();
     _installOverrides(overrides);
@@ -411,25 +414,34 @@ void main() {
     // цепочки ответа) гарантированно прокачивает и тот, и другой.
     // 60 шагов по 100 мс — запас больше, чем нужно, но меньше
     // 30-секундного сервис-таймаута _download.
-    var statusShown = false;
-    for (var i = 0; i < 60 && !statusShown; i++) {
+    var dropdownShown = false;
+    for (var i = 0; i < 60 && !dropdownShown; i++) {
       await tester.runAsync(() =>
           Future<void>.delayed(const Duration(milliseconds: 10)));
       await tester.pump(const Duration(milliseconds: 100));
-      statusShown =
-          find.textContaining('Моделей: 2').evaluate().isNotEmpty;
+      dropdownShown =
+          find.byType(DropdownButtonFormField<String>).evaluate().isNotEmpty;
     }
     expect(
-      statusShown,
+      dropdownShown,
       isTrue,
       reason:
-          'статус «Моделей: 2 · обновлено …» не появился: загрузка '
-          'не завершилась за 60 шагов прокачки',
+          'выпадающий список моделей не появился: загрузка не завершилась '
+          'за 60 шагов прокачки',
     );
 
     expect(find.byType(CircularProgressIndicator), findsNothing);
-    expect(find.textContaining('Моделей: 2'), findsOneWidget);
-    expect(find.textContaining('обновлено'), findsOneWidget);
+
+    // L10-model-panel-cleanup: строка «Моделей: N · обновлено ЧЧ:ММ:СС»
+    // удалена; видимая подпись «Выберите модель» убрана, семантическое
+    // имя dropdown сохранено.
+    expect(find.textContaining('обновлено'), findsNothing);
+    expect(find.text('Выберите модель'), findsNothing);
+    expect(
+      find.byWidgetPredicate((w) =>
+          w is Semantics && w.properties.label == 'Выберите модель'),
+      findsOneWidget,
+    );
 
     // Размонтирование панели, чтобы периодический таймер автобновления
     // был отменён и тест не оставил pending-таймеров. Прокачиваем
