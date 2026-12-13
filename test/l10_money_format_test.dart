@@ -19,6 +19,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gentech_chat/app_state.dart';
 import 'package:gentech_chat/core/models/message_part.dart';
+import 'package:gentech_chat/core/utils/currency_format.dart';
 import 'package:gentech_chat/models/chat_message.dart';
 import 'package:gentech_chat/widgets/message_view.dart';
 
@@ -114,14 +115,14 @@ void main() {
 
     test('L10 — CurrencyFormat.amountText: единая политика сумм', () {
       // Граничные значения политики.
-      expect(CurrencyFormatProxy.amountText(0), '0,00');
-      expect(CurrencyFormatProxy.amountText(0.01), '0,01');
-      expect(CurrencyFormatProxy.amountText(0.86105448), '0,86');
-      expect(CurrencyFormatProxy.amountText(2.5), '2,50');
-      expect(CurrencyFormatProxy.amountText(0.001234), '0,0012');
-      expect(CurrencyFormatProxy.amountText(0.001), '0,001');
-      expect(CurrencyFormatProxy.amountText(0.000001), '< 0,0001');
-      expect(CurrencyFormatProxy.amountText(0.0000012345), '< 0,0001');
+      expect(CurrencyFormat.amountText(0), '0,00');
+      expect(CurrencyFormat.amountText(0.01), '0,01');
+      expect(CurrencyFormat.amountText(0.86105448), '0,86');
+      expect(CurrencyFormat.amountText(2.5), '2,50');
+      expect(CurrencyFormat.amountText(0.001234), '0,0012');
+      expect(CurrencyFormat.amountText(0.001), '0,001');
+      expect(CurrencyFormat.amountText(0.000001), '< 0,0001');
+      expect(CurrencyFormat.amountText(0.0000012345), '< 0,0001');
     });
   });
 

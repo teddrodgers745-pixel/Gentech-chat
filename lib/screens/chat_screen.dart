@@ -2078,7 +2078,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     // G2-media-references: готовые вложения кодируются в data-URI
     // (data:<mime>;base64,...) и уходят в params['images'] тела
     // POST /v1/media — не больше maxReferenceImages каталога модели.
-    // A2-8-T-GIF: GIF — первым кадром в PNG.
+  // A2-8-T-GIF: GIF — первым кадром в PNG.
     final caps = _activeModel.current;
     final maxRefs =
         caps.supportsReferenceImages ? (caps.maxReferenceImages ?? 0) : 0;
@@ -4156,7 +4156,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                   ),
               ],
             ),
-          ),
+          ],
         ),
       ),
     );
