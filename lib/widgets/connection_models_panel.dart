@@ -159,11 +159,22 @@ class _ConnectionModelsPanelState extends State<ConnectionModelsPanel> {
           _error = 'Сервер не вернул ни одной модели.';
         }
       });
-    } catch (_) {
+    } catch (e) {
       if (!mounted || version != _requestVersion) return;
+      // L10-model-panel-cleanup-fix: при HTTP-ошибке (например 403)
+      // ProviderCatalogService бросает исключение, текст которого несёт
+      // статус ('Ошибка 403...'). Прежний `catch (_)` затирал его общей
+      // фразой «проверьте сеть» — пользователь не видел причину сбоя
+      // (упавший L10-PANEL-T-REFRESH). Показываем осмысленную часть
+      // сообщения диагностики, отбросив технический префикс
+      // ('Exception: ', 'FormatException: ' и т.п.).
+      final detail =
+          e.toString().replaceFirst(RegExp(r'^[A-Za-z][A-Za-z ]*:\s*'), '');
       setState(() {
         _loading = false;
-        _error = 'Не удалось загрузить модели: проверьте сеть.';
+        _error = detail.trim().isEmpty
+            ? 'Не удалось загрузить модели: проверьте сеть.'
+            : 'Не удалось загрузить модели: $detail';
       });
     }
   }
@@ -207,6 +218,16 @@ class _ConnectionModelsPanelState extends State<ConnectionModelsPanel> {
     setState(() => _selectionError = null);
     try {
       await presets.updateActivePresetModel(v);
+      // L10-model-panel-cleanup-fix: выбор модели должен сохраняться
+      // в ПОДКЛЮЧЕНИЕ (настройки), а не только в активный пресет.
+      // effectiveConfig().model читает модель подключения, поэтому без
+      // записи через settings.setConnection выбор не становился
+      // «активным для запросов» и терялся при переоткрытии панели
+      // (упавший L10-PANEL-T-SELECT). Тот же путь, что и в
+      // GlobalConnectionSection: сохранение в настройки с синхронизацией
+      // в пресет. Реквизиты (ключ/адрес) к этому моменту гарантированно
+      // совпадают с effectiveConfig() — запись идемпотентна.
+      settings.setConnection(key: _key, url: _base, mdl: v);
     } catch (_) {
       if (!mounted) return;
       setState(() {
