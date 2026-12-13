@@ -1,5 +1,3 @@
-// Copyright (c) 2026 Minkail. All rights reserved.
-
 /// Единая политика отображения денежных сумм (L10-money-format) и
 /// конвертация стоимости в выбранную валюту по фиксированным курсам.
 ///
@@ -58,8 +56,11 @@ abstract final class CurrencyFormat {
   ///    ('0,0012', '0,001');
   ///  - если четыре знака дают ноль — '< 0,0001' (с валютой: '< 0,0001 ₽').
   ///
-  /// Разделитель — запятая. Отрицательные суммы (по контракту списания
-  /// не бывают) обрабатываются общей арифметикой со знаком минус.
+  /// Разделитель — запятая (L10-money-format-heal2: toStringAsFixed
+  /// выдаёт точку — она заменяется на запятую во ВСЕХ ветках; ранее
+  /// точка просачивалась в '0.86 ₽'/'1.88 ₽' вопреки контракту).
+  /// Отрицательные суммы (по контракту списания не бывают) обрабатываются
+  /// общей арифметикой со знаком минус.
   static String amountText(double value) {
     final negative = value < 0;
     final v = negative ? -value : value;
@@ -70,17 +71,17 @@ abstract final class CurrencyFormat {
       text = '0,00';
     } else if (v >= 0.01) {
       // От 0,01 — ровно два знака (копейки).
-      text = v.toStringAsFixed(2);
+      text = v.toStringAsFixed(2).replaceAll('.', ',');
     } else {
       // Положительная сумма меньше 0,01 — до четырёх знаков.
-      final four = _trimZeros(v.toStringAsFixed(4));
+      final four = _trimZeros(v.toStringAsFixed(4)).replaceAll('.', ',');
       text = four == '0' ? '< 0,0001' : four;
     }
     return negative ? '-$text' : text;
   }
 
   /// Убирает хвостовые нули и точку у строки с фиксированной точностью
-  /// ('0,0010' -> '0,001'); строка из одних нулей сжимается до '0'.
+  /// ('0.0010' -> '0.001'); строка из одних нулей сжимается до '0'.
   static String _trimZeros(String fixed) {
     var t = fixed.replaceFirst(RegExp(r'0+$'), '');
     t = t.replaceFirst(RegExp(r'\.$'), '');

@@ -1,5 +1,3 @@
-// Copyright (c) 2026 Minkail. All rights reserved.
-
 import '../utils/currency_format.dart';
 import 'gen_error.dart';
 
@@ -68,16 +66,18 @@ class MessageCost {
   /// округлении — '< 0,0001 ₽', фактический ноль — '0,00 ₽'. Хранилище
   /// при этом сохраняет исходное число без округления — округляется
   /// только отображение. Стоимость неизвестна (null) — возвращается
-  /// 'Стоимость неизвестна', ноль не подставляется. Суммы с признаком
-  /// [isEstimate] помечаются ' (оценка)' — оценка не выдаётся за
-  /// фактическое списание.
+  /// 'Стоимость неизвестна', ноль не подставляется.
+  ///
+  /// L10-money-format-heal2: признак оценки ставится ПОСЛЕ валюты —
+  /// '1,25 ₽ (оценка)', а не '1.25 (оценка) ₽': сумма с валютой
+  /// читается как единое число, пометка относится ко всей строке.
   String get formatted {
     final c = cost;
     if (c == null) return 'Стоимость неизвестна';
     final text = CurrencyFormat.amountText(c);
-    final marked = isEstimate ? '$text (оценка)' : text;
     final sym = symbol;
-    return sym.isEmpty ? marked : '$marked $sym';
+    final withSymbol = sym.isEmpty ? text : '$text $sym';
+    return isEstimate ? '$withSymbol (оценка)' : withSymbol;
   }
 
   /// Всего токенов (вход + выход).
