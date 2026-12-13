@@ -39,6 +39,14 @@
 // cost == null и отформатировать честное «Стоимость неизвестна» —
 // ноль и пересчёт по курсу недопустимы. Поле total_cost читается
 // из usage как документированная сумма RouterAI.
+//
+// L10-money-format-fix-tests (лог CI run 49053967541, шаг 10 Run tests):
+// три ожидания старого формата денег (написаны ДО L10-money-format)
+// обновлены под единую политику CurrencyFormat.amountText: суммы от
+// 0,01 — ровно два знака, поэтому 3.4 -> «3,40 ₽» (и голое «3,40»
+// без валюты), 85 -> «85,00 ₽» в оценке «от ≈ 85,00 ₽ за запрос».
+// Продакшен не менялся; смысл проверок (сумма, валюта, отсутствие
+// выдуманного курса) сохранён.
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -150,7 +158,9 @@ void main() {
       expect(e.formatted, '≈ 8,67 ₽ за изображение');
     });
 
-    test('фактическая стоимость из usage — «3,4 ₽» (RUB, без курса)',
+    // L10-money-format-fix-tests: 3.4 — сумма от 0,01, ровно два знака:
+    // «3,40 ₽» (было «3,4 ₽» до L10).
+    test('фактическая стоимость из usage — «3,40 ₽» (RUB, без курса)',
         () {
       final c = MessageCost.fromUsage(
         const {'cost': 3.4},
@@ -161,9 +171,11 @@ void main() {
       // дальнейшие обращения идут без `!`.
       expect(c!.cost, 3.4);
       expect(c.currency, 'RUB');
-      expect(c.formatted, '3,4 ₽');
+      expect(c.formatted, '3,40 ₽');
     });
 
+    // L10-money-format-fix-tests: голая сумма без валюты — тоже два
+    // знака: «3,40» (было «3,4» до L10).
     test('пустая валюта НЕ считается долларом (рендер без символа \$)',
         () {
       final c = MessageCost.fromUsage(const {'cost': 3.4});
@@ -172,7 +184,7 @@ void main() {
       // дальнейшие обращения идут без `!`.
       expect(c!.currency, '');
       expect(c.symbol, '');
-      expect(c.formatted, '3,4');
+      expect(c.formatted, '3,40');
       expect(c.formatted.contains(r'$'), isFalse);
     });
   });
@@ -185,7 +197,9 @@ void main() {
       'pricing_units': <String, dynamic>{'seconds': 'second'},
     };
 
-    test('5 секунд — «от ≈ 85 ₽ за запрос»', () {
+    // L10-money-format-fix-tests: 85.0 — сумма от 0,01, ровно два знака:
+    // «от ≈ 85,00 ₽ за запрос» (было «от ≈ 85 ₽» до L10).
+    test('5 секунд — «от ≈ 85,00 ₽ за запрос»', () {
       final e = CostEstimator.estimate(
         modelId: 'kwaivgi/kling-v4.0',
         mediaParams: videoMedia,
@@ -194,7 +208,7 @@ void main() {
       );
       expect(e.isKnown, isTrue, reason: e.formatted);
       expect(e.currency, 'RUB');
-      expect(e.formatted, 'от ≈ 85 ₽ за запрос');
+      expect(e.formatted, 'от ≈ 85,00 ₽ за запрос');
     });
 
     test('без длительности оценка неизвестна (не выдаётся цена секунды)',

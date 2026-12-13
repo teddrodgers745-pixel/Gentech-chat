@@ -12,6 +12,14 @@
 // Тесты проверяют: запрос явно просит stream_options.include_usage,
 // usage доходит до потребителя StreamChunk, MessageCost резолвит
 // валюту RUB для cost_rub и НЕ выдумывает сумму для токен-only usage.
+//
+// L10-money-format-fix-tests (лог CI run 49053967541, шаг 10 Run tests):
+// ожидание формата суммы обновлено под единую политику L10
+// (CurrencyFormat.amountText). cost_rub 0.015 — сумма от 0,01,
+// поэтому отображается ровно двумя знаками: «0,01 ₽». Прежнее ожидание
+// «0,015 ₽» цементировало устаревший формат «полной точности».
+// Продакшен не менялся; проверка валюты RUB, сырой суммы
+// (closeTo 0.015) и счётчиков токенов сохранена.
 
 import 'dart:convert';
 import 'dart:io';
@@ -117,7 +125,10 @@ void main() {
       expect(cost.cost, closeTo(0.015, 0.0000001));
       expect(cost.promptTokens, 10);
       expect(cost.completionTokens, 20);
-      expect(cost.formatted, '0,015 ₽');
+      // L10-money-format-fix-tests: единая политика отображения — сумма
+      // от 0,01 показывается ровно двумя знаками («0,01 ₽»); сырая сумма
+      // 0.015 сохраняется без округления (см. closeTo выше).
+      expect(cost.formatted, '0,01 ₽');
       expect(cost.totalTokens, 30);
     },
   );
