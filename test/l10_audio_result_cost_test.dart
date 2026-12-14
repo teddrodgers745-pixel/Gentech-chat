@@ -8,6 +8,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -266,8 +267,7 @@ void main() {
   });
 
   test('L10-AUDIO-T-COST: GET вернул 0.86105448 RUB — стоимость в '
-      'MessageCost (RUB), аудиокарточка без VideoPlayerCard, итог '
-      'прибавлен ровно один раз', () async {
+      'MessageCost (RUB), итог прибавлен ровно один раз', () async {
     final server = await _AudioCostServer.start();
     addTearDown(server.close);
     server
@@ -318,10 +318,23 @@ void main() {
     chatTotal += second.addedRub;
     expect(chatTotal, closeTo(0.86105448, 1e-9));
     expect((reply.parts.single as AudioPart).cost, same(part.cost));
+  });
 
-    // UI: аудиокарточка, НЕ видеоплеер.
+  testWidgets(
+      'L10-AUDIO-T-COST-UI: аудиокарточка без VideoPlayerCard',
+      (tester) async {
     audioPlaybackFactoryOverride =
         (String source, {required bool isLocal}) => _FakeAudioPlayback();
+    final reply = ChatMessage(
+      id: 'a1-ui',
+      role: 'assistant',
+      parts: <MessagePart>[
+        AudioPart.fromUrl(
+          'https://cdn.example/l10-audio.mp3',
+          generationId: 'g-1',
+        ),
+      ],
+    );
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
@@ -535,15 +548,36 @@ void main() {
         'https://cdn.example/voice/final.mp3');
     expect(decodedUrl.cost!.cost, closeTo(0.5, 1e-9));
     expect(decodedUrl.generationId, 'g-url');
+  });
 
-    // UI старого аудио: аудиокарточка, не видеоплеер.
+  testWidgets(
+      'L10-AUDIO-T-LEGACY-UI: старый VideoPart-аудио рисуется '
+      'аудиокарточкой, не видеоплеером', (tester) async {
     audioPlaybackFactoryOverride =
         (String source, {required bool isLocal}) => _FakeAudioPlayback();
+    const legacyPath = '/tmp/l10_legacy_audio/audio_1.mp3';
+    final legacy = ChatMessage.fromJson(<String, dynamic>{
+      'id': 'm-old-audio-ui',
+      'role': 'assistant',
+      'parts': <Map<String, dynamic>>[
+        <String, dynamic>{
+          'type': 'video',
+          'localPath': legacyPath,
+          'remoteUrl': null,
+          'cost': <String, dynamic>{
+            'cost': 0.86105448,
+            'currency': 'RUB',
+          },
+        },
+      ],
+    });
+    expect(legacy.parts.single, isA<AudioPart>());
+
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
           body: SingleChildScrollView(
-            child: MessageView(message: roundTrip),
+            child: MessageView(message: legacy),
           ),
         ),
       ),
@@ -553,14 +587,21 @@ void main() {
     final card = tester.widget<AudioResultCard>(
       find.byType(AudioResultCard),
     );
-    expect(card.part.localPath, audioFile.path);
+    expect(card.part.localPath, legacyPath);
+    expect(card.part.cost!.cost, closeTo(0.86105448, 1e-9));
     expect(find.byType(VideoPlayerCard), findsNothing);
   });
 
-  test('L10-AUDIO-T-ACTIONS: duration из плеера; play/pause, сохранить '
-      'и поделиться получают тот же файл без новой генерации', () async {
+  testWidgets('L10-AUDIO-T-ACTIONS: duration из плеера; play/pause, '
+      'сохранить и поделиться получают тот же файл без новой генерации',
+      (tester) async {
     final file = File('${tempDir.path}/reply.mp3');
-    await file.writeAsBytes(<int>[0xFF, 0xFB, 5, 6, 7, 8]);
+    // testWidgets исполняется в fake-async зоне: реальный ввод-вывод
+    // (запись файла) выполняем в tester.runAsync, иначе await не
+    // завершается (см. шапку l10_friendly_errors_test.dart).
+    await tester.runAsync(
+      () => file.writeAsBytes(<int>[0xFF, 0xFB, 5, 6, 7, 8]),
+    );
 
     final counter = _ConnectionCounter();
     HttpOverrides.global = counter;

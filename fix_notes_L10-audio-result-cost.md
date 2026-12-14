@@ -1,17 +1,19 @@
 НЕДОСТАЮЩИЕ ФАЙЛЫ: нет
 
-## Причина бага
-1. `lib/screens/chat_screen.dart` (`_generateAudioSpeech`) намеренно создавал для результата TTS `VideoPart`, а `MessageView` отправлял его в `VideoPlayerCard` — аудио рисовалось чёрным видеополотном с чужими кнопками видео.
-2. Стоимость TTS терялась: `AudioSpeechExecutor` читал `X-Generation-Id`, но `_AudioCommon.fetchCost` принимал только число верхнего уровня (`total_cost/cost/cost_rub`) без проверки конечности/неотрицательности, а ID склеивался в URL строкой (без query-кодирования). Кроме того, `GenCompleted` выдавался только ПОСЛЕ ожидания GET стоимости — сбой/задержка в этом промежутке могли помешать доставке уже созданного оплаченного файла. Сериализация `chat_message.dart` теряла `cost` у ImagePart/VideoPart и не имела типа аудиочасти.
-3. Старые записи озвучки хранились как `type: video`.
-
-## Что изменено по слоям
-- **UI**: новый `AudioResultCard` (`lib/widgets/audio_result_card.dart`) — play/pause, длительность по данным плеера (`video_player` только как движок, БЕЗ виджета `VideoPlayer`/чёрного полотна), прогресс, сохранение и системный share того же файла; недоступный файл → заглушка «Аудио недоступно». `MessageView` рендерит `AudioPart` через `AudioResultCard`, `_costWidgets` учитывает стоимость AudioPart («Стоимость неизвестна» при null).
-- **State/Service**: `AudioSpeechExecutor` материализует файл и доставляет `GenCompleted(kind: 'audio')` независимо от исхода GET стоимости: быстрый GET (в пределах `costGrace`) включается сразу, медленный догоняет событием `GenCostUpdated`; `fetchCost` использует `GET {base}/generation` с `queryParameters: {'id': genId}` (корректное кодирование), тот же `Authorization: Bearer`, документированное поле `total_cost`, проверяет `num`, конечность и `>= 0`, возвращает `MessageCost(currency: 'RUB')`. Ошибка/500/нет ID → `cost == null` (не 0), файл остаётся доступен. `AudioSpeechExecutor.fetchGenerationCost` — повтор стоимости только GET, без нового POST. `ChatScreen` создаёт `AudioPart`, применяет позднюю стоимость идемпотентно, добавляя итог чата ровно один раз (`applyAudioCostToMessage`); восстановленные задачи также понимают `kind: 'audio'` и `GenCostUpdated`.
-- **Storage/Serialization**: добавлен `AudioPart` (localPath/remoteUrl, `MessageCost`, `generationId`), round-trip типом `audio`; `ImagePart`/`VideoPart` теперь сохраняют `cost`. Старый `type: video` переклассифицируется в `AudioPart` ТОЛЬКО по надёжным признакам (папка `GenTech/audio`, аудио-расширение mp3/wav/m4a/ogg/flac/... или `data:audio/...`); mp4/webm/mov и `GenTech/videos` остаются `VideoPart`.
-
-## Живой тест (как проверить)
-1. Выберите TTS-модель RouterAI, голос/формат, отправьте текст. Ожидается: в чате аудиокарточка (play/pause, длительность, сохранить, поделиться), НЕ видеоплеер; файл играется.
-2. При успешном `GET /api/v1/generation?id=<X-Generation-Id>` с `{"total_cost": ...}` под карточкой появляется сумма в ₽ (итог чата + один раз). При 500/таймауте/отсутствии ID — аудио остаётся доступным, подпись «Стоимость неизвестна» (не 0), повторный запрос стоимости не создаёт новый POST.
-3. Перезапустите приложение со старым чатом: старая озвучка (VideoPart с `.mp3`/папкой `GenTech/audio`) показывается аудиокарточкой, путь/стоимость сохранены; обычное видео остаётся видеоплеером.
-4. `flutter test --reporter expanded` — включая `test/l10_audio_result_cost_test.dart` (L10-AUDIO-T-POST/COST/COST-LATE/NOCOST/LEGACY/ACTIONS) — зелёный.
+HEAL L10-audio-result-cost (лог CI run 49372630445, шаг 9 Analyze Code):
+1. `lib/widgets/audio_result_card.dart`: `Undefined class 'ValueListenable'`
+   (строки 58 и 88) — добавлен явный импорт
+   `package:flutter/foundation.dart show ValueListenable`.
+2. `test/l10_audio_result_cost_test.dart`:
+   - `Undefined class 'ValueListenable'` (133) — добавлен такой же импорт
+     `flutter/foundation.dart show ValueListenable`;
+   - `Undefined name 'tester'` в L10-AUDIO-T-COST, L10-AUDIO-T-LEGACY и
+     L10-AUDIO-T-ACTIONS: обычные `test()` использовали `tester`.
+     UI-части COST и LEGACY вынесены в отдельные именованные `testWidgets`
+     (L10-AUDIO-T-COST-UI, L10-AUDIO-T-LEGACY-UI) с сохранением всех
+     проверок; ACTIONS переведён на `testWidgets`, а реальная запись файла
+     выполняется через `tester.runAsync` (fake-async не завершает I/O).
+3. Информационные сообщения анализатора (deprecated_member_use,
+   prefer_const_constructors, unnecessary_import в chat_screen и др.) при
+   `flutter analyze --no-fatal-infos` не являются падениями и по правилу
+   минимального HEAL не трогались.
