@@ -823,13 +823,25 @@ class _CodeBlock extends StatelessWidget {
         children: [
           Padding(
             padding: const EdgeInsets.fromLTRB(12, 6, 4, 0),
+            // L10-settings-cards-fix (лог CI run 49286956617, шаг Run
+            // tests: «A RenderFlex overflowed by 22 pixels on the right»
+            // у этого Row на экране 360 при textScale 1.6): текст языка —
+            // негибкий ребёнок Row, а Spacer не даёт гибкости против
+            // минимальных intrinsic-размеров детей. Текст языка сделан
+            // гибким (Expanded + ellipsis), Spacer убран. На обычной
+            // ширине геометрия прежняя: Expanded получает ровно остаток
+            // после кнопки, короткий язык отрисовывается как раньше;
+            // кнопка «Копировать» сохраняет размер и доступность.
             child: Row(
               children: [
-                Text(
-                  lang.isEmpty ? 'код' : lang,
-                  style: TextStyle(color: p.muted, fontSize: 12),
+                Expanded(
+                  child: Text(
+                    lang.isEmpty ? 'код' : lang,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: p.muted, fontSize: 12),
+                  ),
                 ),
-                const Spacer(),
                 TextButton.icon(
                   onPressed: () {
                     Clipboard.setData(ClipboardData(text: code));
