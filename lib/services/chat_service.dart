@@ -10,6 +10,7 @@ import 'package:http/http.dart' as http;
 import '../app_state.dart';
 import '../core/auth/polza_auth_service.dart';
 import '../core/auth/routerai_auth_service.dart';
+import '../core/errors/friendly_error.dart';
 import '../core/generation/active_model_controller.dart';
 import '../core/generation/artifact_materializer.dart';
 import '../core/generation/search_capability_resolver.dart';
@@ -107,17 +108,23 @@ class ToolOutcome {
   const ToolOutcome(this.ok, this.text, {this.media = const <ToolMedia>[]});
 }
 
-class ChatServiceException implements Exception {
+class ChatServiceException implements Exception, CodedHttpException {
+  @override
   final String message;
+  @override
   final int? statusCode;
   final String url;
   final String tokenPrefix;
+
+  /// L10-friendly-errors: санитизированная диагностика (без секретов).
+  final String diagnostic;
 
   ChatServiceException(
     this.message, {
     this.statusCode,
     this.url = '',
     this.tokenPrefix = '',
+    this.diagnostic = '',
   });
 
   @override
@@ -1438,24 +1445,16 @@ class ChatService {
       // (GET /api/v1/generation?id=<X-Generation-Id> -> total_cost).
       final generationId = _headerValue(resp.headers, 'x-generation-id');
       if (resp.statusCode != 200) {
-        // Тело ошибки (в том числе 402) сохраняется в сообщении
-        // исключения — терять его нельзя.
+        // L10-friendly-errors: тело ответа разбирается в человеческое
+        // сообщение; сырой дамп и токен в UI/исключение не попадают.
         final body = await resp.stream.bytesToString();
-        final cond = cleanKey.length > 8;
-        final tokenPrefix = cond
-            ? '${cleanKey.substring(0, 8)}'
-                '...${cleanKey.substring(cleanKey.length - 8)}'
-            : 'SHORT...';
+        final friendly = FriendlyError.fromStatus(resp.statusCode, body);
         throw ChatServiceException(
-          _describeError(
-            resp.statusCode,
-            body,
-            baseUrl: base,
-            tokenPrefix: tokenPrefix,
-          ),
+          friendly.userMessage,
           statusCode: resp.statusCode,
           url: '$base/chat/completions',
-          tokenPrefix: tokenPrefix,
+          tokenPrefix: FriendlyError.maskSecret(cleanKey),
+          diagnostic: friendly.diagnostic,
         );
       }
 
@@ -1474,10 +1473,15 @@ class ChatService {
         } catch (_) {}
         final topErr = decodedTop?['error'];
         if (topErr is Map && decodedTop?['choices'] is! List) {
+          final friendly = FriendlyError.fromProviderMessage(
+            _extractError(body),
+            prefix: 'Ошибка провайдера',
+          );
           throw ChatServiceException(
-            'Ошибка провайдера: ${_extractError(body)}',
+            friendly.userMessage,
             statusCode: resp.statusCode,
             url: '$base/chat/completions',
+            diagnostic: friendly.diagnostic,
           );
         }
         String content = '';
@@ -1593,8 +1597,13 @@ class ChatService {
           final rawError = json['error'];
           if (rawError is Map) {
             final msg = rawError['message'];
-            providerStreamError = 'Ошибка провайдера: '
-                '${msg is String && msg.trim().isNotEmpty ? msg.trim() : jsonEncode(rawError)}';
+            final reason = (msg is String && msg.trim().isNotEmpty)
+                ? msg.trim()
+                : jsonEncode(rawError);
+            providerStreamError = FriendlyError.fromProviderMessage(
+              reason,
+              prefix: 'Ошибка провайдера',
+            ).userMessage;
             break;
           }
           final rawUsage = json['usage'];
@@ -1736,6 +1745,17 @@ class ChatService {
     }
   }
 
+  /// Текст ошибки предзапроса поиска: безопасное человеческое сообщение
+  /// без сырого `$e`, секретов и стектрейса.
+  static String _searchErrorText(FriendlyError f) =>
+      'Предзапрос поиска не удался: ${f.userMessage}';
+
+  /// L10-friendly-errors: доступ к той же безопасной классификации
+  /// для живого теста секретов в ошибке поиска.
+  @visibleForTesting
+  static String searchErrorTextForTest(Object error) =>
+      _searchErrorText(FriendlyError.fromException(error));
+
   /// Предзапрос к поисковой модели (режим «Модель-инструмент»).
   /// Поиск реально включается в тело API: для Polza и RouterAI — плагин
   /// `web` (провайдер ищет один раз до вызова модели, работает с любой
@@ -1834,10 +1854,8 @@ class ChatService {
           )
           .timeout(_toolTimeout);
       if (resp.statusCode < 200 || resp.statusCode >= 300) {
-        return _SearchModelResult(
-          error: 'Предзапрос поиска не удался: HTTP ${resp.statusCode}: '
-              '${_extractError(resp.body)}',
-        );
+        final f = FriendlyError.fromStatus(resp.statusCode, resp.body);
+        return _SearchModelResult(error: _searchErrorText(f));
       }
       final j = jsonDecode(resp.body);
       if (j is! Map) return const _SearchModelResult();
@@ -1878,9 +1896,8 @@ class ChatService {
             'за 30 секунд.',
       );
     } catch (e) {
-      return _SearchModelResult(
-        error: 'Предзапрос поиска не удался: $e',
-      );
+      final f = FriendlyError.fromException(e);
+      return _SearchModelResult(error: _searchErrorText(f));
     } finally {
       client.close();
     }
@@ -2115,10 +2132,15 @@ class ChatService {
           body.length > 20000 ? body.substring(0, 20000) : body,
         );
       }
+      final safeBody = FriendlyError.sanitizeProviderReason(body);
+      final clipped = safeBody.length > 500
+          ? '${safeBody.substring(0, 500)}…'
+          : safeBody;
       return ToolOutcome(
         false,
-        'Ошибка HTTP ${resp.statusCode}: '
-            '${body.length > 500 ? body.substring(0, 500) : body}',
+        clipped.isEmpty
+            ? 'Ошибка HTTP ${resp.statusCode}.'
+            : 'Ошибка HTTP ${resp.statusCode}: $clipped',
       );
     } on TimeoutException {
       return const ToolOutcome(
@@ -2126,7 +2148,11 @@ class ChatService {
         'Ошибка: инструмент не ответил за 30 секунд.',
       );
     } catch (e) {
-      return ToolOutcome(false, 'Ошибка вызова инструмента: $e');
+      final f = FriendlyError.fromException(e);
+      return ToolOutcome(
+        false,
+        'Ошибка вызова инструмента: ${f.userMessage}',
+      );
     } finally {
       client.close();
       if (identical(_client, client)) _client = null;
@@ -2236,40 +2262,20 @@ class ChatService {
 
   String _scalar(Object? v) => v?.toString() ?? '';
 
-  String _describeError(
-    int code,
-    String body, {
-    String baseUrl = '',
-    String tokenPrefix = '',
-  }) {
-    if (code == 401) {
-      return 'Ошибка авторизации (401). URL: $baseUrl/chat/completions. '
-          'Токен: $tokenPrefix';
-    }
-    switch (code) {
-      case 402:
-        // 402 может означать и лимит ключа, а не только недостаток
-        // баланса: причина провайдера сохраняется в сообщении
-        // (тело ответа не теряется), баланс/лимит различает
-        // только подтверждённый текст провайдера.
-        final details = _extractError(body).trim();
-        if (details.isEmpty) return 'Ошибка оплаты или лимита (402).';
-        return 'Ошибка оплаты или лимита (402): $details';
-      case 429:
-        return 'Слишком много запросов (429). Подождите немного.';
-    }
-    return 'Ошибка $code: ${_extractError(body)}';
-  }
-
   String _extractError(String body) {
+    String raw = '';
     try {
       final j = jsonDecode(body);
       if (j is Map && j['error'] is Map) {
         final m = (j['error'] as Map)['message'];
-        if (m != null) return m.toString();
+        if (m != null) raw = m.toString();
+      } else if (j is Map && j['message'] != null) {
+        raw = j['message'].toString();
       }
-      if (j is Map && j['message'] != null) return j['message'].toString();
     } catch (_) {}
-    return body.length > 300 ? body.substring(0, 300) : body;
+    if (raw.trim().isEmpty) raw = body;
+    final safe = FriendlyError.sanitizeProviderReason(raw);
+    if (safe.length > 300) return '${safe.substring(0, 300)}…';
+    return safe;
   }
 }

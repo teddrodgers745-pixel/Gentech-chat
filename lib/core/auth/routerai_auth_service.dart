@@ -10,6 +10,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../app_state.dart';
 import '../catalog/provider_catalog_service.dart';
+import '../errors/friendly_error.dart';
 import '../storage.dart';
 import 'polza_auth_service.dart' show PkcePair;
 
@@ -133,6 +134,7 @@ class RouterAiAuthService extends ChangeNotifier {
   String? _accessToken;
   RouterAiAccountInfo? _account;
   String? _errorMessage;
+  FriendlyError? _lastError;
   bool _loadingBalance = false;
 
   PkcePair? _pendingPkce;
@@ -157,6 +159,11 @@ class RouterAiAuthService extends ChangeNotifier {
   RouterAiAccountInfo? get account => _account;
   String? get errorMessage => _errorMessage;
 
+  /// L10-friendly-errors: безопасная и диагностическая части ошибки.
+  FriendlyError? get lastError => _lastError;
+  String? get errorDiagnostic => _lastError?.diagnostic;
+  bool get canRetryError => _lastError?.retryable ?? false;
+
   /// Маскированное представление ключа для показа в UI.
   String get maskedToken {
     final t = _accessToken ?? '';
@@ -167,6 +174,17 @@ class RouterAiAuthService extends ChangeNotifier {
 
   /// Алиас: запуск входа в один клик.
   Future<void> login() => startOAuthPkceFlow();
+
+  /// L10-friendly-errors: повтор входа ВСЕГДА новым PKCE-flow.
+  /// Одноразовый authorization_code не переиспользуется.
+  Future<void> retryAuthFlow() async {
+    _errorMessage = null;
+    _lastError = null;
+    _pendingPkce = null;
+    _pendingRedirectUri = null;
+    _isExchanging = false;
+    await startOAuthPkceFlow();
+  }
 
   /// Восстановление сессии при старте приложения.
   Future<void> load() async {
@@ -206,6 +224,7 @@ class RouterAiAuthService extends ChangeNotifier {
     if (_accessToken != null && _accessToken!.isNotEmpty) {
       _status = RouterAiAuthStatus.authenticated;
       _errorMessage = null;
+      _lastError = null;
       notifyListeners();
       return;
     }
@@ -213,6 +232,7 @@ class RouterAiAuthService extends ChangeNotifier {
     await _stopLoopbackServer();
     _isExchanging = false;
     _errorMessage = null;
+    _lastError = null;
     _status = RouterAiAuthStatus.authenticating;
     notifyListeners();
 
@@ -222,11 +242,14 @@ class RouterAiAuthService extends ChangeNotifier {
     final HttpServer server;
     try {
       server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-    } catch (_) {
-      cancelAuthFlow(
-        error: 'Не удалось запустить локальный callback-сервер. '
+    } catch (e) {
+      final f = FriendlyError.local(
+        'Не удалось запустить локальный callback-сервер. '
             'Проверьте сеть и повторите.',
+        kind: FriendlyErrorKind.network,
+        diagnostic: e.toString(),
       );
+      cancelAuthFlow(error: f.userMessage, friendly: f);
       return;
     }
     _loopbackServer = server;
@@ -241,9 +264,12 @@ class RouterAiAuthService extends ChangeNotifier {
     _timeoutTimer?.cancel();
     _timeoutTimer = Timer(const Duration(minutes: 5), () {
       if (_status == RouterAiAuthStatus.authenticating) {
-        cancelAuthFlow(
-          error: 'Время ожидания входа в браузере истекло. Попробуйте снова.',
+        final f = FriendlyError.local(
+          'Время ожидания входа в браузере истекло. Попробуйте снова.',
+          kind: FriendlyErrorKind.timeout,
+          diagnostic: 'oauth waiting timeout',
         );
+        cancelAuthFlow(error: f.userMessage, friendly: f);
       }
     });
 
@@ -258,7 +284,9 @@ class RouterAiAuthService extends ChangeNotifier {
       },
     );
 
-    debugPrint('[RouterAiAuth] Opening authorize URL: $authUri');
+    // L10-friendly-errors: в лог не попадают state/code_challenge/code.
+    debugPrint('[RouterAiAuth] Opening authorize URL: '
+        '${authUri.scheme}://${authUri.host}${authUri.path}');
 
     try {
       final launched = await launchUrl(
@@ -266,10 +294,20 @@ class RouterAiAuthService extends ChangeNotifier {
         mode: LaunchMode.externalApplication,
       );
       if (!launched) {
-        cancelAuthFlow(error: 'Не удалось открыть браузер для входа.');
+        final f = FriendlyError.local(
+          'Не удалось открыть браузер для входа.',
+          kind: FriendlyErrorKind.unknown,
+          retryable: true,
+        );
+        cancelAuthFlow(error: f.userMessage, friendly: f);
       }
     } catch (_) {
-      cancelAuthFlow(error: 'Ошибка запуска браузера. Проверьте его наличие.');
+      final f = FriendlyError.local(
+        'Ошибка запуска браузера. Проверьте его наличие.',
+        kind: FriendlyErrorKind.unknown,
+        retryable: true,
+      );
+      cancelAuthFlow(error: f.userMessage, friendly: f);
     }
   }
 
@@ -362,7 +400,11 @@ class RouterAiAuthService extends ChangeNotifier {
     final params = uri.queryParameters;
     if (params.containsKey('error')) {
       final desc = params['error_description'] ?? params['error'] ?? 'Отказ';
-      cancelAuthFlow(error: 'Авторизация отклонена: $desc');
+      final f = FriendlyError.fromProviderMessage(
+        desc.toString(),
+        prefix: 'Авторизация отклонена',
+      );
+      cancelAuthFlow(error: f.userMessage, friendly: f);
       return false;
     }
 
@@ -372,9 +414,12 @@ class RouterAiAuthService extends ChangeNotifier {
         incomingState != null &&
         incomingState.isNotEmpty &&
         incomingState != expectedState) {
-      cancelAuthFlow(
-        error: 'Ошибка безопасности OAuth (несовпадение параметра state).',
+      final f = FriendlyError.local(
+        'Ошибка безопасности OAuth (несовпадение параметра state).',
+        kind: FriendlyErrorKind.auth,
+        retryable: false,
       );
+      cancelAuthFlow(error: f.userMessage, friendly: f);
       return false;
     }
 
@@ -386,7 +431,12 @@ class RouterAiAuthService extends ChangeNotifier {
 
     final code = params['code']?.trim() ?? '';
     if (code.isEmpty) {
-      cancelAuthFlow(error: 'В ответе провайдера отсутствует код авторизации.');
+      final f = FriendlyError.local(
+        'В ответе провайдера отсутствует код авторизации.',
+        kind: FriendlyErrorKind.badRequest,
+        retryable: true,
+      );
+      cancelAuthFlow(error: f.userMessage, friendly: f);
       return false;
     }
 
@@ -396,6 +446,10 @@ class RouterAiAuthService extends ChangeNotifier {
   /// Обмен authorization_code + code_verifier (PKCE) на ключ RouterAI.
   /// Тело — ровно по документации: {"code", "code_verifier",
   /// "callback_url"} без grant_type; ответ: {"key": "sk-..."}.
+  ///
+  /// L10-friendly-errors: одноразовый код обменивается РОВНО ОДИН раз.
+  /// Автоматический повтор того же кода (form-urlencoded fallback) удалён:
+  /// повтор входа — только новый PKCE-flow.
   Future<bool> _exchangeCodeForToken(String code) async {
     if (_isExchanging) return false;
     _isExchanging = true;
@@ -411,7 +465,12 @@ class RouterAiAuthService extends ChangeNotifier {
 
     if (callbackUrl.isEmpty || codeVerifier.isEmpty) {
       _isExchanging = false;
-      cancelAuthFlow(error: 'PKCE-сессия истекла. Запустите вход заново.');
+      final f = FriendlyError.local(
+        'PKCE-сессия истекла. Запустите вход заново.',
+        kind: FriendlyErrorKind.auth,
+        diagnostic: 'pkce session expired before token exchange',
+      );
+      cancelAuthFlow(error: f.userMessage, friendly: f);
       return false;
     }
 
@@ -422,7 +481,6 @@ class RouterAiAuthService extends ChangeNotifier {
     };
 
     try {
-      // 1. Основной запрос в формате JSON (документация RouterAI).
       final response = await _dio.post<String>(
         routeraiTokenEndpoint,
         data: jsonEncode(payload),
@@ -436,39 +494,9 @@ class RouterAiAuthService extends ChangeNotifier {
         ),
       );
 
-      var body = response.data ?? '';
-      var status = response.statusCode ?? 0;
-
-      // 2. Fallback: если сервер жалуется на формат/redirect_uri —
-      // повторяем x-www-form-urlencoded с теми же тремя полями.
-      if (status == 400 &&
-          (body.contains('redirect_uri') ||
-              body.contains('invalid_request'))) {
-        debugPrint(
-            '[RouterAiAuth] Retrying token exchange with form-urlencoded...');
-        final retryRes = await _dio.post<String>(
-          routeraiTokenEndpoint,
-          data: <String, String>{
-            'code': code,
-            'code_verifier': codeVerifier,
-            'callback_url': callbackUrl,
-          },
-          options: Options(
-            contentType: Headers.formUrlEncodedContentType,
-            headers: const <String, String>{'Accept': 'application/json'},
-            responseType: ResponseType.plain,
-            validateStatus: (_) => true,
-          ),
-        );
-        if ((retryRes.statusCode ?? 0) >= 200 &&
-            (retryRes.statusCode ?? 0) < 300) {
-          body = retryRes.data ?? '';
-          status = retryRes.statusCode ?? 0;
-        }
-      }
-
-      debugPrint('[RouterAiAuth] /auth/keys -> HTTP $status: '
-          '${body.length > 500 ? '${body.substring(0, 500)}…' : body}');
+      final body = response.data ?? '';
+      final status = response.statusCode ?? 0;
+      debugPrint('[RouterAiAuth] /auth/keys -> HTTP $status');
 
       if (status >= 200 && status < 300) {
         Map<String, dynamic> data = <String, dynamic>{};
@@ -476,18 +504,14 @@ class RouterAiAuthService extends ChangeNotifier {
           final decoded = jsonDecode(body);
           if (decoded is Map) {
             data = Map<String, dynamic>.from(decoded);
-            // Ключ может лежать в data['data'] (обёртка ответа).
             if (data['data'] is Map) {
               data = Map<String, dynamic>.from(data['data'] as Map);
             }
           }
         } catch (_) {}
 
-        // Документация RouterAI: ключ приходит в поле 'key' (sk-...).
-        final key =
-            (data['key'] ?? data['api_key'] ?? '').toString().trim();
-        final userId =
-            (data['user_id'] ?? data['id'] ?? '').toString().trim();
+        final key = (data['key'] ?? data['api_key'] ?? '').toString().trim();
+        final userId = (data['user_id'] ?? data['id'] ?? '').toString().trim();
 
         if (key.startsWith('sk-')) {
           await _saveDebug(raw: body, parsed: key, error: '');
@@ -495,48 +519,67 @@ class RouterAiAuthService extends ChangeNotifier {
           return _finalizeLogin(accessToken: key, userId: userId);
         }
 
-        await _saveDebug(raw: body, parsed: key, error: 'HTTP $status');
-        _isExchanging = false;
-        cancelAuthFlow(
-          error: 'Сервер RouterAI вернул ответ без ключа sk-. '
-              'HTTP $status: ${_clip(body)}',
+        await _saveDebug(
+          raw: body,
+          parsed: '',
+          error: 'HTTP $status: no access key',
         );
+        _isExchanging = false;
+        final f = FriendlyError.local(
+          'Сервер RouterAI вернул ответ без ключа доступа. '
+              'Запустите вход заново.',
+          kind: FriendlyErrorKind.badRequest,
+          diagnostic: 'token endpoint HTTP $status without sk- key',
+        );
+        cancelAuthFlow(error: f.userMessage, friendly: f);
         return false;
       }
 
-      await _saveDebug(raw: body, parsed: '', error: 'HTTP $status');
-      _isExchanging = false;
-      cancelAuthFlow(
-        error: 'Не удалось обменять код авторизации на ключ RouterAI. '
-            'HTTP $status: ${_clip(body)}',
+      final f = FriendlyError.fromStatus(
+        status,
+        body,
+        context: 'routerai oauth token exchange',
       );
+      await _saveDebug(
+        raw: f.diagnostic,
+        parsed: '',
+        error: f.code,
+      );
+      _isExchanging = false;
+      cancelAuthFlow(error: f.userMessage, friendly: f);
       return false;
     } catch (e) {
       _isExchanging = false;
-      await _saveDebug(raw: e.toString(), parsed: '', error: 'network');
-      cancelAuthFlow(
-        error: 'Сетевая ошибка при обмене кода PKCE на ключ RouterAI: $e',
+      final f = FriendlyError.fromException(
+        e,
+        context: 'routerai oauth token exchange',
       );
+      await _saveDebug(raw: f.diagnostic, parsed: '', error: f.code);
+      cancelAuthFlow(error: f.userMessage, friendly: f);
       return false;
     }
   }
 
-  /// Обрезка сырого тела для сообщения об ошибке (читаемость в UI).
-  static String _clip(String raw) {
-    final t = raw.replaceAll('\n', ' ').trim();
-    return t.length > 800 ? '${t.substring(0, 800)}…' : t;
-  }
-
   /// Запись OAuth-отладки в хранилище (её читает RouterAiAuthSection).
+  /// L10-friendly-errors: секреты (ключи, коды, токены) сюда не пишутся.
   Future<void> _saveDebug({
     required String raw,
     required String parsed,
     required String error,
   }) async {
     try {
-      await storage.setString(debugRawKey, raw);
-      await storage.setString(debugParsedKey, parsed);
-      await storage.setString(debugErrorKey, error);
+      await storage.setString(
+        debugRawKey,
+        FriendlyError.sanitizeForDiagnostic(raw),
+      );
+      await storage.setString(
+        debugParsedKey,
+        parsed.trim().isEmpty ? '' : FriendlyError.maskSecret(parsed),
+      );
+      await storage.setString(
+        debugErrorKey,
+        FriendlyError.sanitizeForDiagnostic(error),
+      );
     } catch (_) {}
   }
 
@@ -545,6 +588,7 @@ class RouterAiAuthService extends ChangeNotifier {
     final input = rawInput.trim();
     if (input.isEmpty) return false;
     _errorMessage = null;
+    _lastError = null;
     _status = RouterAiAuthStatus.authenticating;
     notifyListeners();
 
@@ -564,7 +608,12 @@ class RouterAiAuthService extends ChangeNotifier {
       return _exchangeCodeForToken(input);
     }
     if (!input.startsWith('sk-')) {
-      cancelAuthFlow(error: 'Ключ RouterAI должен начинаться с sk-.');
+      final f = FriendlyError.local(
+        'Ключ RouterAI должен начинаться с sk-.',
+        kind: FriendlyErrorKind.auth,
+        retryable: false,
+      );
+      cancelAuthFlow(error: f.userMessage, friendly: f);
       return false;
     }
     return _finalizeLogin(accessToken: input);
@@ -585,6 +634,7 @@ class RouterAiAuthService extends ChangeNotifier {
     _accessToken = accessToken;
     _status = RouterAiAuthStatus.authenticated;
     _errorMessage = null;
+    _lastError = null;
 
     _account = RouterAiAccountInfo(
       userId: userId.isNotEmpty ? userId : (_account?.userId ?? ''),
@@ -707,6 +757,8 @@ class RouterAiAuthService extends ChangeNotifier {
   void debugAuthenticatedSession(String token) {
     _accessToken = token;
     _status = RouterAiAuthStatus.authenticated;
+    _errorMessage = null;
+    _lastError = null;
     notifyListeners();
   }
 
@@ -714,20 +766,53 @@ class RouterAiAuthService extends ChangeNotifier {
   @visibleForTesting
   void debugResetSession() {
     _accessToken = null;
+    _account = null;
     _errorMessage = null;
+    _lastError = null;
+    _pendingPkce = null;
+    _pendingRedirectUri = null;
+    _isExchanging = false;
     _status = RouterAiAuthStatus.unauthenticated;
     notifyListeners();
   }
 
+  /// L10-friendly-errors: тестовые helper'ы для проверки нового flow.
+  @visibleForTesting
+  void debugSeedPendingPkceForTest(PkcePair pkce, String redirectUri) {
+    _pendingPkce = pkce;
+    _pendingRedirectUri = redirectUri;
+    _isExchanging = false;
+  }
+
+  @visibleForTesting
+  PkcePair? get debugPendingPkceForTest => _pendingPkce;
+
   /// Отмена текущего ожидания авторизации.
-  void cancelAuthFlow({String? error}) {
+  void cancelAuthFlow({String? error, FriendlyError? friendly}) {
     _timeoutTimer?.cancel();
     _pendingPkce = null;
     _pendingRedirectUri = null;
     _isExchanging = false;
     unawaited(_stopLoopbackServer());
-    _errorMessage = error;
-    _status = error != null
+    if (friendly != null) {
+      _lastError = friendly;
+      _errorMessage = friendly.userMessage;
+    } else if (error != null) {
+      final safe = FriendlyError.sanitizeProviderReason(error);
+      final f = FriendlyError.local(
+        safe.isEmpty
+            ? 'Не удалось выполнить действие. Повторите попытку.'
+            : safe,
+        kind: FriendlyErrorKind.unknown,
+        diagnostic: error,
+      );
+      _lastError = f;
+      _errorMessage = f.userMessage;
+    } else {
+      _lastError = null;
+      _errorMessage = null;
+    }
+    _status = _errorMessage != null
         ? RouterAiAuthStatus.error
         : (_accessToken != null && _accessToken!.isNotEmpty
             ? RouterAiAuthStatus.authenticated
@@ -747,6 +832,7 @@ class RouterAiAuthService extends ChangeNotifier {
     _accessToken = null;
     _account = null;
     _errorMessage = null;
+    _lastError = null;
     _status = RouterAiAuthStatus.unauthenticated;
     await _tokenStore.clear();
 

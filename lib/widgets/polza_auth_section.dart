@@ -103,7 +103,7 @@ class _PolzaAuthSectionState extends State<PolzaAuthSection> {
               autocorrect: false,
               decoration: const InputDecoration(
                 labelText: 'Код авторизации или ключ',
-                hintText: 'sk-...',
+                hintText: 'pza_...',
               ),
             ),
           ],
@@ -337,10 +337,26 @@ class _PolzaAuthSectionState extends State<PolzaAuthSection> {
                 ),
                 const SizedBox(width: 8),
                 Expanded(
-                  child: Text(
-                    err,
-                    softWrap: true,
-                    style: TextStyle(fontSize: 12.5, color: p.text),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        err,
+                        softWrap: true,
+                        style: TextStyle(fontSize: 12.5, color: p.text),
+                      ),
+                      if (polzaAuth.canRetryError) ...[
+                        const SizedBox(height: 6),
+                        OutlinedButton.icon(
+                          key: const ValueKey<String>(
+                            'polza_auth_retry_button',
+                          ),
+                          onPressed: polzaAuth.retryAuthFlow,
+                          icon: const Icon(Icons.refresh_rounded, size: 16),
+                          label: const Text('Повторить'),
+                        ),
+                      ],
+                    ],
                   ),
                 ),
               ],

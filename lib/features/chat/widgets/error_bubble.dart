@@ -2,8 +2,8 @@
 
 import 'package:flutter/material.dart';
 
+import '../../../core/errors/friendly_error.dart';
 import '../../../core/models/gen_error.dart';
-import '../../../core/models/gen_error_mapper.dart';
 import '../../../screens/settings_screen.dart';
 
 /// Контекстное действие карточки ошибки. Ровно одно на карточку.
@@ -27,6 +27,10 @@ enum _ErrorAction { retry, changeModel, settings }
 /// параметры изображения), 402 (исчерпание лимита OAuth-ключа RouterAI),
 /// 403 (запрет веб-поиска политиками команды), 404 (отсеяны провайдеры
 /// фильтрами only/ignore) и 503 (недоступен flex или клонирование голоса).
+///
+/// L10-friendly-errors: перед показом детали проходят безопасный mapper
+/// (старые записи истории с сырым DioException/SocketException/токеном
+/// не показывают технический дамп).
 class ErrorBubble extends StatelessWidget {
   final GenError error;
 
@@ -98,7 +102,7 @@ class ErrorBubble extends StatelessWidget {
   /// Подсказка-уточнение по типовым причинам RouterAI (R-COST-1).
   /// null — подсказки нет, показывается только причина провайдера.
   String? get _hint {
-    final d = GenErrorMapper.detailsOf(error).toLowerCase();
+    final d = FriendlyError.fromGenError(error).safeDetails.toLowerCase();
     switch (error) {
       case InsufficientFunds():
         // 402: баланс либо лимит ключа; для OAuth-ключа RouterAI лимит
@@ -182,12 +186,13 @@ class ErrorBubble extends StatelessWidget {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
     final hint = _hint;
-    final details = GenErrorMapper.detailsOf(error);
-    final bodyText = details.trim().isNotEmpty
+    final safe = FriendlyError.fromGenError(error);
+    final details = safe.safeDetails.trim();
+    final bodyText = details.isNotEmpty
         ? details
-        : error.message.trim().isNotEmpty
-            ? error.message
-            : 'Не удалось получить ответ от модели.';
+        : (safe.userMessage.trim().isNotEmpty
+            ? safe.userMessage
+            : 'Не удалось получить ответ от модели.');
     return Container(
       width: double.infinity,
       margin: const EdgeInsets.symmetric(vertical: 6),

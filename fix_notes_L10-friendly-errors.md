@@ -1,0 +1,10 @@
+НЕДОСТАЮЩИЕ ФАЙЛЫ: нет
+
+Причина: OAuth-карточки показывали сырой errorMessage (DioException/SocketException с hostname, errno, токеном), ChatService подставлял `$e` в ошибки предзапроса поиска и инструментов, аудио-исполнители — в NetworkError.details, а отладочное хранилище OAuth сохраняло сырые ответы/ключи. Плюс form-urlencoded fallback повторно отправлял одноразовый authorization_code.
+
+Что изменено по слоям:
+1) UI: обе OAuth-карточки показывают только человеческое сообщение; для сетевых/временных сбоев добавлена кнопка «Повторить» (key polza_auth_retry_button / routerai_auth_retry_button), которая запускает новый flow. ErrorBubble показывает безопасный mapper GenError (старые записи истории тоже безопасны).
+2) State/Service: добавлен lib/core/errors/friendly_error.dart — классификация DNS/timeout/401/402/429/5xx/модерации, безопасное userMessage и редактированная диагностика (без токенов, auth-кодов, секретных query/JSON-полей, стектрейсов). Polza/RouterAI OAuth: ошибка обмена классифицируется, одноразовый код обменивается ровно одним POST (fallback удалён), повтор — только новый PKCE-flow (retryAuthFlow). ChatService/аудио/GenErrorMapper санитизируют `$e` и provider-детали, сохраняя осмысленные 402/лимит/модерацию.
+3) Storage/Serialization: _saveDebug пишет только санитизированную диагностику, parsed-ключ маскируется; GenErrorMapper.detailsOf/fromCode и ErrorBubble безопасно отображают старые записи, не перезаписывая исходные данные.
+
+Как проверить живым тестом: открыть настройки при недоступном DNS (или временно заблокировать routerai.ru) и нажать вход — карточка покажет «Не удалось подключиться. Проверьте интернет и повторите.» и «Повторить»; в логах/отладке нет токена, в UI нет DioException/hostname/errno; нажать «Повторить» — откроется новый OAuth-flow с новым state/code_challenge; при 402 провайдера в чате карточка «Ошибка оплаты или лимита» сохраняет причину и не предлагает бесплатный повтор. Автотесты: flutter test test/l10_friendly_errors_test.dart и весь набор.

@@ -378,10 +378,26 @@ class _RouterAiAuthSectionState extends State<RouterAiAuthSection> {
                 ),
                 const SizedBox(width: 8),
                 Expanded(
-                  child: Text(
-                    err,
-                    softWrap: true,
-                    style: TextStyle(fontSize: 12.5, color: p.text),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        err,
+                        softWrap: true,
+                        style: TextStyle(fontSize: 12.5, color: p.text),
+                      ),
+                      if (routerAiAuth.canRetryError) ...[
+                        const SizedBox(height: 6),
+                        OutlinedButton.icon(
+                          key: const ValueKey<String>(
+                            'routerai_auth_retry_button',
+                          ),
+                          onPressed: routerAiAuth.retryAuthFlow,
+                          icon: const Icon(Icons.refresh_rounded, size: 16),
+                          label: const Text('Повторить'),
+                        ),
+                      ],
+                    ],
                   ),
                 ),
               ],

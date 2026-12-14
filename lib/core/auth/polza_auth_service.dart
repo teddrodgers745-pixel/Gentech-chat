@@ -12,6 +12,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../app_state.dart';
 import '../catalog/provider_catalog_service.dart';
+import '../errors/friendly_error.dart';
 import '../storage.dart';
 
 /// Глобальный экземпляр сервиса авторизации Polza AI.
@@ -208,6 +209,7 @@ class PolzaAuthService extends ChangeNotifier {
   String? _accessToken;
   PolzaAccountInfo? _account;
   String? _errorMessage;
+  FriendlyError? _lastError;
   bool _loadingBalance = false;
 
   PkcePair? _pendingPkce;
@@ -228,6 +230,11 @@ class PolzaAuthService extends ChangeNotifier {
   PolzaAccountInfo? get account => _account;
   String? get errorMessage => _errorMessage;
 
+  /// L10-friendly-errors: безопасная и диагностическая части ошибки.
+  FriendlyError? get lastError => _lastError;
+  String? get errorDiagnostic => _lastError?.diagnostic;
+  bool get canRetryError => _lastError?.retryable ?? false;
+
   /// Маскированное представление токена для показа в UI.
   String get maskedToken {
     final t = _accessToken ?? '';
@@ -240,6 +247,17 @@ class PolzaAuthService extends ChangeNotifier {
 
   /// Алиас: запуск входа в один клик.
   Future<void> login() => startOAuthPkceFlow();
+
+  /// L10-friendly-errors: повтор входа ВСЕГДА новым PKCE-flow.
+  /// Одноразовый authorization_code не переиспользуется.
+  Future<void> retryAuthFlow() async {
+    _errorMessage = null;
+    _lastError = null;
+    _pendingPkce = null;
+    _pendingRedirectUri = null;
+    _isExchanging = false;
+    await startOAuthPkceFlow();
+  }
 
   /// Восстановление сессии при старте приложения.
   Future<void> load() async {
@@ -281,6 +299,7 @@ class PolzaAuthService extends ChangeNotifier {
     if (_accessToken != null && _accessToken!.isNotEmpty) {
       _status = PolzaAuthStatus.authenticated;
       _errorMessage = null;
+      _lastError = null;
       notifyListeners();
       return;
     }
@@ -288,6 +307,7 @@ class PolzaAuthService extends ChangeNotifier {
     await _stopLoopbackServer();
     _isExchanging = false;
     _errorMessage = null;
+    _lastError = null;
     _status = PolzaAuthStatus.authenticating;
     notifyListeners();
 
@@ -297,11 +317,14 @@ class PolzaAuthService extends ChangeNotifier {
     final HttpServer server;
     try {
       server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-    } catch (_) {
-      cancelAuthFlow(
-        error: 'Не удалось запустить локальный callback-сервер. '
+    } catch (e) {
+      final f = FriendlyError.local(
+        'Не удалось запустить локальный callback-сервер. '
             'Проверьте сеть и повторите.',
+        kind: FriendlyErrorKind.network,
+        diagnostic: e.toString(),
       );
+      cancelAuthFlow(error: f.userMessage, friendly: f);
       return;
     }
     _loopbackServer = server;
@@ -314,9 +337,12 @@ class PolzaAuthService extends ChangeNotifier {
     _timeoutTimer?.cancel();
     _timeoutTimer = Timer(const Duration(minutes: 5), () {
       if (_status == PolzaAuthStatus.authenticating) {
-        cancelAuthFlow(
-          error: 'Время ожидания входа в браузере истекло. Попробуйте снова.',
+        final f = FriendlyError.local(
+          'Время ожидания входа в браузере истекло. Попробуйте снова.',
+          kind: FriendlyErrorKind.timeout,
+          diagnostic: 'oauth waiting timeout',
         );
+        cancelAuthFlow(error: f.userMessage, friendly: f);
       }
     });
 
@@ -331,7 +357,9 @@ class PolzaAuthService extends ChangeNotifier {
       },
     );
 
-    debugPrint('[PolzaAuth] Opening authorize URL: $authUri');
+    // L10-friendly-errors: в лог не попадают state/code_challenge/code.
+    debugPrint('[PolzaAuth] Opening authorize URL: '
+        '${authUri.scheme}://${authUri.host}${authUri.path}');
 
     try {
       final launched = await launchUrl(
@@ -339,10 +367,20 @@ class PolzaAuthService extends ChangeNotifier {
         mode: LaunchMode.externalApplication,
       );
       if (!launched) {
-        cancelAuthFlow(error: 'Не удалось открыть браузер для входа.');
+        final f = FriendlyError.local(
+          'Не удалось открыть браузер для входа.',
+          kind: FriendlyErrorKind.unknown,
+          retryable: true,
+        );
+        cancelAuthFlow(error: f.userMessage, friendly: f);
       }
     } catch (_) {
-      cancelAuthFlow(error: 'Ошибка запуска браузера. Проверьте его наличие.');
+      final f = FriendlyError.local(
+        'Ошибка запуска браузера. Проверьте его наличие.',
+        kind: FriendlyErrorKind.unknown,
+        retryable: true,
+      );
+      cancelAuthFlow(error: f.userMessage, friendly: f);
     }
   }
 
@@ -435,7 +473,11 @@ class PolzaAuthService extends ChangeNotifier {
     final params = uri.queryParameters;
     if (params.containsKey('error')) {
       final desc = params['error_description'] ?? params['error'] ?? 'Отказ';
-      cancelAuthFlow(error: 'Авторизация отклонена: $desc');
+      final f = FriendlyError.fromProviderMessage(
+        desc.toString(),
+        prefix: 'Авторизация отклонена',
+      );
+      cancelAuthFlow(error: f.userMessage, friendly: f);
       return false;
     }
 
@@ -445,9 +487,12 @@ class PolzaAuthService extends ChangeNotifier {
         incomingState != null &&
         incomingState.isNotEmpty &&
         incomingState != expectedState) {
-      cancelAuthFlow(
-        error: 'Ошибка безопасности OAuth (несовпадение параметра state).',
+      final f = FriendlyError.local(
+        'Ошибка безопасности OAuth (несовпадение параметра state).',
+        kind: FriendlyErrorKind.auth,
+        retryable: false,
       );
+      cancelAuthFlow(error: f.userMessage, friendly: f);
       return false;
     }
 
@@ -459,7 +504,12 @@ class PolzaAuthService extends ChangeNotifier {
 
     final code = params['code']?.trim() ?? '';
     if (code.isEmpty) {
-      cancelAuthFlow(error: 'В ответе провайдера отсутствует код авторизации.');
+      final f = FriendlyError.local(
+        'В ответе провайдера отсутствует код авторизации.',
+        kind: FriendlyErrorKind.badRequest,
+        retryable: true,
+      );
+      cancelAuthFlow(error: f.userMessage, friendly: f);
       return false;
     }
 
@@ -467,6 +517,10 @@ class PolzaAuthService extends ChangeNotifier {
   }
 
   /// Обмен authorization_code + code_verifier (PKCE) на ключ Polza.
+  ///
+  /// L10-friendly-errors: одноразовый код обменивается РОВНО ОДИН раз.
+  /// Автоматический повтор того же кода (form-urlencoded fallback) удалён:
+  /// повтор входа — только новый PKCE-flow.
   Future<bool> _exchangeCodeForToken(String code) async {
     if (_isExchanging) return false;
     _isExchanging = true;
@@ -482,7 +536,12 @@ class PolzaAuthService extends ChangeNotifier {
 
     if (callbackUrl.isEmpty || codeVerifier.isEmpty) {
       _isExchanging = false;
-      cancelAuthFlow(error: 'PKCE-сессия истекла. Запустите вход заново.');
+      final f = FriendlyError.local(
+        'PKCE-сессия истекла. Запустите вход заново.',
+        kind: FriendlyErrorKind.auth,
+        diagnostic: 'pkce session expired before token exchange',
+      );
+      cancelAuthFlow(error: f.userMessage, friendly: f);
       return false;
     }
 
@@ -494,8 +553,7 @@ class PolzaAuthService extends ChangeNotifier {
     };
 
     try {
-      // 1. Основной запрос в формате JSON (согласно документации Polza AI)
-      var response = await _dio.post<String>(
+      final response = await _dio.post<String>(
         polzaTokenEndpoint,
         data: jsonEncode(payload),
         options: Options(
@@ -508,45 +566,9 @@ class PolzaAuthService extends ChangeNotifier {
         ),
       );
 
-      var body = response.data ?? '';
-      var status = response.statusCode ?? 0;
-
-      // 2. Если сервер вернул 400 и жалуется на redirect_uri или формат,
-      // пробуем x-www-form-urlencoded с дублированием redirect_uri (стандарт RFC 6749)
-      if (status == 400 &&
-          (body.contains('redirect_uri') ||
-              body.contains('invalid_request') ||
-              body.contains('grant_type'))) {
-        debugPrint('[PolzaAuth] Retrying token exchange with form-urlencoded...');
-        final fallbackPayload = <String, String>{
-          'grant_type': 'authorization_code',
-          'code': code,
-          'code_verifier': codeVerifier,
-          'callback_url': callbackUrl,
-          'redirect_uri': callbackUrl,
-        };
-        final retryRes = await _dio.post<String>(
-          polzaTokenEndpoint,
-          data: fallbackPayload,
-          options: Options(
-            contentType: Headers.formUrlEncodedContentType,
-            headers: const <String, String>{
-              'Accept': 'application/json',
-            },
-            responseType: ResponseType.plain,
-            validateStatus: (_) => true,
-          ),
-        );
-        if ((retryRes.statusCode ?? 0) >= 200 &&
-            (retryRes.statusCode ?? 0) < 300) {
-          response = retryRes;
-          body = retryRes.data ?? '';
-          status = retryRes.statusCode ?? 0;
-        }
-      }
-
-      debugPrint('[PolzaAuth] /auth/token -> HTTP $status: '
-          '${body.length > 500 ? '${body.substring(0, 500)}…' : body}');
+      final body = response.data ?? '';
+      final status = response.statusCode ?? 0;
+      debugPrint('[PolzaAuth] /auth/token -> HTTP $status');
 
       if (status >= 200 && status < 300) {
         Map<String, dynamic> data = <String, dynamic>{};
@@ -574,48 +596,67 @@ class PolzaAuthService extends ChangeNotifier {
           return _finalizeLogin(accessToken: key, userId: userId);
         }
 
-        await _saveDebug(raw: body, parsed: key, error: 'HTTP $status');
-        _isExchanging = false;
-        cancelAuthFlow(
-          error: 'Сервер Polza вернул ответ без ключа pza_. '
-              'HTTP $status: ${_clip(body)}',
+        await _saveDebug(
+          raw: body,
+          parsed: '',
+          error: 'HTTP $status: no access key',
         );
+        _isExchanging = false;
+        final f = FriendlyError.local(
+          'Сервер Polza вернул ответ без ключа доступа. '
+              'Запустите вход заново.',
+          kind: FriendlyErrorKind.badRequest,
+          diagnostic: 'token endpoint HTTP $status without pza_ key',
+        );
+        cancelAuthFlow(error: f.userMessage, friendly: f);
         return false;
       }
 
-      await _saveDebug(raw: body, parsed: '', error: 'HTTP $status');
-      _isExchanging = false;
-      cancelAuthFlow(
-        error: 'Не удалось обменять код авторизации на токен Polza AI. '
-            'HTTP $status: ${_clip(body)}',
+      final f = FriendlyError.fromStatus(
+        status,
+        body,
+        context: 'polza oauth token exchange',
       );
+      await _saveDebug(
+        raw: f.diagnostic,
+        parsed: '',
+        error: f.code,
+      );
+      _isExchanging = false;
+      cancelAuthFlow(error: f.userMessage, friendly: f);
       return false;
     } catch (e) {
       _isExchanging = false;
-      await _saveDebug(raw: e.toString(), parsed: '', error: 'network');
-      cancelAuthFlow(
-        error: 'Сетевая ошибка при обмене кода PKCE на токен Polza AI: $e',
+      final f = FriendlyError.fromException(
+        e,
+        context: 'polza oauth token exchange',
       );
+      await _saveDebug(raw: f.diagnostic, parsed: '', error: f.code);
+      cancelAuthFlow(error: f.userMessage, friendly: f);
       return false;
     }
   }
 
-  /// Обрезка сырого тела для сообщения об ошибке (читаемость в UI).
-  static String _clip(String raw) {
-    final t = raw.replaceAll('\n', ' ').trim();
-    return t.length > 800 ? '${t.substring(0, 800)}…' : t;
-  }
-
   /// Запись OAuth-отладки в хранилище (её читает PolzaAuthSection).
+  /// L10-friendly-errors: секреты (ключи, коды, токены) сюда не пишутся.
   Future<void> _saveDebug({
     required String raw,
     required String parsed,
     required String error,
   }) async {
     try {
-      await storage.setString(debugRawKey, raw);
-      await storage.setString(debugParsedKey, parsed);
-      await storage.setString(debugErrorKey, error);
+      await storage.setString(
+        debugRawKey,
+        FriendlyError.sanitizeForDiagnostic(raw),
+      );
+      await storage.setString(
+        debugParsedKey,
+        parsed.trim().isEmpty ? '' : FriendlyError.maskSecret(parsed),
+      );
+      await storage.setString(
+        debugErrorKey,
+        FriendlyError.sanitizeForDiagnostic(error),
+      );
     } catch (_) {}
   }
 
@@ -624,6 +665,7 @@ class PolzaAuthService extends ChangeNotifier {
     final input = rawInput.trim();
     if (input.isEmpty) return false;
     _errorMessage = null;
+    _lastError = null;
     _status = PolzaAuthStatus.authenticating;
     notifyListeners();
 
@@ -643,7 +685,12 @@ class PolzaAuthService extends ChangeNotifier {
       return _exchangeCodeForToken(input);
     }
     if (!input.startsWith('pza_')) {
-      cancelAuthFlow(error: 'Ключ Polza должен начинаться с pza_.');
+      final f = FriendlyError.local(
+        'Ключ Polza должен начинаться с pza_.',
+        kind: FriendlyErrorKind.auth,
+        retryable: false,
+      );
+      cancelAuthFlow(error: f.userMessage, friendly: f);
       return false;
     }
     return _finalizeLogin(accessToken: input);
@@ -664,6 +711,7 @@ class PolzaAuthService extends ChangeNotifier {
     _accessToken = accessToken;
     _status = PolzaAuthStatus.authenticated;
     _errorMessage = null;
+    _lastError = null;
 
     final prev = _account;
     _account = PolzaAccountInfo(
@@ -880,6 +928,8 @@ class PolzaAuthService extends ChangeNotifier {
   void debugAuthenticatedSession(String token) {
     _accessToken = token;
     _status = PolzaAuthStatus.authenticated;
+    _errorMessage = null;
+    _lastError = null;
     notifyListeners();
   }
 
@@ -887,20 +937,53 @@ class PolzaAuthService extends ChangeNotifier {
   @visibleForTesting
   void debugResetSession() {
     _accessToken = null;
+    _account = null;
     _errorMessage = null;
+    _lastError = null;
+    _pendingPkce = null;
+    _pendingRedirectUri = null;
+    _isExchanging = false;
     _status = PolzaAuthStatus.unauthenticated;
     notifyListeners();
   }
 
+  /// L10-friendly-errors: тестовые helper'ы для проверки нового flow.
+  @visibleForTesting
+  void debugSeedPendingPkceForTest(PkcePair pkce, String redirectUri) {
+    _pendingPkce = pkce;
+    _pendingRedirectUri = redirectUri;
+    _isExchanging = false;
+  }
+
+  @visibleForTesting
+  PkcePair? get debugPendingPkceForTest => _pendingPkce;
+
   /// Отмена текущего ожидания авторизации.
-  void cancelAuthFlow({String? error}) {
+  void cancelAuthFlow({String? error, FriendlyError? friendly}) {
     _timeoutTimer?.cancel();
     _pendingPkce = null;
     _pendingRedirectUri = null;
     _isExchanging = false;
     unawaited(_stopLoopbackServer());
-    _errorMessage = error;
-    _status = error != null
+    if (friendly != null) {
+      _lastError = friendly;
+      _errorMessage = friendly.userMessage;
+    } else if (error != null) {
+      final safe = FriendlyError.sanitizeProviderReason(error);
+      final f = FriendlyError.local(
+        safe.isEmpty
+            ? 'Не удалось выполнить действие. Повторите попытку.'
+            : safe,
+        kind: FriendlyErrorKind.unknown,
+        diagnostic: error,
+      );
+      _lastError = f;
+      _errorMessage = f.userMessage;
+    } else {
+      _lastError = null;
+      _errorMessage = null;
+    }
+    _status = _errorMessage != null
         ? PolzaAuthStatus.error
         : (_accessToken != null && _accessToken!.isNotEmpty
             ? PolzaAuthStatus.authenticated
@@ -920,6 +1003,7 @@ class PolzaAuthService extends ChangeNotifier {
     _accessToken = null;
     _account = null;
     _errorMessage = null;
+    _lastError = null;
     _status = PolzaAuthStatus.unauthenticated;
     await _tokenStore.clear();
 

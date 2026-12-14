@@ -5,6 +5,7 @@ import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
+import '../errors/friendly_error.dart';
 import '../models/gen_error.dart';
 import '../models/message_part.dart' show MessageCost;
 import '../models/model_id_normalizer.dart';
@@ -101,17 +102,24 @@ abstract final class _AudioCommon {
   }
 
   /// Сообщение ошибки из тела не-200 ответа (JSON error/message).
+  /// L10-friendly-errors: секреты/сырые исключения вычищаются.
   static String errorDetails(String body) {
     final t = body.trim();
     try {
       final j = jsonDecode(t);
       if (j is Map && j['error'] is Map) {
         final m = (j['error'] as Map)['message'];
-        if (m != null) return m.toString();
+        if (m != null) {
+          return FriendlyError.sanitizeProviderReason(m.toString());
+        }
       }
-      if (j is Map && j['message'] != null) return j['message'].toString();
+      if (j is Map && j['message'] != null) {
+        return FriendlyError.sanitizeProviderReason(
+          j['message'].toString(),
+        );
+      }
     } catch (_) {}
-    return t.length > 300 ? t.substring(0, 300) : t;
+    return FriendlyError.sanitizeProviderReason(t);
   }
 
   /// HTTP-статус -> типизированная [GenError] (доки RouterAI: ответы
@@ -348,9 +356,14 @@ class AudioSpeechExecutor extends GenerationExecutor {
       }
     } catch (e) {
       if (!_cancelled) {
-        yield GenerationFailure(
-          NetworkError(details: 'Ошибка соединения: $e'),
-        );
+        final friendly = FriendlyError.fromException(e);
+        var gen = friendly.toGenError();
+        // Сохраняем прежний контракт аудио-исполнителя: любой сетевой
+        // сбой — NetworkError, но без сырого $e и секретов.
+        if (gen is UnknownGenError) {
+          gen = const NetworkError(details: '');
+        }
+        yield GenerationFailure(gen);
       }
     } finally {
       _client = null;
@@ -582,9 +595,12 @@ class AudioTranscriptionExecutor extends GenerationExecutor {
       }
     } catch (e) {
       if (!_cancelled) {
-        yield GenerationFailure(
-          NetworkError(details: 'Ошибка соединения: $e'),
-        );
+        final friendly = FriendlyError.fromException(e);
+        var gen = friendly.toGenError();
+        if (gen is UnknownGenError) {
+          gen = const NetworkError(details: '');
+        }
+        yield GenerationFailure(gen);
       }
     } finally {
       _client = null;

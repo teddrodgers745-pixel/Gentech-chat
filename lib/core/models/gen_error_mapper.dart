@@ -7,6 +7,7 @@ import 'dart:io';
 import 'package:dio/dio.dart';
 
 import '../../services/chat_service.dart' show ChatServiceException;
+import '../errors/friendly_error.dart';
 import 'gen_error.dart';
 
 /// Преобразует любые исключения генерации в типизированный [GenError]:
@@ -21,8 +22,10 @@ import 'gen_error.dart';
 /// - сетевые сбои -> NetworkError;
 /// - остальное -> UnknownGenError.
 ///
-/// Текст ошибки безопасно извлекается из JSON-ответа провайдера
-/// (error.message / message / detail); битый JSON не роняет разбор.
+/// L10-friendly-errors: детали ошибок санитизируются — сырые исключения,
+/// токены, auth-коды и секретные query-параметры не попадают ни в UI,
+/// ни в сохраняемую историю сообщений. Старые записи при восстановлении
+/// отображаются через безопасный mapper без изменения исходных данных.
 abstract final class GenErrorMapper {
   /// Подстроки, по которым 400/422 распознаётся как фильтр контента.
   static const List _safetyHints = [
@@ -64,12 +67,12 @@ abstract final class GenErrorMapper {
       return const JobTimeout(details: 'Превышено время ожидания ответа.');
     }
     if (error is SocketException) {
-      return NetworkError(details: _clip(error.message));
+      return const NetworkError(details: '');
     }
     if (error is HttpException) {
-      return NetworkError(details: _clip(error.message));
+      return const NetworkError(details: '');
     }
-    return UnknownGenError(details: _clip(error.toString()));
+    return FriendlyError.fromException(error).toGenError();
   }
 
   /// Разбор DioException: таймауты, HTTP-статус из badResponse, сеть.
@@ -87,11 +90,11 @@ abstract final class GenErrorMapper {
       case DioExceptionType.badCertificate:
       case DioExceptionType.connectionError:
       case DioExceptionType.unknown:
-        return NetworkError(details: _clip(e.message ?? 'Ошибка соединения.'));
+        return const NetworkError(details: '');
       default:
         // Прочие типы Dio (в т.ч. добавленные в новых версиях пакета)
         // трактуем как сбой соединения — безопасное значение по умолчанию.
-        return NetworkError(details: _clip(e.message ?? 'Ошибка соединения.'));
+        return const NetworkError(details: '');
     }
   }
 
@@ -131,18 +134,33 @@ abstract final class GenErrorMapper {
   /// Вызывается только когда фактический HTTP-статус неизвестен.
   static GenError _fromText(String message) {
     final m = message.trim();
-    if (m.contains('401') || m.contains('403')) return AuthError(details: m);
-    if (m.contains('402')) return InsufficientFunds(details: m);
-    if (m.contains('429')) return RateLimited(details: m);
-    if (m.contains('404')) return ModelNotFoundError(details: m);
+    if (FriendlyError.looksLikeNetworkText(m)) {
+      return const NetworkError(details: '');
+    }
+    if (FriendlyError.looksLikeTimeoutText(m)) {
+      return const JobTimeout(details: '');
+    }
+    final safe = _clip(m);
+    if (m.contains('401') || m.contains('403')) {
+      return AuthError(details: safe);
+    }
+    if (m.contains('402')) return InsufficientFunds(details: safe);
+    if (m.contains('429')) return RateLimited(details: safe);
+    if (m.contains('404')) return ModelNotFoundError(details: safe);
     if (m.contains('400') || m.contains('422')) {
       return _looksLikeSafety(m)
-          ? ContentFiltered(details: m)
-          : BadRequestError(details: m);
+          ? ContentFiltered(details: safe)
+          : BadRequestError(details: safe);
     }
-    if (RegExp(r'\b5\d{2}\b').hasMatch(m)) return ServerError(details: m);
-    if (_looksLikeTimeout(m)) return JobTimeout(details: m);
-    return UnknownGenError(details: m);
+    if (RegExp(r'\b5\d{2}\b').hasMatch(m)) {
+      return ServerError(details: safe);
+    }
+    if (_looksLikeTimeout(m)) return JobTimeout(details: safe);
+    if (FriendlyError.looksLikeModerationText(m)) {
+      return ContentFiltered(details: safe);
+    }
+    if (safe.isEmpty) return const UnknownGenError(details: '');
+    return UnknownGenError(details: safe);
   }
 
   static bool _looksLikeSafety(String text) {
@@ -163,7 +181,7 @@ abstract final class GenErrorMapper {
 
   /// Безопасное извлечение текста ошибки из тела ответа.
   /// Порядок: error.message -> error (строка) -> message -> detail ->
-  /// сырой текст (обрезается до 300 символов).
+  /// сырой текст (обрезается до 300 символов и санитизируется).
   static String _detailsFromBody(Object? body) {
     if (body == null) return '';
     Object? json = body;
@@ -189,28 +207,34 @@ abstract final class GenErrorMapper {
     return _clip(body.toString());
   }
 
+  /// L10-friendly-errors: единственная точка клиппинга деталей — сразу
+  /// с санитайзером, чтобы в историю/UI не ушли секреты и сырые
+  /// исключения.
   static String _clip(String s) {
-    final t = s.trim();
-    return t.length > 300 ? t.substring(0, 300) : t;
+    final safe = FriendlyError.sanitizeProviderReason(s);
+    return safe.length > 300 ? safe.substring(0, 300) : safe;
   }
 
   /// Сырые детали из любого [GenError] (для сохранения в ChatMessage).
+  /// L10-friendly-errors: перед сохранением детали санитизируются.
   /// Исчерпывающий switch по sealed-типу: каждый новый подтип GenError
   /// обязан появиться здесь (R6-audio-robustness-3: добавлен
   /// JobStatusUnknown).
-  static String detailsOf(GenError e) => switch (e) {
-        AuthError(:final details) => details,
-        InsufficientFunds(:final details) => details,
-        RateLimited(:final details) => details,
-        ModelNotFoundError(:final details) => details,
-        ServerError(:final details) => details,
-        ContentFiltered(:final details) => details,
-        JobTimeout(:final details) => details,
-        NetworkError(:final details) => details,
-        BadRequestError(:final details) => details,
-        JobStatusUnknown(:final details) => details,
-        UnknownGenError(:final details) => details,
-      };
+  static String detailsOf(GenError e) => FriendlyError.sanitizeProviderReason(
+        switch (e) {
+          AuthError(:final details) => details,
+          InsufficientFunds(:final details) => details,
+          RateLimited(:final details) => details,
+          ModelNotFoundError(:final details) => details,
+          ServerError(:final details) => details,
+          ContentFiltered(:final details) => details,
+          JobTimeout(:final details) => details,
+          NetworkError(:final details) => details,
+          BadRequestError(:final details) => details,
+          JobStatusUnknown(:final details) => details,
+          UnknownGenError(:final details) => details,
+        },
+      );
 
   /// Восстановление [GenError] по сохранённому коду (ChatMessage.errorCode),
   /// чтобы ошибка корректно отображалась после перезапуска приложения.
@@ -219,30 +243,35 @@ abstract final class GenErrorMapper {
   /// восстанавливалась как UnknownGenError («Ошибка генерации»).
   /// jobId для повтора живёт в GenerationSnapshot, пустой jobId в
   /// восстановленной ошибке безопасен.
+  ///
+  /// L10-friendly-errors: старые записи (с сырым DioException/hostname
+  /// в details) отображаются через безопасный mapper; исходные данные
+  /// в хранилище не перезаписываются и не разрушаются.
   static GenError fromCode(String code, {String details = ''}) {
+    final safe = FriendlyError.sanitizeProviderReason(details);
     switch (code) {
       case 'auth':
-        return AuthError(details: details);
+        return AuthError(details: safe);
       case 'funds':
-        return InsufficientFunds(details: details);
+        return InsufficientFunds(details: safe);
       case 'rate_limit':
-        return RateLimited(details: details);
+        return RateLimited(details: safe);
       case 'model_not_found':
-        return ModelNotFoundError(details: details);
+        return ModelNotFoundError(details: safe);
       case 'server':
-        return ServerError(details: details);
+        return ServerError(details: safe);
       case 'content_filtered':
-        return ContentFiltered(details: details);
+        return ContentFiltered(details: safe);
       case 'timeout':
-        return JobTimeout(details: details);
+        return JobTimeout(details: safe);
       case 'network':
-        return NetworkError(details: details);
+        return NetworkError(details: safe);
       case 'bad_request':
-        return BadRequestError(details: details);
+        return BadRequestError(details: safe);
       case 'status_unknown':
-        return JobStatusUnknown(details: details);
+        return JobStatusUnknown(details: safe);
       default:
-        return UnknownGenError(details: details);
+        return UnknownGenError(details: safe);
     }
   }
 }
