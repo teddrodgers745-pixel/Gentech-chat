@@ -74,11 +74,30 @@
 // DUR-VALIDATION работают с ЛИСТОМ параметров (кнопка «Параметры» в
 // нижнем ряду панели не тронута L10) — они не менялись и остаются
 // зелёными (подтверждено логом: +174..+176).
+//
+// L10-chip-summary-heal2 (лог CI run 49294603582, шаг 10 Run tests,
+// трасса в логе): V7-T-RESUME-AUTO — фоновое скачивание готового видео
+// (V8-video-show-immediately) падает в
+// ArtifactMaterializer.materializeVideo (artifact_materializer.dart:339):
+// getApplicationDocumentsDirectory бросает MissingPluginException
+// (No implementation found for method getApplicationDocumentsDirectory
+// on channel plugins.flutter.io/path_provider). Тот же MissingPlugin-
+// Exception печатает AsyncJobExecutor «debug log init failed» (_initDebugLog).
+// Причина — в ТЕСТОВОМ ОКРУЖЕНИИ, а не в проде: файл НЕ мокает
+// платформенный канал path_provider, в отличие от зелёного
+// f1_seedance_restore_test.dart, где тот же канал мокается в setUp
+// (temp-каталог + setMockMethodCallHandler). Фикс — тот же приём:
+// setUp создаёт temp-каталог и мокает plugins.flutter.io/path_provider,
+// tearDown его удаляет. Фоновое скачивание готового ролика
+// (_materializeInBackground -> materializeVideo -> Documents/GenTech)
+// и DebugLog начинают работать в тест-окружении, MediaLocalReady доходит
+// до чата по контракту V8. Логика самих тестов не менялась.
 
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:gentech_chat/app_state.dart';
 import 'package:gentech_chat/core/generation/active_jobs_store.dart';
@@ -110,6 +129,28 @@ void main() {
   // MissingPluginException в тест-окружении.
   TestWidgetsFlutterBinding.ensureInitialized();
   SharedPreferences.setMockInitialValues(<String, Object>{});
+
+  // L10-chip-summary-heal2: мок path_provider — как в зелёном
+  // f1_seedance_restore_test.dart. Без него materializeVideo
+  // (artifact_materializer.dart:339) и _initDebugLog падают
+  // MissingPluginException: фоновое скачивание готового видео
+  // (V8) не материализуется и MediaLocalReady не приходит.
+  late Directory tempDir;
+  setUp(() async {
+    tempDir = await Directory.systemTemp.createTemp('f1_retry_resume');
+    const channel = MethodChannel('plugins.flutter.io/path_provider');
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+      channel,
+      (call) async => tempDir.path,
+    );
+  });
+
+  tearDown(() async {
+    try {
+      await tempDir.delete(recursive: true);
+    } catch (_) {}
+  });
 
   test(
     'V7-T-RESUME-AUTO: возврат из фона возобновляет живую задачу — '
