@@ -22,6 +22,26 @@
 // _Host и параметр _pumpBar обновлены на ValueChanged<int?>?;
 // tear-off durations.add обёрнут в замыкание с проверкой на null
 // (void Function(int) не присваивается void Function(int?)?).
+//
+// L10-chip-summary-fix (лог CI run 49296205723, шаг Run tests):
+// L10 свернул полный список пресетов медиа-композера в постоянную
+// строку сводки «[Видео/Изображение] [выбранные значения] [▲/▼]» —
+// чипсы ПАНЕЛИ («3с», «5с», «15с», «9:16», «360p», «720p», ...)
+// появляются в дереве ТОЛЬКО после раскрытия стрелочкой
+// (ValueKey('l10_chips_toggle'), Semantics-метка «Показать все
+// параметры» из продакшна 4d48dd0). Тесты этого файла искали и тапали
+// чипсы панели БЕЗ раскрытия и падали «0 widgets»:
+// M2-T-RANGE-SHORTCUT-CHIPS ('3с'), M2-T-KEEP-SELECTION ('9:16'),
+// M2-T-RESET-CLEARS-STORE ('720p').
+// Добавлены ключи _chipsAreaKey/_chipsToggleKey и идемпотентный хелпер
+// _expandPanelChips (проверка «уже раскрыто» → тап по стрелочке →
+// pumpAndSettle → expect, что область чипсов появилась) и вызван во
+// ВСЕХ местах поиска/тапа чипсов ПАНЕЛИ в файле. Утверждения (значения
+// чипсов, тела запросов, содержимое хранилища override) не ослаблены.
+// Инвариант M2-T-CATALOG-CHIPS-KEPT сохранён: шторка листа остаётся
+// единственным SingleChildScrollView в дереве (область чипсов панели —
+// shrinkWrap ListView, L7), поэтому скоупинг по SingleChildScrollView
+// не затронут; в этом тесте панель не раскрывается (его чипсы — в листе).
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -40,6 +60,11 @@ const String _modelRange = 'm2-range-model';
 const String _modelRatio = 'm2-ratio-model';
 const String _modelRes = 'm2-res-model';
 const String _modelReset = 'm2-reset-model';
+
+/// L10-chip-summary: ключи панели медиа-композера — область раскрытого
+/// списка пресетов и стрелочка раскрытия/сворачивания сводки.
+final Key _chipsAreaKey = const ValueKey('l7_chips_area');
+final Key _chipsToggleKey = const ValueKey('l10_chips_toggle');
 
 ActiveModelCapabilities _caps(
   String id,
@@ -136,6 +161,28 @@ Future<void> _saveSheet(WidgetTester tester) async {
   await tester.pumpAndSettle();
 }
 
+/// L10-chip-summary: полный список пресетов панели по умолчанию СВЁРНУТ
+/// в строку сводки «[Видео/Изображение] [выбранные значения] [▲/▼]» —
+/// чипсы панели появляются в дереве только после раскрытия стрелочкой
+/// (Semantics-метка «Показать все параметры»). Хелпер ИДЕМПОТЕНТЕН:
+/// если область чипсов (ValueKey('l7_chips_area')) уже в дереве, панель
+/// НЕ сворачивается повторным тапом; иначе раскрывает и проверяет expect,
+/// что список действительно появился (иначе поиск чипса дал бы «0 widgets»
+/// без объяснения причины).
+///
+/// Раскрытие НЕ меняет выбранные значения и НЕ трогает поле ввода —
+/// поведение продакшна L10-chip-summary.
+Future<void> _expandPanelChips(WidgetTester tester) async {
+  if (find.byKey(_chipsAreaKey).evaluate().isNotEmpty) return;
+  await tester.tap(find.byKey(_chipsToggleKey));
+  await tester.pumpAndSettle();
+  expect(
+    find.byKey(_chipsAreaKey),
+    findsOneWidget,
+    reason: 'тап по стрелочке сводки раскрывает полный список пресетов',
+  );
+}
+
 void main() {
   setUp(() async {
     SharedPreferences.setMockInitialValues(<String, Object>{});
@@ -179,6 +226,10 @@ void main() {
         onSeed: seeds.add,
       );
 
+      // L10-chip-summary-fix: чипсы панели скрыты в свёрнутой сводке —
+      // раскрываем стрелочкой перед проверкой/тапом чипсов.
+      await _expandPanelChips(tester);
+
       // Ровно три чипса-ярлыка каталога (min/дефолт/max), выдуманных
       // значений разворачивания диапазона нет.
       expect(find.text('3с'), findsOneWidget);
@@ -201,6 +252,10 @@ void main() {
         '12345',
       );
       await _saveSheet(tester);
+
+      // L10-chip-summary-fix: панель осталась раскрытой после закрытия
+      // листа — хелпер идемпотентен и НЕ свернёт её повторным тапом.
+      await _expandPanelChips(tester);
 
       // После сохранения чипсы не изменились, seed дошёл до контроллера,
       // длительность осталась дефолтом каталога.
@@ -251,6 +306,9 @@ void main() {
       );
 
       // Выбираем '9:16' на панели.
+      // L10-chip-summary-fix: чипсы панели скрыты в свёрнутой сводке
+      // (там виден только выбранный '16:9') — раскрываем стрелочкой.
+      await _expandPanelChips(tester);
       await tester.tap(find.text('9:16'));
       await tester.pumpAndSettle();
       expect(ActiveModelController.selectedAspectRatio, '9:16');
@@ -410,6 +468,10 @@ void main() {
       // Override удалён из хранилища, панель снова показывает все
       // чипсы каталога, seed сброшен.
       expect(await userParamOverrideStore.load(_modelReset), isNull);
+      // L10-chip-summary-fix: чипсы панели скрыты в свёрнутой сводке
+      // (в ней виден только выбранный '360p') — раскрываем стрелочкой,
+      // чтобы проверить ВСЕ чипсы каталога.
+      await _expandPanelChips(tester);
       expect(find.text('360p'), findsOneWidget);
       expect(find.text('720p'), findsOneWidget);
       expect(find.text('1080p'), findsOneWidget);

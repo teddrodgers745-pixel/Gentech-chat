@@ -11,6 +11,19 @@
 //    overflow, все параметры доступны прокруткой, поле ввода доступно;
 //  - кнопка раскрытия доступна screen reader (Semantics).
 //
+// L10-chip-summary-fix (лог CI run 49296205723, шаг Run tests):
+// L10-CHIPS-T-NARROW падал «pumpAndSettle timed out». В дереве теста
+// прикреплён референс (AttachmentDraft), полоса вложений показывает
+// индикатор чтения/превью, который планирует кадры БЕСКОНЕЧНО —
+// pumpAndSettle никогда не сходится. Заменён на ограниченный цикл
+// pump(_pumpBounded): 12 кадров по 50 мс (600 мс) — с запасом на
+// AnimatedSize (180 мс) и AnimatedContainer (200 мс) панели.
+// Проверки сохранены: отсутствие overflow (tester.takeException() ==
+// null после первичной отрисовки и после раскрытия), доступность
+// параметров прокруткой (maxScrollExtent > 0), доступность поля ввода.
+// Остальные тесты файла (SUMMARY/TOGGLE/EMPTY) работают без вложений —
+// их pumpAndSettle сходится и не менялся.
+//
 // Тест использует относительные импорты в lib/ — внутренние импорты
 // lib-файлов тоже относительные, цепочка разрешается без имени пакета.
 // ignore_for_file: avoid_relative_lib_imports
@@ -89,6 +102,19 @@ void _narrowViewport(WidgetTester tester) {
   tester.view.devicePixelRatio = 1.0;
   tester.view.physicalSize = const Size(390, 844);
   addTearDown(tester.view.reset);
+}
+
+/// L10-chip-summary-fix: ограниченная прокачка кадров вместо
+/// pumpAndSettle. В дереве с прикреплённым референсом полоса вложений
+/// (AttachmentStrip) показывает индикатор чтения/превью, который
+/// планирует кадры бесконечно — pumpAndSettle не сходится и падает по
+/// таймауту. Фиксированное число кадров достаточно: чипсы появляются
+/// сразу после кадра setState, а анимации панели конечны
+/// (AnimatedSize 180 мс / AnimatedContainer 200 мс) — 12×50 = 600 мс.
+Future<void> _pumpBounded(WidgetTester tester) async {
+  for (var i = 0; i < 12; i++) {
+    await tester.pump(const Duration(milliseconds: 50));
+  }
 }
 
 ScrollPosition _chipsScrollPosition(WidgetTester tester) {
@@ -227,12 +253,14 @@ void main() {
         AttachmentDraft(file: File('/tmp/l10_ref.png')),
       ],
     ));
-    await tester.pumpAndSettle();
+    // L10-chip-summary-fix: индикатор вложения планирует кадры
+    // бесконечно — вместо pumpAndSettle ограниченная прокачка кадров.
+    await _pumpBounded(tester);
     expect(tester.takeException(), isNull);
 
     // Раскрыть список.
     await tester.tap(find.byKey(_toggleKey));
-    await tester.pumpAndSettle();
+    await _pumpBounded(tester);
 
     // Нет overflow.
     expect(tester.takeException(), isNull);

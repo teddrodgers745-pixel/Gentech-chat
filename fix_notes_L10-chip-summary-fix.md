@@ -1,0 +1,19 @@
+НЕДОСТАЮЩИЕ ФАЙЛЫ: нет
+
+Причина (CI run 49296205723, HEAD 3a7e2b9). L10-chip-summary свернул полный список пресетов медиа-композера в постоянную строку сводки «[Видео/Изображение] [выбранные значения] [▲/▼]» (`AdaptiveChatInputBar._summaryRow`, `_chipsExpanded == false` по умолчанию). Чипсы панели («3с», «5с», «10с», «15с», «9:16», «360p», «720p», ...) появляются в дереве только после раскрытия стрелочкой `ValueKey('l10_chips_toggle')` (Semantics-метка «Показать все параметры»/«Свернуть список параметров»). Старые тесты искали/тапали чипсы панели без раскрытия — finder возвращал 0 виджетов: f1 V7-T-DUR-CHIP ('10с'), f1 V7-T-DUR-SHORTCUTS ('3с'), m2 M2-T-RANGE-SHORTCUT-CHIPS ('3с'), m2 M2-T-KEEP-SELECTION ('9:16'), m2 M2-T-RESET-CLEARS-STORE ('720p'). В l10_chip_summary_test L10-CHIPS-T-NARROW `pumpAndSettle` не сходился: в дереве с прикреплённым референсом полоса вложений (AttachmentStrip) показывает индикатор чтения превью, который планирует кадры бесконечно. Дополнительно в f1 в лог попадали исключения google_fonts «Failed to load font» (runtime fetching в тест-окружении не отключался).
+
+Что изменено по файлам:
+1) test/f1_retry_resume_test.dart
+   - импорт `package:google_fonts/google_fonts.dart`; `setUpAll`/`tearDownAll` с `GoogleFonts.config.allowRuntimeFetching = false/true` (паттерн l7_composer_chips_icons_test / l10_settings_cards_test);
+   - `_expandPanelChips` сделан идемпотентным и самопроверяемым: если область чипсов `ValueKey('l7_chips_area')` уже в дереве — выход (повторный вызов панель НЕ сворачивает); иначе `ensureVisible` + тап по стрелочке `ValueKey('l10_chips_toggle')` + ограниченный цикл pump (10×50 мс вместо pumpAndSettle) + `expect` области чипсов, чтобы «0 виджетов» были невозможны молча;
+   - вызовы хелпера перед тапом/проверкой чипсов в V7-T-DUR-CHIP и V7-T-DUR-SHORTCUTS сохранены; значения, проверки контроллера и тела запроса не менялись.
+2) test/m2_manual_params_flow_test.dart
+   - добавлены ключи `_chipsAreaKey`/`_chipsToggleKey` и идемпотентный `_expandPanelChips`;
+   - вызовы перед поиском/тапом чипсов ПАНЕЛИ: M2-T-RANGE-SHORTCUT-CHIPS (до первых ожиданий '3с'/'5с'/'15с' и повторно после сохранения листа), M2-T-KEEP-SELECTION (перед тапом '9:16'), M2-T-RESET-CLEARS-STORE (перед проверкой чипсов '360p'/'720p'/'1080p'/'4k');
+   - M2-T-CATALOG-CHIPS-KEPT не тронут: там чипсы ЛИСТА скоупятся по `SingleChildScrollView` (инвариант сохранён — область чипсов панели остаётся shrinkWrap ListView, L7); утверждения и проверки `UserParamOverrideStore` не ослаблены.
+3) test/l10_chip_summary_test.dart
+   - добавлен `_pumpBounded` (12×pump(50 мс)) вместо `pumpAndSettle` в L10-CHIPS-T-NARROW (и до, и после тапа по стрелочке): анимации AnimatedSize/AnimatedContainer (180/200 мс) завершаются, спиннер вложения кадры не блокируют;
+   - проверки overflow (`tester.takeException() == null`), прокручиваемости (`maxScrollExtent > 0`) и доступности поля ввода сохранены. SUMMARY/TOGGLE/EMPTY работают без вложений — их `pumpAndSettle` не менялся.
+4) Продакшн (lib/features/composer/adaptive_chat_input_bar.dart) НЕ менялся: сводка по умолчанию свёрнута, раскрытие — по тапу стрелочки и по тапу значения сводки, выбранные значения при toggle не сбрасываются; Semantics-метка у стрелочки уже есть (L10-CHIPS-T-TOGGLE зелёный), добавлять в проде нечего.
+
+Как проверить живым тестом (CI, шаг Run tests): `flutter test test/l10_chip_summary_test.dart test/f1_retry_resume_test.dart test/m2_manual_params_flow_test.dart test/l7_composer_chips_icons_test.dart` — весь набор зелёный, `flutter analyze` без warning'ов (новых импортов/неиспользуемых сущностей нет). Вручную: видео-модель каталога → панель показывает свёрнутую сводку «Видео 16:9 5с …» → тап по стрелочке раскрывает все каталожные чипсы → выбор чипса меняет тело запроса → сворачивание возвращает сводку с фактическим выбором без сброса значений.

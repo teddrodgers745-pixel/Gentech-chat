@@ -92,6 +92,23 @@
 // (_materializeInBackground -> materializeVideo -> Documents/GenTech)
 // и DebugLog начинают работать в тест-окружении, MediaLocalReady доходит
 // до чата по контракту V8. Логика самих тестов не менялась.
+//
+// L10-chip-summary-fix (лог CI run 49296205723, шаг Run tests):
+//  - в логе виджет-тестов этого файла google_fonts бросал исключение
+//    загрузки шрифта («Failed to load font»): runtime fetching в
+//    тест-окружении не отключался. Добавлены setUpAll/tearDownAll с
+//    GoogleFonts.config.allowRuntimeFetching = false/true — тот же приём,
+//    что в l7_composer_chips_icons_test / l10_settings_cards_test;
+//  - хелпер раскрытия сводки _expandPanelChips сделан ИДЕМПОТЕНТНЫМ и
+//    САМОПРОВЕРЯЕМЫМ: если область чипсов (ValueKey('l7_chips_area'))
+//    уже в дереве — повторный вызов панель НЕ сворачивает; иначе
+//    ensureVisible + тап по стрелочке (ValueKey('l10_chips_toggle'),
+//    Semantics-метка «Показать все параметры» из продакшна 4d48dd0) +
+//    ограниченный цикл pump (вместо pumpAndSettle) + expect, что список
+//    чипсов раскрылся. Так падение «0 виджетов '10с'/'3с' при tap»
+//    становится невозможным молча: сначала доказывается раскрытие;
+//  - контракт тестов V7-T-DUR-CHIP / V7-T-DUR-SHORTCUTS не изменён:
+//    те же значения чипсов, те же проверки контроллера и тела запроса.
 
 import 'dart:convert';
 import 'dart:io';
@@ -115,6 +132,7 @@ import 'package:gentech_chat/models.dart';
 import 'package:gentech_chat/models/chat_message.dart';
 import 'package:gentech_chat/models/model_config.dart';
 import 'package:gentech_chat/screens/chat_screen.dart';
+import 'package:google_fonts/google_fonts.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// Реальный HTTP внутри flutter_test: пустой override сохраняет
@@ -129,6 +147,17 @@ void main() {
   // MissingPluginException в тест-окружении.
   TestWidgetsFlutterBinding.ensureInitialized();
   SharedPreferences.setMockInitialValues(<String, Object>{});
+
+  // L10-chip-summary-fix: в виджет-тестах шрифты из сети не догружаются
+  // (см. theme.dart). Без отключения runtime fetching google_fonts
+  // бросает «Failed to load font» и пачкает/валит виджет-тесты панели.
+  setUpAll(() {
+    GoogleFonts.config.allowRuntimeFetching = false;
+  });
+
+  tearDownAll(() {
+    GoogleFonts.config.allowRuntimeFetching = true;
+  });
 
   // L10-chip-summary-heal2: мок path_provider — как в зелёном
   // f1_seedance_restore_test.dart. Без него materializeVideo
@@ -432,9 +461,32 @@ void main() {
   /// L10-chip-summary: полный список пресетов панели по умолчанию
   /// свёрнут в строку сводки — раскрываем стрелочкой перед тапом по
   /// чипсу либо проверкой видимых чипсов панели.
+  ///
+  /// Хелпер идемпотентен и самопроверяемый:
+  ///  - если область чипсов (ValueKey('l7_chips_area')) уже в дереве,
+  ///    повторный вызов НЕ сворачивает панель;
+  ///  - иначе тапает стрелочку (ValueKey('l10_chips_toggle'),
+  ///    Semantics-метка «Показать все параметры» из продакшна),
+  ///    прокачивает ограниченное число кадров (вместо pumpAndSettle) и
+  ///    доказывает expect'ом, что список чипсов раскрылся — иначе
+  ///    последующий тап по чипсу падал бы «0 виджетов» без объяснения.
   Future<void> _expandPanelChips(WidgetTester tester) async {
-    await tester.tap(find.byKey(const ValueKey('l10_chips_toggle')));
-    await tester.pumpAndSettle();
+    const areaKey = ValueKey<String>('l7_chips_area');
+    if (find.byKey(areaKey).evaluate().isNotEmpty) return;
+    final toggle = find.byKey(const ValueKey<String>('l10_chips_toggle'));
+    await tester.ensureVisible(toggle);
+    await tester.tap(toggle);
+    // Ограниченный цикл pump: чипсы появляются сразу после кадра
+    // setState, а анимации панели конечны (AnimatedSize 180 мс /
+    // AnimatedContainer 200 мс) — 500 мс с запасом.
+    for (var i = 0; i < 10; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    expect(
+      find.byKey(areaKey),
+      findsOneWidget,
+      reason: 'тап по стрелочке сводки раскрывает полный список пресетов',
+    );
   }
 
   testWidgets(
