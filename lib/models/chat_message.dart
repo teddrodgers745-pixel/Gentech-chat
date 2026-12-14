@@ -113,7 +113,7 @@ class ChatMessage {
   String errorCode;
   String errorText;
 
-  /// Части составного сообщения: изображения, видео, ожидающие задачи.
+  /// Части составного сообщения: изображения, видео, аудио, ожидающие задачи.
   /// Для обычных текстовых сообщений список пуст.
   final List<MessagePart> parts;
 
@@ -188,9 +188,10 @@ class ChatMessage {
 /// (см. [ChatMessage.toJson]). Неизвестная часть сохраняется как
 /// {'type': 'unknown', ...} и НЕ превращается в пустой текст.
 ///
-/// UnknownPart — отдельный лист sealed-иерархии, поэтому его ветка
-/// стоит первой лишь для единообразия: подтипом TextPart он больше
-/// не является и в текстовую ветку попасть не может.
+/// L10-audio-result-cost: AudioPart пишется отдельным типом 'audio'
+/// (с localPath/remoteUrl, MessageCost и generationId); у ImagePart и
+/// VideoPart стоимость также сохраняется — после перезапуска строка
+/// стоимости не теряется.
 Map<String, dynamic> _encodePart(MessagePart part) {
   final p = part;
   if (p is UnknownPart) {
@@ -213,6 +214,17 @@ Map<String, dynamic> _encodePart(MessagePart part) {
       'type': 'image',
       'localPath': p.localPath,
       'remoteUrl': p.remoteUrl,
+      if (p.cost != null) 'cost': p.cost!.toJson(),
+    };
+  }
+  if (p is AudioPart) {
+    return <String, dynamic>{
+      'type': 'audio',
+      'localPath': p.localPath,
+      'remoteUrl': p.remoteUrl,
+      if (p.cost != null) 'cost': p.cost!.toJson(),
+      if (p.generationId.trim().isNotEmpty)
+        'generationId': p.generationId.trim(),
     };
   }
   if (p is VideoPart) {
@@ -220,6 +232,7 @@ Map<String, dynamic> _encodePart(MessagePart part) {
       'type': 'video',
       'localPath': p.localPath,
       'remoteUrl': p.remoteUrl,
+      if (p.cost != null) 'cost': p.cost!.toJson(),
     };
   }
   if (p is PendingPart) {
@@ -254,6 +267,64 @@ Map<String, dynamic> _encodePart(MessagePart part) {
   };
 }
 
+MessageCost? _costFromRaw(Object? raw) {
+  if (raw is! Map) return null;
+  return MessageCost.fromJson(Map<String, dynamic>.from(raw));
+}
+
+/// Надёжные признаки того, что старый VideoPart на самом деле содержит
+/// аудио (L10-audio-result-cost): до появления AudioPart озвучка
+/// сохранялась как VideoPart.
+///
+/// Классифицируем ТОЛЬКО по достоверным признакам: локальный путь в
+/// папке GenTech/audio либо известное аудио-расширение (mp3/wav/m4a/...),
+/// data:audio/... или http-URL с аудио-расширением. Обычные видео
+/// (mp4/webm/mov) и папка GenTech/videos никогда не переклассифицируются.
+bool _looksLikeLegacyAudioArtifact(String? localPath, String? remoteUrl) {
+  final local = (localPath ?? '').trim();
+  if (local.isNotEmpty) {
+    final norm = local.replaceAll(r'\', '/').toLowerCase();
+    if (norm.contains('/gentech/audio/') ||
+        norm.startsWith('gentech/audio/')) {
+      return true;
+    }
+    return _hasAudioExtension(norm);
+  }
+  final remote = (remoteUrl ?? '').trim();
+  if (remote.isEmpty) return false;
+  final low = remote.toLowerCase();
+  if (low.startsWith('data:audio/')) return true;
+  final clean = low.split('?').first.split('#').first;
+  if (_hasAudioExtension(clean)) return true;
+  try {
+    final uri = Uri.parse(remote);
+    final path = uri.path.toLowerCase();
+    if (path.isNotEmpty && _hasAudioExtension(path)) return true;
+  } catch (_) {}
+  return false;
+}
+
+bool _hasAudioExtension(String path) {
+  final clean = path.trim().toLowerCase();
+  const exts = <String>[
+    '.mp3',
+    '.wav',
+    '.m4a',
+    '.aac',
+    '.ogg',
+    '.oga',
+    '.opus',
+    '.flac',
+    '.wma',
+    '.aiff',
+    '.aif',
+  ];
+  for (final e in exts) {
+    if (clean.endsWith(e)) return true;
+  }
+  return false;
+}
+
 MessagePart? _decodePart(Object? raw) {
   if (raw is! Map) return null;
   final j = Map<String, dynamic>.from(raw);
@@ -276,14 +347,45 @@ MessagePart? _decodePart(Object? raw) {
             : const <String>[],
       );
     case 'image':
-      return ImagePart(
-        localPath: (j['localPath'] as String?) ?? '',
-        remoteUrl: (j['remoteUrl'] as String?) ?? '',
-      );
+      return ImagePart.fromJson(j);
     case 'video':
+      final localPath =
+          j['localPath'] is String ? j['localPath'] as String : null;
+      final remoteUrl =
+          j['remoteUrl'] is String ? j['remoteUrl'] as String : null;
+      final cost = _costFromRaw(j['cost']);
+      final generationId = j['generationId'] is String
+          ? (j['generationId'] as String).trim()
+          : '';
+      final declaredAudio =
+          (j['kind']?.toString().trim().toLowerCase() ?? '') == 'audio';
+      // L10-audio-result-cost: старый VideoPart с достоверным аудио-
+      // файлом читается как AudioPart (аудиокарточка вместо плеера),
+      // путь/стоимость сохраняются. Обычное видео остаётся VideoPart.
+      if (declaredAudio ||
+          _looksLikeLegacyAudioArtifact(localPath, remoteUrl)) {
+        return AudioPart(
+          localPath: localPath,
+          remoteUrl: remoteUrl,
+          cost: cost,
+          generationId: generationId,
+        );
+      }
       return VideoPart(
-        localPath: (j['localPath'] as String?) ?? '',
-        remoteUrl: (j['remoteUrl'] as String?) ?? '',
+        localPath: localPath,
+        remoteUrl: remoteUrl,
+        cost: cost,
+      );
+    case 'audio':
+      return AudioPart(
+        localPath:
+            j['localPath'] is String ? j['localPath'] as String : null,
+        remoteUrl:
+            j['remoteUrl'] is String ? j['remoteUrl'] as String : null,
+        cost: _costFromRaw(j['cost']),
+        generationId: j['generationId'] is String
+            ? (j['generationId'] as String).trim()
+            : '',
       );
     case 'pending':
       final rawSnippets = j['debugSnippets'];

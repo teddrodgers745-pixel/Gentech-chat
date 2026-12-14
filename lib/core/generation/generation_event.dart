@@ -37,9 +37,9 @@ class ToolCallFinished extends GenerationEvent {
   final String result;
   final bool ok;
 
-  /// Медиа-результат инструмента (image/video), если модель-инструмент
+  /// Медиа-результат инструмента (image/video/audio), если модель
   /// по каталогу оказалась медиа-моделью; null — инструмент текстовый
-  /// либо результата нет. Потребитель материализует в ImagePart/VideoPart.
+  /// либо результата нет. Потребитель материализует в медиа-часть.
   final List<ToolMedia>? media;
 
   const ToolCallFinished({
@@ -117,7 +117,7 @@ class GenCompleted extends GenerationEvent {
   /// не подменяется нулём, интерфейс показывает «Стоимость неизвестна».
   final MessageCost? cost;
 
-  /// Вид задачи ('image' | 'video', '' — не указан).
+  /// Вид задачи ('image' | 'video' | 'audio', '' — не указан).
   ///
   /// I1-image-job-persistence: GenCompleted от возобновлённой картинки
   /// ОБЯЗАН донести до чата вид задачи — медиа-часть должна получить
@@ -132,6 +132,29 @@ class GenCompleted extends GenerationEvent {
     this.cost,
     this.kind = '',
   });
+}
+
+/// Позднее обновление стоимости уже доставленного результата.
+///
+/// L10-audio-result-cost: сохранённое аудио (файл уже материализован и
+/// показано в чате) не должно ждать GET стоимости: GenCompleted уходит
+/// сразу с `cost == null`, а если GET /generation завершился позже и
+/// вернул документированный `total_cost`, приходит это событие. Потребитель
+/// применяет сумму к AudioPart ИДЕМПОТЕНТНО: итог чата увеличивается ровно
+/// один раз, повтор того же события ничего не меняет. Повтор запроса
+/// стоимости — только GET по сохранённому X-Generation-Id, без нового
+/// POST /audio/speech (новой генерации и нового списания нет).
+class GenCostUpdated extends GenerationEvent {
+  /// X-Generation-Id, к которому относится стоимость.
+  final String jobId;
+
+  /// Подтверждённая стоимость (документированное поле total_cost, рубли).
+  final MessageCost cost;
+
+  const GenCostUpdated({required this.jobId, required this.cost});
+
+  @override
+  String toString() => 'GenCostUpdated($jobId: ${cost.formatted})';
 }
 
 /// V8-video-show-immediately: локальный файл готов после ФОНОВОГО

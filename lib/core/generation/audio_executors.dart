@@ -158,32 +158,43 @@ abstract final class _AudioCommon {
   }
 
   /// Фактическая стоимость генерации (в рублях) по X-Generation-Id:
-  /// GET {base}/generation?id=... — поле total_cost (доки RouterAI).
-  /// null — стоимость недоступна (контракт R4: неизвестная сумма
-  /// не подменяется нулём). Запрос несёт Authorization: Bearer <ключ>
-  /// (A2-1) — так же, как POST-ы чата и картинок.
+  /// `GET {base}/generation?id=<id>` — документированное поле
+  /// `total_cost` верхнего уровня JSON (доки RouterAI, рубли).
+  ///
+  /// L10-audio-result-cost:
+  ///  * идентификатор кодируется как query-параметр (`queryParameters`)
+  ///    — спецсимволы (`/`, `+`, `&`, пробел) не ломают URL;
+  ///  * сумма принимается только числом, конечным и неотрицательным;
+  ///    отрицательная/NaN/∞/нечисловая форма — стоимость неизвестна
+  ///    (null), ноль не подставляется;
+  ///  * ошибка/не-200/таймаут — null (результат остаётся доступен,
+  ///    стоимость честно неизвестна);
+  ///  * запрос несёт тот же `Authorization: Bearer <ключ>`, что POST.
   static Future<MessageCost?> fetchCost({
     required http.Client client,
     required String base,
     required String apiKey,
     required String genId,
   }) async {
+    final id = genId.trim();
+    if (id.isEmpty) return null;
     try {
+      final endpoint = Uri.parse('$base/generation').replace(
+        queryParameters: <String, String>{'id': id},
+      );
       final resp = await client
-          .get(
-            Uri.parse('$base/generation?id=$genId'),
-            headers: authHeaders(apiKey),
-          )
+          .get(endpoint, headers: authHeaders(apiKey))
           .timeout(const Duration(seconds: 30));
       if (resp.statusCode < 200 || resp.statusCode >= 300) return null;
       final j = jsonDecode(resp.body);
       if (j is! Map) return null;
-      final raw = j['total_cost'] ?? j['cost'] ?? j['cost_rub'];
+      // Документированная форма RouterAI: {"total_cost": <number>, ...}
+      // (в рублях). Другие поля/вложения не угадываем.
+      final raw = j['total_cost'];
       if (raw is! num) return null;
-      return MessageCost.fromUsage(<String, dynamic>{
-        'cost_rub': raw,
-        'cost': raw,
-      });
+      final amount = raw.toDouble();
+      if (!amount.isFinite || amount < 0) return null;
+      return MessageCost(cost: amount, currency: 'RUB');
     } catch (_) {
       return null;
     }
@@ -198,6 +209,16 @@ abstract final class _AudioCommon {
 /// в 44-байтный WAV-контейнер (16 бит, mono; Gemini TTS — 24 кГц,
 /// heygen-voice-1* — 44.1 кГц). Стоимость — по заголовку X-Generation-Id
 /// через GET {base}/generation?id=... (total_cost, в рублях).
+///
+/// L10-audio-result-cost: GenCompleted с уже материализованным файлом
+/// уходит НЕЗАВИСИМО от успеха/скорости GET стоимости. На быстром ответе
+/// (в пределах [costGrace]) сумма включается сразу в GenCompleted для
+/// совместимости; если GET задерживается, аудио доставляется сразу с
+/// cost == null, а подтверждённая сумма приходит позже отдельным
+/// GenCostUpdated (потребитель применяет её идемпотентно). При ошибке
+/// GET/500/отсутствии ID аудио остаётся доступным, стоимость честно
+/// неизвестна; повтор стоимости ([fetchGenerationCost]) делает только
+/// GET и НИКОГДА не создаёт новую генерацию.
 ///
 /// Клонирование голоса: при прикреплённом образце поле voice НЕ
 /// отправляется — запрос с обоими полями отклоняется ошибкой 400
@@ -216,6 +237,17 @@ abstract final class _AudioCommon {
 class AudioSpeechExecutor extends GenerationExecutor {
   static const Duration _speechTimeout = Duration(seconds: 120);
 
+  /// L10-audio-result-cost: сколько ждём быстрый GET стоимости, прежде
+  /// чем доставить сохранённое аудио (не блокируя оплаченный результат
+  /// ожиданием сети). На локальных/быстрых ответах сумма успевает войти
+  /// прямо в GenCompleted; медленный GET догоняет отдельным событием.
+  /// Публичные поля — тестовый шов (тест задаёт короткое окно).
+  static Duration costGrace = const Duration(milliseconds: 800);
+
+  /// Сколько ещё ждём позднюю стоимость после уже доставленного аудио,
+  /// прежде чем честно оставить её неизвестной (поток закрывается).
+  static Duration costLateWait = const Duration(seconds: 5);
+
   http.Client? _client;
   bool _cancelled = false;
 
@@ -224,6 +256,33 @@ class AudioSpeechExecutor extends GenerationExecutor {
     _cancelled = true;
     _client?.close();
     _client = null;
+  }
+
+  /// Повтор/ручной запрос стоимости по уже существующему X-Generation-Id:
+  /// ТОЛЬКО `GET /generation?id=...`, без POST /audio/speech. Возвращает
+  /// null при ошибке/некорректной сумме — новая генерация не создаётся.
+  static Future<MessageCost?> fetchGenerationCost({
+    required String baseUrl,
+    required String apiKey,
+    required String generationId,
+    http.Client? client,
+  }) async {
+    final id = generationId.trim();
+    if (id.isEmpty) return null;
+    final base = baseUrl.trim().replaceAll(RegExp(r'/+$'), '');
+    if (base.isEmpty) return null;
+    final own = client == null;
+    final c = client ?? http.Client();
+    try {
+      return await _AudioCommon.fetchCost(
+        client: c,
+        base: base,
+        apiKey: apiKey,
+        genId: id,
+      );
+    } finally {
+      if (own) c.close();
+    }
   }
 
   @override
@@ -387,21 +446,63 @@ class AudioSpeechExecutor extends GenerationExecutor {
               resp.headers['X-Generation-Id'] ??
               '')
           .trim();
-      MessageCost? cost;
-      if (genId.isNotEmpty) {
-        cost = await _AudioCommon.fetchCost(
-          client: client,
-          base: base,
-          apiKey: request.apiKey,
-          genId: genId,
-        );
+
+      // L10-audio-result-cost: файл уже сохранён и оплачен. Без ID
+      // стоимости не будет — доставляем сразу с cost null.
+      if (genId.isEmpty) {
+        yield GenCompleted(jobId: '', localPath: path, kind: 'audio');
+        return;
       }
+
+      // Запускаем GET стоимости, но НЕ ждём его бесконечно до доставки:
+      // быстрый ответ успевает войти в GenCompleted (совместимость),
+      // медленный — догоняет после доставки отдельным GenCostUpdated.
+      var costDone = false;
+      MessageCost? firstCost;
+      final costFuture =
+          _AudioCommon.fetchCost(
+        client: client,
+        base: base,
+        apiKey: request.apiKey,
+        genId: genId,
+      ).then((c) {
+        costDone = true;
+        firstCost = c;
+        return c;
+      });
+
+      try {
+        await costFuture.timeout(costGrace);
+      } on TimeoutException {
+        // GET ещё идёт — доставляем сохранённое аудио немедленно.
+      }
+
+      if (costDone) {
+        yield GenCompleted(
+          jobId: genId,
+          localPath: path,
+          kind: 'audio',
+          cost: firstCost,
+        );
+        return;
+      }
+
+      // Аудио доступно независимо от исхода GET стоимости.
       yield GenCompleted(
         jobId: genId,
         localPath: path,
         kind: 'audio',
-        cost: cost,
       );
+
+      MessageCost? lateCost;
+      try {
+        lateCost = await costFuture.timeout(costLateWait);
+      } on TimeoutException {
+        lateCost = null;
+      }
+      if (lateCost != null && !_cancelled) {
+        yield GenCostUpdated(jobId: genId, cost: lateCost);
+      }
     } on TimeoutException {
       if (!_cancelled) {
         yield const GenerationFailure(

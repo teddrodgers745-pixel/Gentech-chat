@@ -36,6 +36,7 @@ import '../features/gallery/artifacts_gallery_screen.dart';
 import '../models.dart';
 import '../services/tts_service.dart';
 import '../theme.dart';
+import 'audio_result_card.dart';
 import 'file_card.dart';
 import 'fullscreen_image_viewer.dart';
 import 'thinking_indicator.dart';
@@ -48,7 +49,7 @@ class MessageView extends StatelessWidget {
   final bool streaming;
   final VoidCallback? onRegenerate;
 
-  /// Части сообщения (ImagePart/VideoPart) для прямого отображения.
+  /// Части сообщения (ImagePart/VideoPart/AudioPart) для прямого отображения.
   /// По умолчанию пусто: обычные сообщения рендерятся как раньше.
   final List<MessagePart> parts;
 
@@ -225,8 +226,9 @@ class MessageView extends StatelessWidget {
   /// Строка стоимости под ответом: мелкая серая подпись. Приоритет —
   /// фактическая стоимость текстовых раундов (TextPart.cost из usage
   /// провайдера); если её нет, берётся стоимость медиа-генерации из
-  /// ImagePart.cost / VideoPart.cost (J1-media-cost: usage ответа задачи
-  /// GET /v1/media/{id} доходит до UI — как у текстовых ответов).
+  /// ImagePart.cost / VideoPart.cost / AudioPart.cost (J1-media-cost:
+  /// usage ответа задачи GET /v1/media/{id} доходит до UI — как у
+  /// текстовых ответов; L10-audio-result-cost: аудио тоже медиа-часть).
   ///
   /// Сумма показывается только когда известна И стоимость (cost != null),
   /// И валюта (непустая [MessageCost.currency]), И включён тумблер
@@ -257,13 +259,21 @@ class MessageView extends StatelessWidget {
       }
     }
 
-    // 2) J1-media-cost: стоимость медиа-генерации (ImagePart/VideoPart).
+    // 2) J1-media-cost: стоимость медиа-генерации
+    // (ImagePart/VideoPart/AudioPart).
     var unknownMediaCost = false;
     if (cost == null) {
       for (final part in message.parts) {
-        if (part is! ImagePart && part is! VideoPart) continue;
-        final c =
-            part is ImagePart ? part.cost : (part as VideoPart).cost;
+        MessageCost? c;
+        if (part is ImagePart) {
+          c = part.cost;
+        } else if (part is VideoPart) {
+          c = part.cost;
+        } else if (part is AudioPart) {
+          c = part.cost;
+        } else {
+          continue;
+        }
         if (c != null) {
           cost = c;
           break;
@@ -384,9 +394,10 @@ class MessageView extends StatelessWidget {
   }
 
   /// Части сообщения: изображение, видео (с воспроизведением),
-  /// ожидающая асинхронная задача (прогресс + отмена + «Повторить») и
-  /// ошибка. Текстовая часть не рендерится отдельно: текст уже входит
-  /// в контент. UnknownPart — явная ветка (отдельный лист sealed-иерархии):
+  /// аудио (отдельная аудиокарточка без видеополотна), ожидающая
+  /// асинхронная задача (прогресс + отмена + «Повторить») и ошибка.
+  /// Текстовая часть не рендерится отдельно: текст уже входит в контент.
+  /// UnknownPart — явная ветка (отдельный лист sealed-иерархии):
   /// часть неизвестного типа не рендерится (данные сохраняются при
   /// round-trip), но не «пролезает» в другие ветки под видом TextPart.
   List<Widget> _partsWidgets(Palette p) {
@@ -397,6 +408,8 @@ class MessageView extends StatelessWidget {
       switch (part) {
         case ImagePart():
           out.add(_PartImage(part: part, p: p));
+        case AudioPart():
+          out.add(AudioResultCard(part: part, palette: p));
         case VideoPart():
           out.add(_PartVideo(part: part));
         case PendingPart():
@@ -1510,6 +1523,11 @@ class _PartPending extends StatelessWidget {
         n.contains('image') ||
         n.contains('картин')) {
       return Icons.image_outlined;
+    }
+    if (n.contains('озвуч') ||
+        n.contains('аудио') ||
+        n.contains('audio')) {
+      return Icons.audiotrack_rounded;
     }
     return Icons.movie_outlined;
   }

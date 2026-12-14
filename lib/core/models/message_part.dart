@@ -121,8 +121,8 @@ class MessageCost {
   /// когда ответ не сообщает её сам. Ответы routerai.ru считают
   /// в рублях, но поле currency в usage не передают — слой, знающий
   /// подключение, передаёт 'RUB'. Подстановка применяется ТОЛЬКО когда
-  /// ни cost_rub, ни currency в usage нет: явно указанная провайдером
-  /// валюта всегда приоритетна. Пустой/незаданный параметр — прежнее
+  /// ни cost_rub, ни currency в usage нет: явно указанная
+  /// провайдером валюта всегда приоритетна. Пустой/незаданный параметр — прежнее
   /// поведение (валюта остаётся пустой и НЕ считается долларом).
   ///
   /// J1-media-cost: медиа-ответы (GET /v1/media/{id}) сообщают токены
@@ -363,6 +363,110 @@ class VideoPart extends MessagePart {
 
   @override
   int get hashCode => Object.hash(localPath, remoteUrl, cost);
+}
+
+/// Аудио-фрагмент: синтезированная озвучка (TTS) либо аудио по ссылке.
+/// Отдельный тип части нужен, чтобы чат не подменял аудио видеоплеером:
+/// UI рисует аудиокарточку (play/pause, длительность, сохранение, share)
+/// без чёрного видеополотна.
+///
+/// [generationId] — X-Generation-Id ответа POST /audio/speech (он же
+/// `jobId` GenCompleted). Хранится, чтобы позднее/повторно запросить
+/// стоимость (`GET /generation?id=...`) без создания новой генерации.
+class AudioPart extends MessagePart {
+  final String? localPath;
+  final String? remoteUrl;
+
+  /// Фактическая стоимость озвучки (GET /generation -> total_cost, рубли);
+  /// null — стоимость честно неизвестна (не ноль).
+  final MessageCost? cost;
+
+  /// Идентификатор генерации у провайдера (X-Generation-Id). Пустая
+  /// строка — идентификатор не пришёл (повтор стоимости невозможен).
+  final String generationId;
+
+  const AudioPart({
+    this.localPath,
+    this.remoteUrl,
+    this.cost,
+    this.generationId = '',
+  });
+
+  /// Удобный конструктор для файла на устройстве.
+  const AudioPart.fromPath(
+    String path, {
+    this.cost,
+    this.generationId = '',
+  })  : localPath = path,
+        remoteUrl = null;
+
+  /// Удобный конструктор для ссылки (https/data).
+  const AudioPart.fromUrl(
+    String url, {
+    this.cost,
+    this.generationId = '',
+  })  : localPath = null,
+        remoteUrl = url;
+
+  /// Задан ли локальный источник (иначе считается, что ссылка).
+  bool get isLocal => (localPath ?? '').isNotEmpty;
+
+  /// Копия части с заменой отдельных полей; null-аргумент означает
+  /// «оставить прежнее значение».
+  AudioPart copyWith({
+    String? localPath,
+    String? remoteUrl,
+    MessageCost? cost,
+    String? generationId,
+  }) =>
+      AudioPart(
+        localPath: localPath ?? this.localPath,
+        remoteUrl: remoteUrl ?? this.remoteUrl,
+        cost: cost ?? this.cost,
+        generationId: generationId ?? this.generationId,
+      );
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'localPath': localPath,
+        'remoteUrl': remoteUrl,
+        if (cost != null) 'cost': cost!.toJson(),
+        if (generationId.trim().isNotEmpty)
+          'generationId': generationId.trim(),
+      };
+
+  /// Терпимый разбор сохранённой части: незнакомые/отсутствующие поля
+  /// не подменяются выдуманными значениями.
+  factory AudioPart.fromJson(Map j) {
+    final rawCost = j['cost'];
+    return AudioPart(
+      localPath: j['localPath'] is String ? j['localPath'] as String : null,
+      remoteUrl: j['remoteUrl'] is String ? j['remoteUrl'] as String : null,
+      cost: rawCost is Map
+          ? MessageCost.fromJson(Map<String, dynamic>.from(rawCost))
+          : null,
+      generationId: j['generationId'] is String
+          ? (j['generationId'] as String).trim()
+          : '',
+    );
+  }
+
+  @override
+  String get label => isLocal ? 'аудио: $localPath' : 'аудио: $remoteUrl';
+
+  @override
+  String toString() => 'AudioPart(${isLocal ? localPath : remoteUrl})';
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is AudioPart &&
+          other.localPath == localPath &&
+          other.remoteUrl == remoteUrl &&
+          other.cost == cost &&
+          other.generationId == generationId);
+
+  @override
+  int get hashCode => Object.hash(localPath, remoteUrl, cost, generationId);
 }
 
 /// Часть, которая ещё «в процессе»: например, вложение выбрано, но его

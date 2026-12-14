@@ -22,6 +22,7 @@ import '../models/tool.dart';
 import '../core/generation/active_jobs_store.dart';
 import '../core/generation/active_model_controller.dart';
 import '../core/generation/async_job_executor.dart';
+import '../core/generation/audio_cost_update.dart';
 import '../core/generation/audio_selection_store.dart';
 import '../core/generation/audio_send_route.dart';
 import '../core/generation/audio_voice_capabilities.dart';
@@ -574,10 +575,12 @@ Future<bool> repairStalledVideoJob(String jobId) async {
         }
         return false;
       }
-      // Завершённый результат не трогаем: видео/картинка/текст уже в чате.
-      final finished =
-          reply.parts.any((p) => p is VideoPart || p is ImagePart) ||
-              reply.content.trim().isNotEmpty;
+      // Завершённый результат не трогаем: видео/картинка/аудио/текст
+      // уже в чате.
+      final finished = reply.parts.any(
+            (p) => p is VideoPart || p is ImagePart || p is AudioPart,
+          ) ||
+          reply.content.trim().isNotEmpty;
       if (finished) return false;
       final code = reply.errorCode.trim();
       // Фатальную карточку ошибки не затираем — она честная.
@@ -631,9 +634,36 @@ Future<bool> repairStalledVideoJob(String jobId) async {
 ///  - MediaLocalReady подменяет VideoPart.fromUrl на VideoPart.fromPath
 ///    в ТОЙ ЖЕ части ТОГО ЖЕ сообщения — без дублей и без нового
 ///    сообщения.
+///
+/// L10-audio-result-cost: GenCompleted с kind 'audio' создаёт AudioPart
+/// (аудиокарточка, не видеоплеер); GenCostUpdated идемпотентно
+/// применяет позднюю стоимость (итог чата растёт ровно один раз).
 Future<void> handleRestoredJobEvent(GenerationEvent ev) async {
   if (ev is GenCompleted) {
     _clearJobIdInSnapshot(ev.jobId);
+    final rawKind = ev.kind.trim().toLowerCase();
+    if (rawKind == 'audio') {
+      final touched = await _applyToJobParts(ev.jobId, (m, idx, part) {
+        final path = ev.localPath.trim();
+        final genId = ev.jobId.trim();
+        m.parts[idx] = path.isNotEmpty
+            ? AudioPart.fromPath(
+                path,
+                cost: ev.cost,
+                generationId: genId,
+              )
+            : AudioPart.fromUrl(
+                ev.remoteUrl,
+                cost: ev.cost,
+                generationId: genId,
+              );
+      });
+      if (touched != null) {
+        store.touch(touched);
+        await store.save();
+      }
+      return;
+    }
     final cost = ev.cost;
     final storeKind = await _mediaKindFromJobsStore(ev.jobId);
     final touched = await _applyToJobParts(ev.jobId, (m, idx, part) {
@@ -660,6 +690,25 @@ Future<void> handleRestoredJobEvent(GenerationEvent ev) async {
     if (touched != null) {
       store.touch(touched);
       await store.save();
+    }
+  } else if (ev is GenCostUpdated) {
+    // L10-audio-result-cost: поздняя стоимость уже доставленного аудио.
+    // Применяется идемпотентно; итог чата растёт только при первом
+    // переходе стоимости из null в известную.
+    final id = ev.jobId.trim();
+    for (final chat in store.chats) {
+      for (final m in chat.messages) {
+        if (_applyAudioCostOnMessage(
+          chat,
+          m,
+          ev.cost,
+          generationId: id,
+        )) {
+          store.touch(chat);
+          await store.save();
+          return;
+        }
+      }
     }
   } else if (ev is MediaLocalReady) {
     // V8-video-show-immediately: фоновое скачивание готово — VideoPart
@@ -731,6 +780,25 @@ Future<void> handleRestoredJobEvent(GenerationEvent ev) async {
       }
     }
   }
+}
+
+/// L10-audio-result-cost: применяет стоимость к AudioPart конкретного
+/// сообщения и, только при фактическом изменении, увеличивает итог чата
+/// на добавленную рублёвую сумму. Повторные вызовы ничего не меняют.
+bool _applyAudioCostOnMessage(
+  Chat chat,
+  ChatMessage message,
+  MessageCost cost, {
+  String generationId = '',
+}) {
+  final res = applyAudioCostToMessage(
+    message,
+    cost,
+    generationId: generationId,
+  );
+  if (!res.changed) return false;
+  if (res.addedRub > 0) chat.totalCost += res.addedRub;
+  return true;
 }
 
 /// V8-video-show-immediately: подменяет VideoPart по ссылке на
@@ -2801,8 +2869,10 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   /// Общий путь озвучки (используется и при отправке, и при повторе
   /// из снимка): карточка «Озвучка» появляется сразу; GenCompleted
   /// (kind 'audio', локальный файл в Documents/GenTech/audio — контракт
-  /// R-AUDIO-1) заменяет её на проигрываемую аудио-часть; стоимость
-  /// приходит по X-Generation-Id (J1-media-cost).
+  /// R-AUDIO-1) заменяет её на AudioPart (аудиокарточка, не видеоплеер);
+  /// стоимость приходит по X-Generation-Id (J1-media-cost), а если GET
+  /// стоимости задержался/упал — аудио уже доставлено, поздняя сумма
+  /// приходит GenCostUpdated и применяется идемпотентно.
   ///
   /// L10-voice-deadend: [parameters] — снимок выбора голоса/формата/
   /// контракта, ушедший в GenerationRequest.parameters; исполнитель
@@ -2843,18 +2913,50 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       routeHint: ModelTypes.tts,
     );
     GenError? genError;
-    MessageCost? audioCost;
-    var audioPath = '';
-    var audioUrl = '';
+    var audioDelivered = false;
     try {
       await for (final ev in _genService.generate(request)) {
         if (ev is GenCompleted) {
-          audioPath = ev.localPath.trim();
-          audioUrl = ev.remoteUrl.trim();
-          audioCost = ev.cost;
           // genId провайдера не становится jobId задачи: озвучка не
           // опрашивается и не возобновляется — снимок остаётся чистым.
           if (snapshot != null) snapshot.jobId = '';
+          final path = ev.localPath.trim();
+          final url = ev.remoteUrl.trim();
+          if (path.isNotEmpty || url.isNotEmpty) {
+            _clearPendingParts(reply);
+            final genId = ev.jobId.trim();
+            // Сначала часть без стоимости: фактическую сумму применяет
+            // идемпотентный helper (сейчас, если она уже пришла, либо
+            // позже из GenCostUpdated). Итог чата растёт ровно один раз.
+            final part = path.isNotEmpty
+                ? AudioPart.fromPath(path, generationId: genId)
+                : AudioPart.fromUrl(url, generationId: genId);
+            _upsertAudioPart(reply, part);
+            audioDelivered = true;
+            if (ev.cost != null &&
+                _applyAudioCostOnMessage(
+                  chat,
+                  reply,
+                  ev.cost!,
+                  generationId: genId,
+                )) {
+              store.touch(chat);
+            }
+            // Аудио видно в чате сразу, не дожидаясь конца потока.
+            store.touch(chat);
+          }
+        } else if (ev is GenCostUpdated) {
+          // L10-audio-result-cost: поздняя стоимость уже показанного
+          // аудио. Повтор безопасен: applyAudioCostToMessage не меняет
+          // часть и не прибавляет итог второй раз.
+          if (_applyAudioCostOnMessage(
+            chat,
+            reply,
+            ev.cost,
+            generationId: ev.jobId.trim(),
+          )) {
+            store.touch(chat);
+          }
         } else if (ev is GenerationDelta) {
           // Текстовый ответ вместо аудио (ошибка провайдера в тексте).
           _clearPendingParts(reply);
@@ -2879,25 +2981,14 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
 
     _uiTimer?.cancel();
     _uiTimer = null;
-    if (genError != null) {
+    if (genError != null && !audioDelivered) {
       reply.parts.removeWhere((p) => p is PendingPart);
       reply
         ..errorCode = genError.code
         ..errorText = GenErrorMapper.detailsOf(genError);
-    } else if (audioPath.isNotEmpty || audioUrl.isNotEmpty) {
+    } else if (audioDelivered) {
+      // уже созданное и оплаченное аудио не прячем за карточкой ошибки.
       _clearPendingParts(reply);
-      // Проигрываемая аудио-часть в чате. Отдельного AudioPart в модели
-      // частей пока нет: локальный файл (Documents/GenTech/audio,
-      // контракт R-AUDIO-1) играется медиа-плеером чата (VideoPart —
-      // video_player воспроизводит аудиофайлы mp3/wav).
-      reply.parts.add(
-        audioPath.isNotEmpty
-            ? VideoPart.fromPath(audioPath, cost: audioCost)
-            : VideoPart.fromUrl(audioUrl, cost: audioCost),
-      );
-      // J1-media-cost: фактическая стоимость озвучки (X-Generation-Id) —
-      // в части и в суммарной стоимости чата.
-      if (audioCost != null) _addKnownRub(chat, audioCost);
     } else if (reply.content.trim().isEmpty) {
       chat.messages.remove(reply);
     } else {
@@ -2910,6 +3001,29 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     setState(() => _streaming = false);
     store.touch(chat);
     await store.save();
+  }
+
+  /// Заменяет/добавляет AudioPart в ответе: часть с тем же
+  /// X-Generation-Id заменяется на месте (без дублей), иначе
+  /// добавляется одна аудио-часть.
+  void _upsertAudioPart(ChatMessage reply, AudioPart part) {
+    final gen = part.generationId.trim();
+    if (gen.isNotEmpty) {
+      for (int i = 0; i < reply.parts.length; i++) {
+        final p = reply.parts[i];
+        if (p is AudioPart && p.generationId.trim() == gen) {
+          reply.parts[i] = part;
+          return;
+        }
+      }
+    }
+    for (int i = 0; i < reply.parts.length; i++) {
+      if (reply.parts[i] is AudioPart && gen.isEmpty) {
+        reply.parts[i] = part;
+        return;
+      }
+    }
+    reply.parts.add(part);
   }
 
   /// Отправка распознавания речи (тип каталога 'stt'): прикреплённый
@@ -3549,9 +3663,10 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     }
   }
 
-  /// Материализует медиа-результат инструмента в ImagePart/VideoPart
-  /// в том же ответе [reply]: локальный путь — как файл, http(s)/data —
-  /// как ссылка. Ожидающая часть с [pendingJobId] замещается результатом.
+  /// Материализует медиа-результат инструмента в ImagePart/VideoPart/
+  /// AudioPart в том же ответе [reply]: локальный путь — как файл,
+  /// http(s)/data — как ссылка. Ожидающая часть с [pendingJobId]
+  /// замещается результатом.
   void _attachToolMedia(
     ChatMessage reply,
     List<ToolMedia> media,
@@ -3569,6 +3684,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       final MessagePart part;
       if (kind == 'video') {
         part = isLocal ? VideoPart.fromPath(clean) : VideoPart.fromUrl(url);
+      } else if (kind == 'audio') {
+        part = isLocal ? AudioPart.fromPath(clean) : AudioPart.fromUrl(url);
       } else {
         part = isLocal ? ImagePart.fromPath(clean) : ImagePart.fromUrl(url);
       }
@@ -3703,8 +3820,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                 ..toolStatus = ch.toolStatus ?? toolStatusDone;
             }
             // Типизированный медиа-результат инструмента: материализация
-            // в ImagePart/VideoPart в том же ответе; при ошибке инструмента
-            // ожидающая часть снимается, а не висит вечно.
+            // в ImagePart/VideoPart/AudioPart в том же ответе; при ошибке
+            // инструмента ожидающая часть снимается, а не висит вечно.
             final media = ch.toolMedia;
             final pending = pendingMediaJobId;
             if (media != null && media.isNotEmpty) {
