@@ -8,6 +8,7 @@ import '../../core/generation/active_model_controller.dart';
 import '../../core/generation/audio_selection_store.dart';
 import '../../core/generation/audio_voice_capabilities.dart';
 import '../../core/generation/model_type_override_store.dart' show ModelTypes;
+import '../../core/generation/routerai_voice_page_service.dart';
 import '../../core/generation/user_param_override_store.dart';
 import 'widgets/manual_params_sheet.dart';
 import '../../core/models/active_model_capabilities.dart';
@@ -164,6 +165,17 @@ import '../../widgets/inputs/text_chat_input.dart';
 ///  - панель получает снимок возможностей через [audioCapabilities]
 ///    из ChatScreen (каталог → модель → композер → GenerationRequest →
 ///    исполнитель).
+///
+/// L11-voices-from-page:
+///  - для TTS-модели RouterAI с пустым списком голосов каталога голоса
+///    подтягиваются со страницы модели routerai.ru/models/{id} (GET
+///    HTML, строка voice «Доступные значения: ...») и показываются
+///    чипами выбора; ручной ввод ID остаётся запасным вариантом, если
+///    страница недоступна или голосов на ней нет;
+///  - кэш по modelId — память + SharedPreferences (TTL 24 часа);
+///    сетевой сбой не ломает экран и не стирает прежний кэш;
+///  - голоса НЕ выдумываются: нет данных страницы — честный ручной
+///    ввод, как в L10-voice-deadend. Polza-путь не затрагивается.
 class AdaptiveChatInputBar extends StatefulWidget {
   /// L7-composer-chips-icons: капы высоты панели ввода с чипсами.
   ///
@@ -289,6 +301,15 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
   /// не дали перечня голосов для обязательного voice.
   final TextEditingController _voiceIdController = TextEditingController();
 
+  /// L11-voices-from-page: голоса, загруженные со страницы модели RouterAI
+  /// (только когда каталог их не дал). Кэш — в
+  /// [RouterAiVoicePageService], здесь лишь снимок для UI.
+  List<String> _pageVoices = const <String>[];
+  bool _pageVoicesLoading = false;
+  String? _pageVoicesModelId;
+  String? _pageVoicesAttemptedModelId;
+  int _pageVoicesToken = 0;
+
   String _selectedRatio = '1:1';
   int? _selectedDuration;
   String? _selectedResolution;
@@ -333,6 +354,25 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
     );
   }
 
+  /// L11-voices-from-page: активная модель относится к RouterAI?
+  /// Определяем по провайдеру из снимка возможностей (не хардкодим выбор
+  /// провайдера в приложении — он приходит из настроек/каталога).
+  bool get _isRouterAiVoiceProvider {
+    final caps = _audioCaps;
+    return caps.providerId == 'routerai' ||
+        caps.docsUrl.contains('routerai.ru');
+  }
+
+  /// L11-voices-from-page: modelId, для которого грузим страницу модели.
+  String get _voicePageModelId {
+    final fromCaps = _audioCaps.modelId.trim();
+    if (fromCaps.isNotEmpty) return fromCaps;
+    return widget.capabilities.modelId.trim();
+  }
+
+  bool get _shouldLoadPageVoices =>
+      _isTtsMode && _isRouterAiVoiceProvider && _audioCaps.voices.isEmpty;
+
   @override
   void initState() {
     super.initState();
@@ -349,6 +389,9 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
     // [_override] оставался null, а [_syncDefaultParams] стирал
     // выбранную длительность на дефолт каталога.
     _loadOverrideForCurrentModel();
+    // L11-voices-from-page: для TTS RouterAI с пустым списком каталога
+    // пробуем страницу модели (кэш/сеть). Первый кадр не блокируется.
+    _ensureRouterAiVoicesLoaded();
   }
 
   @override
@@ -356,6 +399,22 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
     super.didUpdateWidget(oldWidget);
     final modelChanged = oldWidget.capabilities.normalizedId !=
         widget.capabilities.normalizedId;
+    final audioCapsChanged = oldWidget.audioCapabilities?.modelId !=
+            widget.audioCapabilities?.modelId ||
+        oldWidget.audioCapabilities?.providerId !=
+            widget.audioCapabilities?.providerId;
+    final typeChanged = oldWidget.modelType != widget.modelType;
+
+    if (modelChanged || audioCapsChanged || typeChanged) {
+      // L11-voices-from-page: смена модели/провайдера/типа — сбрасываем
+      // снимок голосов страницы и инвалидируем текущую загрузку.
+      _pageVoices = const <String>[];
+      _pageVoicesModelId = null;
+      _pageVoicesAttemptedModelId = null;
+      _pageVoicesLoading = false;
+      _pageVoicesToken++;
+    }
+
     if (modelChanged) {
       _override = null;
       // R-AUDIO-1: выбор голоса/формата не перетекает на другую модель.
@@ -369,10 +428,47 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
         oldWidget.config != widget.config) {
       _syncDefaultParams(forceReset: modelChanged);
     }
+    _ensureRouterAiVoicesLoaded();
   }
 
   void _onFocusChange() {
     if (mounted) setState(() {});
+  }
+
+  /// L11-voices-from-page: однократная загрузка голосов со страницы
+  /// модели RouterAI (кэш памяти/SharedPreferences → сеть). Повторные
+  /// пересборки того же экрана не запускают сеть заново; при смене
+  /// модели попытка сбрасывается (см. didUpdateWidget).
+  void _ensureRouterAiVoicesLoaded() {
+    if (!_shouldLoadPageVoices) return;
+    final modelId = _voicePageModelId;
+    if (modelId.isEmpty) return;
+    if (_pageVoicesLoading ||
+        (_pageVoicesAttemptedModelId == modelId &&
+            _pageVoicesModelId == modelId)) {
+      return;
+    }
+    _pageVoicesModelId = modelId;
+    _pageVoicesAttemptedModelId = modelId;
+    _pageVoicesLoading = true;
+    final token = ++_pageVoicesToken;
+    RouterAiVoicePageService.voicesForModel(modelId).then<void>((voices) {
+      if (!mounted) return;
+      if (token != _pageVoicesToken) return;
+      if (_pageVoicesModelId != modelId) return;
+      setState(() {
+        _pageVoices = voices;
+        _pageVoicesLoading = false;
+      });
+    }).catchError((Object _) {
+      if (!mounted) return;
+      if (token != _pageVoicesToken) return;
+      if (_pageVoicesModelId != modelId) return;
+      setState(() {
+        _pageVoices = const <String>[];
+        _pageVoicesLoading = false;
+      });
+    });
   }
 
   /// V7-3: асинхронная загрузка сохранённого override параметров для
@@ -822,10 +918,22 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
   bool get _supportsReferences =>
       widget.capabilities.supportsReferenceImages;
 
-  /// L10-voice-deadend: голоса TTS — только из [AudioVoiceCapabilities]
-  /// (каталог/документация выбранного провайдера). Захардкоженные
-  /// наборы 'eve'/'Kore'/'Charon' удалены.
-  List<String> _ttsVoices() => _audioCaps.voices;
+  /// L10-voice-deadend + L11-voices-from-page: голоса TTS — из
+  /// [AudioVoiceCapabilities] (каталог/документация выбранного
+  /// провайдера), а для RouterAI с пустым каталогом — со страницы модели.
+  /// Захардкоженных наборов нет.
+  List<String> _ttsVoices() {
+    final catalog = _audioCaps.voices;
+    if (catalog.isNotEmpty) return catalog;
+    if (!_isTtsMode || !_isRouterAiVoiceProvider) {
+      return const <String>[];
+    }
+    final modelId = _voicePageModelId;
+    if (modelId.isEmpty || _pageVoicesModelId != modelId) {
+      return const <String>[];
+    }
+    return _pageVoices;
+  }
 
   /// L10-voice-deadend: форматы выходного аудио — из каталога/
   /// документации модели (Gemini TTS и heygen — только pcm).
@@ -849,7 +957,7 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
             !formats.contains(AudioSelectionStore.responseFormat))) {
       AudioSelectionStore.responseFormat = formats.first;
     }
-    final voices = caps.voices;
+    final voices = _ttsVoices();
     final current = AudioSelectionStore.voice?.trim();
     if (voices.isNotEmpty) {
       if (current == null || current.isEmpty || !voices.contains(current)) {
@@ -1205,17 +1313,20 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
     );
   }
 
-  /// L10-voice-deadend: композитор озвучки (TTS). Голоса и форматы —
-  /// только из [AudioVoiceCapabilities] (каталог/документация выбранного
-  /// провайдера); список пуст при обязательном voice — ручной ввод ID
-  /// голоса с пояснением и ссылкой, а при клонировании — прикреплённый
-  /// образец (виден и удаляется). «Голос: авто» не показывается:
-  /// необязательный voice можно просто не выбирать, обязательный —
-  /// выбрать/ввести. При образце поле voice не отправляется.
+  /// L10-voice-deadend + L11-voices-from-page: композитор озвучки (TTS).
+  /// Голоса и форматы — из [AudioVoiceCapabilities] (каталог/документация
+  /// выбранного провайдера); для RouterAI с пустым каталогом — со
+  /// страницы модели (чипы). Список пуст при обязательном voice — ручной
+  /// ввод ID голоса с пояснением и ссылкой, а при клонировании —
+  /// прикреплённый образец (виден и удаляется). «Голос: авто» не
+  /// показывается: необязательный voice можно просто не выбирать,
+  /// обязательный — выбрать/ввести. При образце поле voice не
+  /// отправляется.
   Widget _buildTtsComposer(BuildContext context) {
     _normalizeAudioSelection();
     final caps = _audioCaps;
     final voices = _ttsVoices();
+    final voicesFromPage = caps.voices.isEmpty && voices.isNotEmpty;
     final formats = _ttsFormats();
     final clone = _supportsVoiceClone;
     final sampleAttached = clone && widget.mediaAttachments.isNotEmpty;
@@ -1272,10 +1383,11 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
                           ],
                         ),
                       ),
-                      // Голоса — ТОЛЬКО из каталога/документации.
-                      // «Голос: авто» удалён: обязательный voice без
-                      // списка получает ручной ввод, необязательный —
-                      // просто не отправляет voice.
+                      // Голоса — ТОЛЬКО из каталога/документации либо
+                      // со страницы модели RouterAI (L11). «Голос: авто»
+                      // удалён: обязательный voice без списка получает
+                      // ручной ввод, необязательный — просто не
+                      // отправляет voice.
                       if (!sampleAttached && voices.isNotEmpty) ...[
                         if (caps.requirement ==
                             AudioVoiceRequirement.optional)
@@ -1327,10 +1439,25 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
                         ),
                     ],
                   ),
+                  // L11: пока страница модели RouterAI грузит голоса,
+                  // честно сообщаем об этом; ручной ввод уже доступен.
+                  if (!sampleAttached &&
+                      voices.isEmpty &&
+                      _pageVoicesLoading &&
+                      caps.voices.isEmpty &&
+                      _isRouterAiVoiceProvider)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 6, left: 4),
+                      child: Text(
+                        'Загружаем голоса со страницы модели…',
+                        style: TextStyle(fontSize: 11.5, color: p.muted),
+                      ),
+                    ),
                   // L10-VOICE-T-NOLIST: обязательный voice, список пуст —
                   // никакого ложного «авто»; ручной ввод ID голоса с
                   // пояснением, куда смотреть, и что делать (включая
-                  // выбор другой модели).
+                  // выбор другой модели). L11: это ЗАПАСНОЙ путь, когда
+                  // страница модели недоступна или голосов на ней нет.
                   if (!sampleAttached && voices.isEmpty) ...[
                     const SizedBox(height: 6),
                     TextField(
@@ -1396,8 +1523,11 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
                     Padding(
                       padding: const EdgeInsets.only(top: 6, left: 4),
                       child: Text(
-                        'Выберите голос из списка каталога — без него '
-                        'отправка остановится до запроса.',
+                        voicesFromPage
+                            ? 'Выберите голос из списка — без него '
+                                'отправка остановится до запроса.'
+                            : 'Выберите голос из списка каталога — без него '
+                                'отправка остановится до запроса.',
                         style: TextStyle(fontSize: 11.5, color: p.muted),
                       ),
                     ),
