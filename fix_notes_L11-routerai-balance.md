@@ -1,0 +1,10 @@
+НЕДОСТАЮЩИЕ ФАЙЛЫ: нет
+
+Причина: RouterAI-карточка показывала «Недоступно» из-за устаревшего предположения, что у RouterAI нет REST-эндпоинта метрик. Живой тест и документация подтверждают: `GET /api/v1/credits` отдаёт `data.credits` (рубли), `GET /api/v1/key` — `limit`, `limit_remaining`, `limit_reset`, `usage_monthly`; `limit=0` означает «без лимита», а `limit_remaining` при этом отрицательный.
+
+Что изменено по слоям:
+- Сервис `lib/core/auth/routerai_auth_service.dart`: добавлены `routeraiCreditsEndpoint`/`routeraiKeyEndpoint`; `refreshAccountStatus()` тем же Bearer-ключом (`_accessToken`, покрывает OAuth и ручной ключ) параллельно запрашивает `/credits`, `/key` и (для совместимости A6) `/models`. Ошибка сети/401/403 на метриках не роняет приложение и не даёт нуля — значения остаются `null`. `RouterAiAccountInfo` получил эфемерные поля `balance`, `creditLimit`, `limitRemaining`, `usageMonthly`, `limitReset`, `currency`, `hasNoLimit`, `remainingLimit`; в `toJson()` они не пишутся, поэтому не кэшируются между запусками. Отрицательный остаток при `limit>0` обрезается до `0`, при `limit=0` не хранится.
+- UI `lib/widgets/routerai_auth_section.dart`: карточка показывает баланс `71.00 ₽`, лимит в стиле Polza (`Осталось 93.03 ₽ из 100.00 ₽`), `limit=0` — «без лимита», при `null` — «Недоступно». Формат денег — два знака. Обновление идёт при открытии настроек (initState) и по кнопке обновления через существующий `_refreshAll()`.
+- Тест `test/l10_oauth_metrics_test.dart`: обновлены ожидания RouterAI (теперь `/credits` и `/key` — штатные запросы; 404 даёт «Недоступно») и добавлены именованные живые тесты `L11-BAL-T-CREDITS`, `L11-BAL-T-NOLIMIT`, `L11-BAL-T-LIMIT`, `L11-BAL-T-ERROR`.
+
+Как проверить живым тестом: в настройках с подключённым RouterAI (OAuth или ручной `sk-...`) карточка после открытия/обновления показывает `71.00 ₽` при `credits=71.0023`, «без лимита» при `limit=0` с отрицательным `limit_remaining`, строку остатка при `limit=100`/`usage_monthly=6.97`; при 401/сети — два «Недоступно» без падения и без `0.00 ₽`. CI: `flutter test --reporter expanded` — шаг Run tests зелёный.

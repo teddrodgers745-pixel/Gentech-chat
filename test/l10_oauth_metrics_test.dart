@@ -9,8 +9,9 @@
 // GET-запросами /api/v2/balance и /api/v1/key с Bearer-ключом, без тела;
 // UI показывает только возвращённые значения и валюту.
 // L10-OAUTH-T-UNKNOWN: 403/отсутствие полей даёт «Недоступно» (не 0 и не
-// «Без ограничений»), каталог моделей обновляется независимо; для RouterAI
-// REST-эндпоинт баланса не выдумывается.
+// «Без ограничений»), каталог моделей обновляется независимо. L11:
+// RouterAI получает баланс/лимит из /credits и /key; их ошибка даёт
+// «Недоступно» без ложного нуля.
 // L10-OAUTH-T-KEEP: обе сессии активны — effectiveConfig() и модель
 // следуют выбранному пользователем провайдеру.
 //
@@ -500,7 +501,7 @@ void main() {
   });
 
   testWidgets('L10-OAUTH-T-UNKNOWN: 403/нет полей даёт Недоступно, '
-      'каталог независим; RouterAI не выдумывает REST-эндпоинт баланса',
+      'каталог независим; RouterAI /credits и /key при 404 дают Недоступно',
       (tester) async {
     final fake = _FakeHttpClient((req) {
       if (req.uri.host == 'polza.ai') {
@@ -607,16 +608,21 @@ void main() {
         .where((r) => r.uri.host == 'routerai.ru')
         .toList();
     expect(rReqs, isNotEmpty);
-    for (final r in rReqs) {
+    final creditsReqs = rReqs
+        .where((r) => r.uri.path == '/api/v1/credits')
+        .toList();
+    final keyReqs = rReqs
+        .where((r) => r.uri.path == '/api/v1/key')
+        .toList();
+    expect(creditsReqs, isNotEmpty);
+    expect(keyReqs, isNotEmpty);
+    for (final r in <_FakeRequest>[...creditsReqs, ...keyReqs]) {
       expect(r.method, 'GET');
-      expect(r.uri.path, '/api/v1/models');
-      expect(r.uri.path.contains('balance'), isFalse);
-      expect(r.uri.path.contains('key'), isFalse);
+      expect(r.bodyBytes, isEmpty);
+      expect(r.headers.value('authorization'), 'Bearer $rTok');
     }
-    expect(
-      rReqs.any((r) => r.headers.value('authorization') == 'Bearer $rTok'),
-      isTrue,
-    );
+    expect(rReqs.every((r) => r.method == 'GET'), isTrue);
+    expect(rReqs.any((r) => r.uri.path.contains('balance')), isFalse);
 
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();
@@ -657,5 +663,255 @@ void main() {
     expect(cfg.baseUrl.trim(), PolzaAuthService.polzaBaseUrl);
     expect(cfg.apiKey.trim(), polzaToken);
     expect(cfg.model.trim(), model);
+  });
+
+  // ---------- L11-routerai-balance: баланс и лимит RouterAI ----------
+
+  testWidgets('L11-BAL-T-CREDITS: /credits отдаёт credits=71.0023 — '
+      'карточка RouterAI показывает 71.00 ₽', (tester) async {
+    final fake = _FakeHttpClient((req) {
+      if (req.uri.host == 'routerai.ru') {
+        if (req.uri.path == '/api/v1/credits') {
+          return _json(200, <String, dynamic>{
+            'data': <String, dynamic>{'credits': 71.0023},
+          });
+        }
+        if (req.uri.path == '/api/v1/key') {
+          return _json(200, <String, dynamic>{
+            'data': <String, dynamic>{
+              'usage': 0,
+              'limit': 0.0,
+              'limit_reset': 'monthly',
+              'limit_remaining': -1.0,
+              'usage_monthly': 0,
+            },
+          });
+        }
+        if (req.uri.path == '/api/v1/models') {
+          return _modelsReply(const <String>['router-model']);
+        }
+      }
+      return _json(404, <String, dynamic>{'error': 'not found'});
+    });
+    _installOverrides(fake);
+
+    const token = 'sk-l11_credits_token_123456';
+    routerAiAuth.debugAuthenticatedSession(token);
+    await tester.runAsync(() => routerAiAuth.refreshAccountStatus());
+
+    final acc = routerAiAuth.account!;
+    expect(acc.balance, closeTo(71.0023, 0.000001));
+    expect(acc.currency, 'RUB');
+    expect(acc.creditLimit, 0.0);
+    expect(acc.limitRemaining, isNull);
+
+    final creditsReq = fake.requests.firstWhere(
+      (r) => r.uri.host == 'routerai.ru' && r.uri.path == '/api/v1/credits',
+    );
+    expect(creditsReq.method, 'GET');
+    expect(creditsReq.headers.value('authorization'), 'Bearer $token');
+    expect(creditsReq.bodyBytes, isEmpty);
+
+    final keyReq = fake.requests.firstWhere(
+      (r) => r.uri.host == 'routerai.ru' && r.uri.path == '/api/v1/key',
+    );
+    expect(keyReq.method, 'GET');
+    expect(keyReq.headers.value('authorization'), 'Bearer $token');
+    expect(keyReq.bodyBytes, isEmpty);
+
+    _useTallViewport(tester);
+    await tester.pumpWidget(const MaterialApp(
+      home: Scaffold(
+        body: SingleChildScrollView(child: RouterAiAuthSection()),
+      ),
+    ));
+    await _settle(tester);
+
+    expect(_inCard('routerai_auth_card', '71.00 ₽'), findsOneWidget);
+    expect(_inCard('routerai_auth_card', 'без лимита'), findsOneWidget);
+    expect(_inCard('routerai_auth_card', 'Недоступно'), findsNothing);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+  });
+
+  testWidgets('L11-BAL-T-NOLIMIT: limit=0 и отрицательный limit_remaining '
+      'показывают без лимита и не показывают отрицательных чисел',
+      (tester) async {
+    final fake = _FakeHttpClient((req) {
+      if (req.uri.host == 'routerai.ru') {
+        if (req.uri.path == '/api/v1/credits') {
+          return _json(200, <String, dynamic>{
+            'data': <String, dynamic>{'credits': 5.5},
+          });
+        }
+        if (req.uri.path == '/api/v1/key') {
+          return _json(200, <String, dynamic>{
+            'data': <String, dynamic>{
+              'usage': 12.5,
+              'limit': 0.0,
+              'limit_reset': 'monthly',
+              'limit_remaining': -42.5,
+              'usage_monthly': 12.5,
+            },
+          });
+        }
+        if (req.uri.path == '/api/v1/models') {
+          return _modelsReply(const <String>['router-model']);
+        }
+      }
+      return _json(404, <String, dynamic>{'error': 'not found'});
+    });
+    _installOverrides(fake);
+
+    const token = 'sk-l11_nolimit_token_123456';
+    routerAiAuth.debugAuthenticatedSession(token);
+    await tester.runAsync(() => routerAiAuth.refreshAccountStatus());
+
+    final acc = routerAiAuth.account!;
+    expect(acc.balance, closeTo(5.5, 0.000001));
+    expect(acc.creditLimit, 0.0);
+    expect(acc.limitRemaining, isNull,
+        reason: 'отрицательный limit_remaining при limit=0 не хранится');
+    expect(acc.hasNoLimit, isTrue);
+    expect(acc.remainingLimit, isNull);
+    expect(acc.usageMonthly, closeTo(12.5, 0.000001));
+
+    // Баланс/лимит не кэшируются как истина между запусками.
+    final persisted = acc.toJson();
+    expect(persisted.containsKey('balance'), isFalse);
+    expect(persisted.containsKey('creditLimit'), isFalse);
+    expect(persisted.containsKey('limitRemaining'), isFalse);
+    expect(persisted.containsKey('usageMonthly'), isFalse);
+    final restored = RouterAiAccountInfo.fromJson(<String, dynamic>{
+      ...persisted,
+      'balance': 999.0,
+      'creditLimit': 5000.0,
+      'limitRemaining': -10.0,
+    });
+    expect(restored.balance, isNull);
+    expect(restored.creditLimit, isNull);
+    expect(restored.limitRemaining, isNull);
+
+    _useTallViewport(tester);
+    await tester.pumpWidget(const MaterialApp(
+      home: Scaffold(
+        body: SingleChildScrollView(child: RouterAiAuthSection()),
+      ),
+    ));
+    await _settle(tester);
+
+    expect(_inCard('routerai_auth_card', '5.50 ₽'), findsOneWidget);
+    expect(_inCard('routerai_auth_card', 'без лимита'), findsOneWidget);
+    expect(_inCard('routerai_auth_card', '-42.50 ₽'), findsNothing);
+    expect(find.textContaining('-42.50'), findsNothing);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+  });
+
+  testWidgets('L11-BAL-T-LIMIT: limit=100 и usage_monthly=6.97 — '
+      'лимит показан, остаток не отрицательный', (tester) async {
+    final fake = _FakeHttpClient((req) {
+      if (req.uri.host == 'routerai.ru') {
+        if (req.uri.path == '/api/v1/credits') {
+          return _json(200, <String, dynamic>{
+            'data': <String, dynamic>{'credits': 50.0},
+          });
+        }
+        if (req.uri.path == '/api/v1/key') {
+          return _json(200, <String, dynamic>{
+            'data': <String, dynamic>{
+              'usage': 6.97,
+              'limit': 100.0,
+              'limit_reset': 'monthly',
+              'limit_remaining': 93.03,
+              'usage_monthly': 6.97,
+            },
+          });
+        }
+        if (req.uri.path == '/api/v1/models') {
+          return _modelsReply(const <String>['router-model']);
+        }
+      }
+      return _json(404, <String, dynamic>{'error': 'not found'});
+    });
+    _installOverrides(fake);
+
+    const token = 'sk-l11_limit_token_123456';
+    routerAiAuth.debugAuthenticatedSession(token);
+    await tester.runAsync(() => routerAiAuth.refreshAccountStatus());
+
+    final acc = routerAiAuth.account!;
+    expect(acc.balance, closeTo(50.0, 0.000001));
+    expect(acc.creditLimit, 100.0);
+    expect(acc.limitRemaining, closeTo(93.03, 0.000001));
+    expect(acc.remainingLimit, closeTo(93.03, 0.000001));
+    expect(acc.remainingLimit! >= 0, isTrue);
+    expect(acc.limitReset, 'monthly');
+
+    _useTallViewport(tester);
+    await tester.pumpWidget(const MaterialApp(
+      home: Scaffold(
+        body: SingleChildScrollView(child: RouterAiAuthSection()),
+      ),
+    ));
+    await _settle(tester);
+
+    expect(_inCard('routerai_auth_card', '50.00 ₽'), findsOneWidget);
+    expect(
+      _inCard('routerai_auth_card', 'Осталось 93.03 ₽ из 100.00 ₽'),
+      findsOneWidget,
+    );
+    expect(_inCard('routerai_auth_card', '-'), findsNothing);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+  });
+
+  testWidgets('L11-BAL-T-ERROR: 401 на /credits и /key даёт Недоступно, '
+      'приложение не падает', (tester) async {
+    final fake = _FakeHttpClient((req) {
+      if (req.uri.host == 'routerai.ru') {
+        if (req.uri.path == '/api/v1/credits') {
+          return _json(401, <String, dynamic>{'error': 'unauthorized'});
+        }
+        if (req.uri.path == '/api/v1/key') {
+          return _json(401, <String, dynamic>{'error': 'unauthorized'});
+        }
+        if (req.uri.path == '/api/v1/models') {
+          return _modelsReply(const <String>['router-model']);
+        }
+      }
+      return _json(404, <String, dynamic>{'error': 'not found'});
+    });
+    _installOverrides(fake);
+
+    const token = 'sk-l11_error_token_123456';
+    routerAiAuth.debugAuthenticatedSession(token);
+    await tester.runAsync(() => routerAiAuth.refreshAccountStatus());
+
+    expect(routerAiAuth.isAuthenticated, isTrue,
+        reason: '401 на метриках не должен ронять сессию');
+    final acc = routerAiAuth.account;
+    expect(acc, isNotNull);
+    expect(acc!.balance, isNull);
+    expect(acc.creditLimit, isNull);
+    expect(acc.limitRemaining, isNull);
+
+    _useTallViewport(tester);
+    await tester.pumpWidget(const MaterialApp(
+      home: Scaffold(
+        body: SingleChildScrollView(child: RouterAiAuthSection()),
+      ),
+    ));
+    await _settle(tester);
+
+    expect(_inCard('routerai_auth_card', 'Недоступно'), findsNWidgets(2));
+    expect(_inCard('routerai_auth_card', '0.00 ₽'), findsNothing);
+    expect(_inCard('routerai_auth_card', 'без лимита'), findsNothing);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
   });
 }

@@ -28,19 +28,55 @@ enum RouterAiAuthStatus {
 /// Минимальные сведения об аккаунте RouterAI: OAuth отдаёт только ключ,
 /// профиль хранит метку и время обновления.
 ///
-/// L10-oauth-account-metrics: баланс/лимит RouterAI в REST-документации
-/// не документированы для OAuth-ключа, поэтому как вечная истина они
-/// здесь не хранятся; UI показывает «Недоступно».
+/// L11-routerai-balance: баланс (`GET /credits`) и лимит ключа
+/// (`GET /key`) — эфемерные данные текущей сессии. В toJson/fromJson
+/// они не попадают, поэтому между запусками не кэшируются как истина.
 class RouterAiAccountInfo {
   final String userId;
   final String label;
   final DateTime updatedAt;
 
+  /// Баланс в рублях из `GET /api/v1/credits` (поле `credits`).
+  final double? balance;
+
+  /// Лимит ключа из `GET /api/v1/key` (поле `limit`).
+  /// `0` по документации RouterAI означает «лимит не установлен».
+  final double? creditLimit;
+
+  /// Остаток лимита (неотрицательный). При `limit=0` — null.
+  final double? limitRemaining;
+
+  /// Расход за месяц из `GET /api/v1/key` (поле `usage_monthly`).
+  final double? usageMonthly;
+
+  /// Период сброса лимита (`monthly`, `daily`, ...).
+  final String? limitReset;
+
   const RouterAiAccountInfo({
     this.userId = '',
     this.label = 'RouterAI Аккаунт',
     required this.updatedAt,
+    this.balance,
+    this.creditLimit,
+    this.limitRemaining,
+    this.usageMonthly,
+    this.limitReset,
   });
+
+  /// Валюта баланса RouterAI — рубли.
+  String get currency => 'RUB';
+
+  /// Ключ без установленного лимита: RouterAI отдаёт `limit=0`.
+  bool get hasNoLimit => creditLimit != null && creditLimit! <= 0;
+
+  /// Неотрицательный остаток лимита. При `limit=0` лимита нет — null.
+  double? get remainingLimit {
+    final limit = creditLimit;
+    if (limit == null || limit <= 0) return null;
+    final remaining = limitRemaining;
+    if (remaining == null) return null;
+    return remaining < 0 ? 0.0 : remaining;
+  }
 
   Map<String, dynamic> toJson() => <String, dynamic>{
         'userId': userId,
@@ -56,6 +92,21 @@ class RouterAiAccountInfo {
           DateTime.now(),
     );
   }
+}
+
+/// Разобранные поля `GET /api/v1/key`.
+class _RouterAiKeyMetrics {
+  final double? limit;
+  final double? remaining;
+  final double? usageMonthly;
+  final String? limitReset;
+
+  const _RouterAiKeyMetrics({
+    this.limit,
+    this.remaining,
+    this.usageMonthly,
+    this.limitReset,
+  });
 }
 
 /// Хранилище OAuth-ключа RouterAI (ключ формата sk-...).
@@ -116,6 +167,12 @@ class RouterAiAuthService extends ChangeNotifier {
   static const String routeraiAuthEndpoint = 'https://routerai.ru/auth';
   static const String routeraiTokenEndpoint =
       'https://routerai.ru/api/v1/auth/keys';
+
+  /// L11-routerai-balance: документированные REST-эндпоинты метрик
+  /// обычного ключа (`sk-...`) RouterAI.
+  static const String routeraiCreditsEndpoint = '$routeraiBaseUrl/credits';
+  static const String routeraiKeyEndpoint = '$routeraiBaseUrl/key';
+
   static const String defaultModel = 'deepseek/deepseek-chat';
 
   /// Имя приложения, которое RouterAI ожидает в параметре app_name.
@@ -717,28 +774,26 @@ class RouterAiAuthService extends ChangeNotifier {
     } catch (_) {}
   }
 
-  /// A6-oauth-live-refresh + R-AUTH-1-switch: обновление данных аккаунта
-  /// RouterAI при ручном нажатии и при открытии настроек.
+  /// L11-routerai-balance + A6-oauth-live-refresh + R-AUTH-1-switch:
+  /// обновление данных аккаунта RouterAI при ручном нажатии и при
+  /// открытии настроек.
   ///
-  /// Проверку ЖИВОСТИ ключа нельзя строить на GET /api/v1/models: это
-  /// публичный каталог, он отдаёт 200 без ключа. Документация RouterAI
-  /// выделяет обычному ключу (sk-...) только вызовы моделей, а управление
-  /// ключами (/api/v1/keys/*) доступно лишь мастер-ключу — приложению
-  /// мастер-ключ не нужен и не хранится. Поэтому живость сессии
-  /// подтверждается РЕАКТИВНО по HTTP 401 от реальных запросов
-  /// (ChatService._round), а здесь дополнительно: если каталог всё же
-  /// ответил 401/403 — токен протух (перевыпущен в личном кабинете),
-  /// сессия закрывается сразу. Успешный ответ обновляет метку времени
-  /// аккаунта.
+  /// Баланс берётся из документированного `GET /api/v1/credits`
+  /// (`data.credits`, рубли), лимит ключа — из `GET /api/v1/key`
+  /// (`limit`, `limit_remaining`, `usage_monthly`). Оба запроса идут тем
+  /// же ключом подключения (`Bearer`), что и остальные запросы RouterAI
+  /// (OAuth-ключ и ключ, введённый вручную, хранятся в одном
+  /// `_accessToken`). `limit=0` — лимит не установлен; отрицательный
+  /// `limit_remaining` не показывается.
   ///
-  /// L10-oauth-account-metrics: в живой документации RouterAI
-  /// (https://routerai.ru/llms-full.txt, guides/overview/oauth-pkce.md,
-  /// guides/overview/authentication.md, guides/overview/team-management.md)
-  /// нет REST-эндпоинта баланса/лимита для обычного OAuth-ключа. Баланс
-  /// описан только как MCP-инструмент get_balance сервера
-  /// https://routerai.ru/api/v1/mcp (guides/mcp/overview.md), а не как
-  /// REST GET. Поэтому эндпоинт не выдумывается, баланс/лимит остаются
-  /// «Недоступно», а каталог моделей обновляется независимо.
+  /// Ошибка сети или 401/403 на `/credits` и `/key` не роняет приложение
+  /// и не даёт ложного нуля: соответствующие значения остаются null,
+  /// UI показывает «Недоступно». Проверка `/models` сохранена для
+  /// обратной совместимости A6 (401/403 на каталоге закрывает сессию).
+  ///
+  /// Баланс/лимит не сохраняются в кэш аккаунта: `RouterAiAccountInfo`
+  /// пишет в `toJson()` только профиль, поэтому между запусками они не
+  /// считаются истиной.
   ///
   /// Флаг загрузки выставляется с notifyListeners() в начале
   /// и гарантированно снимается в finally; повторный вызов, пока
@@ -753,6 +808,60 @@ class RouterAiAuthService extends ChangeNotifier {
     notifyListeners();
 
     try {
+      final modelsFuture = _fetchModelsStatus(token);
+      final creditsFuture = _fetchCredits(token);
+      final keyFuture = _fetchKeyMetrics(token);
+
+      final modelsStatus = await modelsFuture;
+      if (_accountVersion != version || _accessToken != token) return;
+
+      if (modelsStatus == 401 || modelsStatus == 403) {
+        debugPrint('[RouterAiAuth] refresh: ключ не принят (HTTP $modelsStatus) '
+            '— закрываем сессию');
+        await logout();
+        return;
+      }
+
+      final credits = await creditsFuture;
+      final keyMetrics = await keyFuture;
+
+      if (_accountVersion != version || _accessToken != token) return;
+
+      final updated = RouterAiAccountInfo(
+        userId: _account?.userId ?? '',
+        label: _account?.label ?? 'RouterAI Аккаунт',
+        updatedAt: DateTime.now(),
+        balance: credits,
+        creditLimit: keyMetrics.limit,
+        limitRemaining: keyMetrics.remaining,
+        usageMonthly: keyMetrics.usageMonthly,
+        limitReset: keyMetrics.limitReset,
+      );
+      _account = updated;
+      try {
+        await _tokenStore.saveAccount(updated);
+      } catch (_) {}
+    } catch (_) {
+      // Сеть недоступна либо неожиданный сбой: честно сбрасываем метрики
+      // в null (UI покажет «Недоступно»), ключ и сессию не трогаем.
+      if (_accountVersion == version && _accessToken == token) {
+        _account = RouterAiAccountInfo(
+          userId: _account?.userId ?? '',
+          label: _account?.label ?? 'RouterAI Аккаунт',
+          updatedAt: DateTime.now(),
+        );
+      }
+    } finally {
+      if (_accountVersion == version) {
+        _loadingBalance = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  /// GET /models — прежняя проверка живости сессии для A6.
+  Future<int?> _fetchModelsStatus(String token) async {
+    try {
       final res = await _dio.get<dynamic>(
         '$routeraiBaseUrl/models',
         options: Options(
@@ -763,34 +872,130 @@ class RouterAiAuthService extends ChangeNotifier {
           validateStatus: (s) => s != null && s < 500,
         ),
       );
-      if (_accountVersion != version || _accessToken != token) return;
-
-      final status = res.statusCode ?? 0;
-      if (status == 401 || status == 403) {
-        debugPrint('[RouterAiAuth] refresh: ключ не принят (HTTP $status) '
-            '— закрываем сессию');
-        await logout();
-        return;
-      }
-      if (status >= 200 && status < 300) {
-        final updated = RouterAiAccountInfo(
-          userId: _account?.userId ?? '',
-          label: _account?.label ?? 'RouterAI Аккаунт',
-          updatedAt: DateTime.now(),
-        );
-        _account = updated;
-        try {
-          await _tokenStore.saveAccount(updated);
-        } catch (_) {}
-      }
+      return res.statusCode;
     } catch (_) {
-      // Сеть недоступна — сохраняем прежний профиль, ключ не трогаем.
-    } finally {
-      if (_accountVersion == version) {
-        _loadingBalance = false;
-        notifyListeners();
+      return null;
+    }
+  }
+
+  /// GET /credits — баланс в рублях.
+  Future<double?> _fetchCredits(String token) async {
+    try {
+      final res = await _dio.get<dynamic>(
+        routeraiCreditsEndpoint,
+        options: Options(
+          headers: <String, String>{
+            'Authorization': 'Bearer $token',
+            'Accept': 'application/json',
+          },
+          validateStatus: (s) => s != null && s < 500,
+        ),
+      );
+      final status = res.statusCode ?? 0;
+      if (status < 200 || status >= 300) {
+        debugPrint('[RouterAiAuth] /credits -> HTTP $status');
+        return null;
+      }
+      final payload = _extractPayload(res.data);
+      final value = _asFiniteDouble(payload['credits']);
+      if (value == null) {
+        debugPrint('[RouterAiAuth] /credits: поле credits отсутствует');
+      }
+      return value;
+    } catch (e) {
+      debugPrint('[RouterAiAuth] /credits: сеть недоступна (${e.runtimeType})');
+      return null;
+    }
+  }
+
+  /// GET /key — лимит ключа и его остаток.
+  Future<_RouterAiKeyMetrics> _fetchKeyMetrics(String token) async {
+    try {
+      final res = await _dio.get<dynamic>(
+        routeraiKeyEndpoint,
+        options: Options(
+          headers: <String, String>{
+            'Authorization': 'Bearer $token',
+            'Accept': 'application/json',
+          },
+          validateStatus: (s) => s != null && s < 500,
+        ),
+      );
+      final status = res.statusCode ?? 0;
+      if (status < 200 || status >= 300) {
+        debugPrint('[RouterAiAuth] /key -> HTTP $status');
+        return const _RouterAiKeyMetrics();
+      }
+
+      final payload = _extractPayload(res.data);
+      final limit = _asFiniteDouble(payload['limit']);
+      final usageMonthly = _asFiniteDouble(payload['usage_monthly']);
+      final rawRemaining = _asFiniteDouble(payload['limit_remaining']);
+      final resetRaw = payload['limit_reset'];
+      final limitReset = resetRaw is String && resetRaw.trim().isNotEmpty
+          ? resetRaw.trim()
+          : null;
+
+      double? remaining;
+      if (limit == null) {
+        remaining = null;
+      } else if (limit <= 0) {
+        // limit=0 — лимит не установлен; limit_remaining в этом случае
+        // уходит в минус и показываться не должен.
+        remaining = null;
+      } else if (rawRemaining != null) {
+        remaining = rawRemaining < 0 ? 0.0 : rawRemaining;
+      } else if (usageMonthly != null) {
+        final calc = limit - usageMonthly;
+        remaining = calc < 0 ? 0.0 : calc;
+      }
+
+      return _RouterAiKeyMetrics(
+        limit: limit,
+        remaining: remaining,
+        usageMonthly: usageMonthly,
+        limitReset: limitReset,
+      );
+    } catch (e) {
+      debugPrint('[RouterAiAuth] /key: сеть недоступна (${e.runtimeType})');
+      return const _RouterAiKeyMetrics();
+    }
+  }
+
+  static Map<String, dynamic> _extractPayload(dynamic raw) {
+    dynamic decoded = raw;
+    if (decoded is String && decoded.trim().isNotEmpty) {
+      try {
+        decoded = jsonDecode(decoded);
+      } catch (_) {
+        return <String, dynamic>{};
       }
     }
+    if (decoded is Map) {
+      try {
+        final root = Map<String, dynamic>.from(decoded);
+        final data = root['data'];
+        if (data is Map) {
+          return Map<String, dynamic>.from(data);
+        }
+        return root;
+      } catch (_) {
+        return <String, dynamic>{};
+      }
+    }
+    return <String, dynamic>{};
+  }
+
+  static double? _asFiniteDouble(dynamic raw) {
+    if (raw == null) return null;
+    double? value;
+    if (raw is num) {
+      value = raw.toDouble();
+    } else if (raw is String) {
+      value = double.tryParse(raw.trim().replaceAll(',', '.'));
+    }
+    if (value == null || !value.isFinite) return null;
+    return value;
   }
 
   /// A2-2: тестовая установка сессии БЕЗ сетевых побочных эффектов

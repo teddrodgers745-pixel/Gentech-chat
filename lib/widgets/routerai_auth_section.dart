@@ -15,9 +15,12 @@ import 'connection_models_panel.dart';
 ///
 /// L10-oauth-account-metrics: отдельный заголовок «ROUTERAI» над карточкой,
 /// бейдж «OAuth 2.0 PKCE» и плитки «Статус»/«Ключ» удалены. Имя провайдера
-/// живёт внутри карточки. Показываются «Баланс» и «Лимит»: до входа —
-/// «Войдите», после входа — честное «Недоступно», потому что RouterAI не
-/// документирует REST-эндпоинт баланса для обычного OAuth-ключа.
+/// живёт внутри карточки.
+///
+/// L11-routerai-balance: после входа «Баланс» и «Лимит» показывают реальные
+/// значения, полученные по ключу подключения: `GET /credits` (рубли) и
+/// `GET /key` (лимит ключа, `limit=0` — «без лимита»). При ошибке сети или
+/// 401 — честное «Недоступно» (не ноль).
 ///
 /// До входа: кнопка «Войти через RouterAI» (системный браузер и локальный
 /// loopback-перехват редиректа), состояние ожидания и ручной ввод кода
@@ -41,12 +44,14 @@ class _RouterAiAuthSectionState extends State<RouterAiAuthSection> {
 
   static const String _signInValue = 'Войдите';
   static const String _unavailableValue = 'Недоступно';
+  static const String _noLimitValue = 'без лимита';
 
   @override
   void initState() {
     super.initState();
-    // A6-oauth-live-refresh: при открытии экрана настроек карточка
-    // аутентифицированного аккаунта сразу обновляет данные сессии.
+    // A6-oauth-live-refresh + L11-routerai-balance: при открытии экрана
+    // настроек карточка аутентифицированного аккаунта сразу обновляет
+    // данные сессии (баланс, лимит и метку аккаунта).
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (routerAiAuth.isAuthenticated && !routerAiAuth.isLoadingBalance) {
         unawaited(routerAiAuth.refreshAccountStatus());
@@ -111,9 +116,9 @@ class _RouterAiAuthSectionState extends State<RouterAiAuthSection> {
   }
 
   /// A6-oauth-live-refresh: значок обновления дергает И данные аккаунта
-  /// (refreshAccountStatus — реальный сетевой запрос подтверждения
-  /// сессии), И каталог моделей (providerCatalog.sync(force: true) —
-  /// с фиксом дедупликации это гарантированный сетевой запрос).
+  /// (refreshAccountStatus — /credits, /key и проверка сессии), И каталог
+  /// моделей (providerCatalog.sync(force: true) — с фиксом дедупликации
+  /// это гарантированный сетевой запрос).
   Future<void> _refreshAll() async {
     if (routerAiAuth.isLoadingBalance || _refreshing) return;
     setState(() => _refreshing = true);
@@ -134,6 +139,32 @@ class _RouterAiAuthSectionState extends State<RouterAiAuthSection> {
     } finally {
       if (mounted) setState(() => _refreshing = false);
     }
+  }
+
+  /// Денежный формат приложения: два знака после точки и знак рубля.
+  static String _formatRub(double value) {
+    final safe = value == 0 ? 0.0 : value;
+    return '${safe.toStringAsFixed(2)} ₽';
+  }
+
+  static String _balanceText(RouterAiAccountInfo? acc) {
+    final balance = acc?.balance;
+    if (balance == null || !balance.isFinite) return _unavailableValue;
+    return _formatRub(balance);
+  }
+
+  static String _limitText(RouterAiAccountInfo? acc) {
+    final limit = acc?.creditLimit;
+    if (limit == null || !limit.isFinite) return _unavailableValue;
+
+    // limit=0 по документации RouterAI — лимит не установлен.
+    if (limit <= 0) return _noLimitValue;
+
+    final limitText = _formatRub(limit);
+    final remaining = acc?.remainingLimit;
+    if (remaining == null || !remaining.isFinite) return limitText;
+    final safeRemaining = remaining < 0 ? 0.0 : remaining;
+    return 'Осталось ${_formatRub(safeRemaining)} из $limitText';
   }
 
   @override
@@ -438,6 +469,9 @@ class _RouterAiAuthSectionState extends State<RouterAiAuthSection> {
     final isActive = effectiveConfig().baseUrl.trim() ==
         RouterAiAuthService.routeraiBaseUrl;
     final busy = routerAiAuth.isLoadingBalance || _refreshing;
+    final acc = routerAiAuth.account;
+    final balanceText = _balanceText(acc);
+    final limitText = _limitText(acc);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -495,22 +529,20 @@ class _RouterAiAuthSectionState extends State<RouterAiAuthSection> {
             ),
           ],
         ),
-        // L10-oauth-account-metrics: REST-эндпоинт баланса/лимита RouterAI
-        // в документации для OAuth-ключа не описан — не выдумываем его
-        // и показываем честное «Недоступно».
+        // L11-routerai-balance: реальные значения из /credits и /key.
         const SizedBox(height: 14),
         Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Expanded(child: _infoBox(p, 'Баланс', _unavailableValue)),
+            Expanded(child: _infoBox(p, 'Баланс', balanceText)),
             const SizedBox(width: 10),
-            Expanded(child: _infoBox(p, 'Лимит', _unavailableValue)),
+            Expanded(child: _infoBox(p, 'Лимит', limitText)),
           ],
         ),
         const SizedBox(height: 8),
         Text(
-          'RouterAI не документирует REST-эндпоинт баланса для OAuth-ключа, '
-          'поэтому эти значения недоступны.',
+          'Баланс и лимит запрашиваются по ключу подключения и не '
+          'сохраняются между запусками.',
           softWrap: true,
           style: TextStyle(
             fontSize: 11.5,
