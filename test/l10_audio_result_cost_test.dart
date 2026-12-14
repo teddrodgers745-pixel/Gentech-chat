@@ -3,6 +3,17 @@
 // независимая доставка аудио при сбое GET стоимости, идемпотентное
 // позднее обновление стоимости, совместимость со старым VideoPart-аудио
 // и действия карточки (play/save/share тем же файлом без новой генерации).
+//
+// L10-audio-result-cost-heal2: при инициализированном
+// TestWidgetsFlutterBinding (нужен для testWidgets-частей этого файла)
+// flutter_test ставит глобальный HttpOverrides-заглушку, и КАЖДЫЙ
+// HttpClient (package:http) получает 400 без обращения к сети. Поэтому
+// четыре серверных теста (L10-AUDIO-T-POST, L10-AUDIO-T-COST,
+// L10-AUDIO-T-COST-LATE, L10-AUDIO-T-NOCOST) не достучались до
+// локального _AudioCostServer: POST не приходил (postIdx == -1) и
+// GenCompleted не появлялся. Фикс — как в зелёных i1/f1-тестах:
+// сетевые вызовы выполняются в зоне HttpOverrides.runWithHttpOverrides
+// с _RealHttpOverrides (базовая реализация dart:io). Продакшен не тронут.
 
 import 'dart:async';
 import 'dart:convert';
@@ -120,6 +131,11 @@ class _ConnectionCounter extends HttpOverrides {
   }
 }
 
+/// L10-audio-result-cost-heal2: настоящий HttpClient для локального
+/// HttpServer внутри теста при инициализированном TestWidgetsFlutterBinding
+/// (тот же приём, что _RealHttpOverrides в i1/f1-тестах).
+class _RealHttpOverrides extends HttpOverrides {}
+
 class _FakeAudioPlayback implements AudioPlayback {
   final ValueNotifier<AudioPlaybackState> _state =
       ValueNotifier<AudioPlaybackState>(const AudioPlaybackState());
@@ -173,24 +189,27 @@ Future<List<GenerationEvent>> _runTts(
   String apiKey = 'secret-key',
   String input = 'Привет, мир!',
 }) {
-  return GenerationService()
-      .generate(
-        GenerationRequest(
-          baseUrl: '${server.base}/api/v1',
-          apiKey: apiKey,
-          model: 'x-ai/grok-voice-tts-1.0',
-          messages: <Map<String, dynamic>>[
-            <String, dynamic>{'role': 'user', 'content': input},
-          ],
-          stream: false,
-          parameters: <String, dynamic>{
-            'voice': 'eve',
-            'response_format': 'mp3',
-          },
-          routeHint: ModelTypes.tts,
-        ),
-      )
-      .toList();
+  final request = GenerationRequest(
+    baseUrl: '${server.base}/api/v1',
+    apiKey: apiKey,
+    model: 'x-ai/grok-voice-tts-1.0',
+    messages: <Map<String, dynamic>>[
+      <String, dynamic>{'role': 'user', 'content': input},
+    ],
+    stream: false,
+    parameters: <String, dynamic>{
+      'voice': 'eve',
+      'response_format': 'mp3',
+    },
+    routeHint: ModelTypes.tts,
+  );
+  // L10-audio-result-cost-heal2: HTTP-вызовы исполнителя идут в зоне
+  // настоящего HttpClient — иначе глобальная заглушка flutter_test
+  // отвечает 400 и локальный сервер не получает ни одного запроса.
+  return HttpOverrides.runWithHttpOverrides<Future<List<GenerationEvent>>>(
+    () => GenerationService().generate(request).toList(),
+    _RealHttpOverrides(),
+  );
 }
 
 void main() {
@@ -419,10 +438,16 @@ void main() {
     server
       ..generationStatus = 200
       ..costJson = '{"total_cost": 0.27}';
-    final retried = await AudioSpeechExecutor.fetchGenerationCost(
-      baseUrl: '${server.base}/api/v1',
-      apiKey: 'secret-key',
-      generationId: 'g-500',
+    // L10-audio-result-cost-heal2: прямой HTTP-вызов тоже в зоне
+    // настоящего HttpClient (глобальная заглушка flutter_test даёт 400).
+    final retried = await HttpOverrides.runWithHttpOverrides<
+        Future<MessageCost?>>(
+      () => AudioSpeechExecutor.fetchGenerationCost(
+        baseUrl: '${server.base}/api/v1',
+        apiKey: 'secret-key',
+        generationId: 'g-500',
+      ),
+      _RealHttpOverrides(),
     );
     expect(retried, isNotNull);
     expect(retried!.cost, closeTo(0.27, 1e-9));
