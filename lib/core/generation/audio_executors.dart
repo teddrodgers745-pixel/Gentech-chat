@@ -53,6 +53,17 @@ abstract final class _AudioCommon {
     };
   }
 
+  /// MIME-тип аудио для data URI input_references (доки RouterAI:
+  /// WAV или MP3 — `data:audio/wav;base64,...` /
+  /// `data:audio/mpeg;base64,...`).
+  static String audioMime(String format) {
+    final f = format.trim().toLowerCase();
+    if (f == 'mp3' || f == 'mpeg') return 'mpeg';
+    if (f == 'm4a' || f == 'mp4') return 'mp4';
+    if (f.isEmpty) return 'wav';
+    return f;
+  }
+
   /// Извлекает input_audio-части из последнего пользовательского
   /// сообщения. Данные — сырой base64 БЕЗ префикса data:.
   static List<_AudioPart> audioParts(
@@ -192,6 +203,14 @@ abstract final class _AudioCommon {
 /// отправляется — запрос с обоими полями отклоняется ошибкой 400
 /// (доки RouterAI «Клонирование голоса по образцу»).
 ///
+/// L10-voice-deadend: снимок выбора (voice, response_format, контракт
+/// voice) приходит в request.parameters из GenerationRequest. Исполнитель
+/// читает СНИМОК, а не изменяемую глобальную сессию AudioSelectionStore;
+/// глобальная сессия остаётся только фоллбэком совместимости для старых
+/// записей/вызовов без voice_contract. Контракт различает required /
+/// optional / unknown: правило RouterAI не применяется ко всем
+/// провайдерам — его передаёт каталог/модель в снимке.
+///
 /// Правило пользователя: локальная озвучка ответов чата идёт через
 /// on-device TtsService и НИКОГДА не использует этот исполнитель.
 class AudioSpeechExecutor extends GenerationExecutor {
@@ -231,20 +250,55 @@ class AudioSpeechExecutor extends GenerationExecutor {
         return;
       }
       final refs = _inputReferences(request);
-      // A2-6: voice обязателен по докам RouterAI («voice» — Да, и он
-      // не передаётся только вместе с input_references). Если голос не
-      // выбран и образца для клонирования нет — локальная ошибка ДО
-      // отправки: «голый» запрос без voice не должен уходить к
-      // провайдеру (раньше он уходил и получал 400/неявный дефолт).
-      final voice = (AudioSelectionStore.voice ?? '').trim();
+      final params = request.parameters;
+      final contract = (params['voice_contract'] ?? '')
+          .toString()
+          .trim()
+          .toLowerCase();
+      final legacyNoContract = contract.isEmpty;
+      final paramVoice =
+          params['voice'] is String ? (params['voice'] as String).trim() : '';
+      final voice = paramVoice.isNotEmpty
+          ? paramVoice
+          : (legacyNoContract
+              ? (AudioSelectionStore.voice ?? '').trim()
+              : '');
+      // L10-voice-deadend: голос обязателен только когда контракт это
+      // подтверждает (каталог/документация выбранного провайдера).
+      // optional — отправка без voice легальна; unknown — не выдаём
+      // правило RouterAI за общее, а честно объясняем до POST.
       if (refs.isEmpty && voice.isEmpty) {
-        yield const GenerationFailure(
-          BadRequestError(
-            details: 'Выберите голос для озвучки. Голос не выбран, '
-                'а образца голоса для клонирования нет.',
-          ),
-        );
-        return;
+        if (contract == 'optional') {
+          // ok: поле voice просто не отправляется.
+        } else if (contract == 'required') {
+          yield const GenerationFailure(
+            BadRequestError(
+              details: 'Выберите голос для озвучки: каталог/документация '
+                  'модели требуют voice. Введите ID голоса из документации, '
+                  'прикрепите образец клонирования или выберите другую модель.',
+            ),
+          );
+          return;
+        } else if (contract == 'unknown' || !legacyNoContract) {
+          yield const GenerationFailure(
+            BadRequestError(
+              details: 'Не удалось подтвердить, обязателен ли голос для этой '
+                  'модели. Укажите ID голоса из документации или выберите '
+                  'модель с известным контрактом.',
+            ),
+          );
+          return;
+        } else {
+          // Совместимость со старыми вызовами без снимка контракта:
+          // прежняя локальная ошибка ДО отправки (A2-6-T-VOICE).
+          yield const GenerationFailure(
+            BadRequestError(
+              details: 'Выберите голос для озвучки. Голос не выбран, '
+                  'а образца голоса для клонирования нет.',
+            ),
+          );
+          return;
+        }
       }
       // google/gemini-*-tts отдают только pcm (mp3 -> ошибка 400),
       // heygen-voice-1* — только pcm 44.1 кГц: формат фиксируется.
@@ -385,21 +439,22 @@ class AudioSpeechExecutor extends GenerationExecutor {
   static int _sampleRate(String model) =>
       model.toLowerCase().contains('heygen') ? 44100 : 24000;
 
-  /// Формат: выбор пользователя (AudioSelectionStore), затем
-  /// GenerationRequest.parameters, затем 'mp3'. Только mp3/pcm.
+  /// Формат: снимок запроса (GenerationRequest.parameters) приоритетен;
+  /// глобальный AudioSelectionStore — только совместимый фоллбэк, когда
+  /// снимок не передал response_format. Только mp3/pcm.
   static String _chooseFormat(Object? param) {
-    final stored = AudioSelectionStore.responseFormat?.trim().toLowerCase();
     final fromParam = param is String ? param.trim().toLowerCase() : '';
-    final chosen = (stored != null && stored.isNotEmpty)
-        ? stored
-        : (fromParam.isNotEmpty ? fromParam : 'mp3');
+    final stored = AudioSelectionStore.responseFormat?.trim().toLowerCase();
+    final chosen = fromParam.isNotEmpty
+        ? fromParam
+        : ((stored != null && stored.isNotEmpty) ? stored : 'mp3');
     return chosen == 'pcm' ? 'pcm' : 'mp3';
   }
 
   /// Образцы голоса для клонирования: pass-through из
   /// parameters['input_references'] либо сборка из input_audio-частей
   /// сообщений — data URI С префиксом (формат доков RouterAI:
-  /// "data:audio/wav;base64,...").
+  /// "data:audio/wav;base64,..." / "data:audio/mpeg;base64,...").
   List<Map<String, dynamic>> _inputReferences(GenerationRequest request) {
     final out = <Map<String, dynamic>>[];
     final raw = request.parameters['input_references'];
@@ -413,7 +468,8 @@ class AudioSpeechExecutor extends GenerationExecutor {
         out.add(<String, dynamic>{
           'type': 'input_audio',
           'input_audio': <String, dynamic>{
-            'data': 'data:audio/${part.format};base64,${part.data}',
+            'data': 'data:audio/${_AudioCommon.audioMime(part.format)};'
+                'base64,${part.data}',
           },
         });
       }

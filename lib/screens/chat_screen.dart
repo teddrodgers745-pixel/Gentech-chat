@@ -10,6 +10,7 @@ import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 
 import '../app_state.dart';
+import '../core/catalog/catalog_entry.dart';
 import '../core/catalog/provider_catalog_service.dart';
 import '../core/auth/polza_auth_service.dart';
 import '../core/models/active_model_capabilities.dart';
@@ -21,7 +22,9 @@ import '../models/tool.dart';
 import '../core/generation/active_jobs_store.dart';
 import '../core/generation/active_model_controller.dart';
 import '../core/generation/async_job_executor.dart';
+import '../core/generation/audio_selection_store.dart';
 import '../core/generation/audio_send_route.dart';
+import '../core/generation/audio_voice_capabilities.dart';
 import '../core/generation/search_capability_resolver.dart';
 import '../core/generation/generation_event.dart';
 import '../core/models/gen_error.dart';
@@ -1083,6 +1086,12 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   /// запроса не добавляется и дефолт не выдумывается.
   int? _mediaSeed;
 
+  /// L10-voice-deadend: возможности озвучки активной модели из каталога
+  /// (голоса, контракт voice, клонирование, форматы, документация).
+  /// Обновляются при смене модели и синхронизации каталога; передаются
+  /// в композер и в снимок запроса TTS.
+  AudioVoiceCapabilities? _audioCapabilities;
+
   /// Активный исполнитель генерации изображений (для кнопки «стоп»).
   ImagesApiExecutor? _imageExecutor;
 
@@ -1230,6 +1239,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     // эффективного типа модели для панели ввода.
     settings.addListener(_onConfigChanged);
     presets.addListener(_onConfigChanged);
+    providerCatalog.addListener(_onCatalogChangedForAudio);
     _onConfigChanged();
   }
 
@@ -1250,6 +1260,10 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       // модели либо null), так что сохранённый seed корректно
       // восстанавливается при возврате к модели A (A → B → A).
       _mediaSeed = null;
+      // L10-voice-deadend: возможности озвучки прошлой модели не
+      // перетекают на новую — до нового каталога композер честно
+      // покажет unknown/ручной ввод.
+      _audioCapabilities = null;
     }
     if (ActiveModelController.isHeuristicSearch(modelId) &&
         settings.searchMode == 'off') {
@@ -1293,7 +1307,46 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     } catch (_) {
       // Каталог недоступен — контроллер останется с пустыми параметрами.
     }
+    unawaited(_refreshAudioCapabilities(id));
     if (mounted) setState(() {});
+  }
+
+  /// L10-voice-deadend: возможности TTS из каталога подключения.
+  /// Каталог — источник правды: голоса/обязательность/клонирование
+  /// читаются из записи активной модели; при отсутствии данных
+  /// провайдерские правила применяются только к своему провайдеру
+  /// (RouterAI/Polza), остальные остаются unknown.
+  Future<AudioVoiceCapabilities> _resolveAudioCaps(String modelId) async {
+    final id = modelId.trim();
+    final cid = _catalogConnectionIdFor(effectiveConfig().baseUrl);
+    CatalogEntry? entry;
+    if (id.isNotEmpty) {
+      try {
+        entry = await providerCatalog.lookup(cid, id);
+      } catch (_) {
+        entry = null;
+      }
+    }
+    return AudioVoiceCapabilities.resolve(
+      entry: entry,
+      connectionId: cid,
+      modelId: id,
+    );
+  }
+
+  Future<void> _refreshAudioCapabilities(String modelId) async {
+    final id = modelId.trim();
+    if (id.isEmpty) return;
+    final caps = await _resolveAudioCaps(id);
+    if (!mounted) return;
+    if (effectiveConfig().model.trim() != id) return;
+    setState(() => _audioCapabilities = caps);
+  }
+
+  void _onCatalogChangedForAudio() {
+    final id = effectiveConfig().model.trim();
+    if (id.isEmpty) return;
+    unawaited(_refreshAudioCapabilities(id));
   }
 
   /// Эффективный тип активной модели для панели ввода.
@@ -1316,6 +1369,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     settings.removeListener(_onConfigChanged);
     presets.removeListener(_onConfigChanged);
+    providerCatalog.removeListener(_onCatalogChangedForAudio);
     _activeModel.dispose();
     cancelRestoreSubscription();
     _uiTimer?.cancel();
@@ -2624,9 +2678,16 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   /// Отправка озвучки (тип каталога 'tts'): текст (и при клонировании
   /// голоса — прикреплённый аудиофайл) уходят в POST /audio/speech
   /// через GenerationService -> AudioSpeechExecutor (R-AUDIO-1).
-  /// Голос и формат читает исполнитель из выбора панели «Озвучка»
-  /// (AudioSelectionStore). Результат — проигрываемая аудио-часть в
-  /// чате; стоимость — по X-Generation-Id.
+  ///
+  /// L10-voice-deadend: голос/формат/образец фиксируются в СНИМКЕ
+  /// запроса (GenerationSnapshot.parameters) и уходят в
+  /// GenerationRequest; исполнитель читает снимок, а не изменяемую
+  /// глобальную сессию. Голос/контракт берутся из каталога активной
+  /// модели; при обязательном voice без списка — понятное объяснение
+  /// ДО отправки (ручной ID из документации / образец / другая модель).
+  /// Образец кодируется отдельным путём (не зависит от глобального
+  /// ChatService.activeModelAcceptsAudioInput); в снимок хранятся только
+  /// безопасные ЛОКАЛЬНЫЕ ПУТИ, не base64.
   Future<void> _sendAudioSpeech(String txt) async {
     if (txt.isEmpty) {
       _snack('Введите текст для озвучки');
@@ -2637,22 +2698,67 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     final chat = _chatForGeneration();
     final cfg = effectiveConfig();
     final modelId = cfg.model.trim();
-    // Прикреплённые готовые вложения (образец клонирования голоса)
-    // кодируются buildUserContent в input_audio-части — их прочитает
-    // AudioSpeechExecutor и отправит в input_references (без поля voice).
-    final picked = <PickedFileRef>[
-      for (final a in _attachments)
-        if (a.status == AttachmentStatus.ready)
-          PickedFileRef(attachmentName(a.file.path), a.file.path),
+    final audioCaps = await _resolveAudioCaps(modelId);
+    if (!mounted) return;
+    _audioCapabilities = audioCaps;
+
+    // Образец клонирования — только если каталог/документация модели
+    // это подтвердили. Готовые вложения — локальные файлы-образцы.
+    final samplePaths = <String>[
+      if (audioCaps.supportsVoiceClone)
+        for (final a in _attachments)
+          if (a.status == AttachmentStatus.ready &&
+              a.file.path.trim().isNotEmpty)
+            a.file.path,
     ];
-    dynamic apiContent;
-    try {
-      apiContent = await ChatService.buildUserContent(txt, picked);
-    } catch (_) {
-      apiContent = txt;
+
+    var voice = (AudioSelectionStore.voice ?? '').trim();
+    if (audioCaps.voices.isNotEmpty && !audioCaps.voices.contains(voice)) {
+      voice = '';
     }
+    final storedFormat =
+        (AudioSelectionStore.responseFormat ?? '').trim().toLowerCase();
+    var format = storedFormat.isNotEmpty
+        ? storedFormat
+        : (audioCaps.formats.isNotEmpty ? audioCaps.formats.first : 'mp3');
+    if (audioCaps.formats.isNotEmpty &&
+        !audioCaps.formats.contains(format)) {
+      format = audioCaps.formats.first;
+    }
+
+    // До отправки объясняем, что делать, — тупика «голос нужен, но
+    // выбрать негде» больше нет.
+    if (samplePaths.isEmpty && voice.isEmpty) {
+      if (audioCaps.requirement == AudioVoiceRequirement.required) {
+        _snack('Выберите голос для озвучки: введите ID голоса из '
+            'документации модели, прикрепите образец клонирования '
+            'или выберите другую модель.');
+        return;
+      }
+      if (audioCaps.requirement == AudioVoiceRequirement.unknown) {
+        _snack('Не удалось подтвердить, обязателен ли голос для этой '
+            'модели. Укажите ID голоса из документации или выберите '
+            'модель с подтверждённым контрактом.');
+        return;
+      }
+    }
+
+    // Кодирование образца — независимо от глобального флага активной
+    // модели (ChatService.activeModelAcceptsAudioInput).
+    final dynamic apiContent = samplePaths.isNotEmpty
+        ? await AudioVoiceCapabilities.buildUserContentWithAudioSample(
+            txt,
+            samplePaths,
+          )
+        : txt;
     if (!mounted) return;
 
+    // Снимок выбора: голос/формат/контракт/локальные пути образца.
+    final params = audioCaps.requestParameters(
+      voice: voice,
+      format: format,
+      samplePaths: samplePaths,
+    );
     final typeOverride = await _typeOverrideFor(modelId);
     final snap = GenerationSnapshot(
       route: ModelTypes.tts,
@@ -2661,7 +2767,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       connectionBaseUrl: cfg.baseUrl.trim(),
       prompt: txt,
       typeOverride: typeOverride,
-      parameters: const <String, dynamic>{},
+      parameters: params,
     );
     chat.messages.add(ChatMessage(
       id: newId(),
@@ -2688,6 +2794,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         model: modelId,
       ),
       snapshot: snap,
+      parameters: params,
     );
   }
 
@@ -2696,12 +2803,17 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   /// (kind 'audio', локальный файл в Documents/GenTech/audio — контракт
   /// R-AUDIO-1) заменяет её на проигрываемую аудио-часть; стоимость
   /// приходит по X-Generation-Id (J1-media-cost).
+  ///
+  /// L10-voice-deadend: [parameters] — снимок выбора голоса/формата/
+  /// контракта, ушедший в GenerationRequest.parameters; исполнитель
+  /// читает его, не глобальную сессию.
   Future<void> _generateAudioSpeech({
     required Chat chat,
     required String prompt,
     required dynamic apiContent,
     required _RetryConn conn,
     GenerationSnapshot? snapshot,
+    Map<String, dynamic> parameters = const <String, dynamic>{},
   }) async {
     final reply = ChatMessage(
       id: newId(),
@@ -2727,6 +2839,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         <String, dynamic>{'role': 'user', 'content': apiContent},
       ],
       stream: false,
+      parameters: parameters,
       routeHint: ModelTypes.tts,
     );
     GenError? genError;
@@ -3192,12 +3305,47 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         return;
       }
       if (route == ModelTypes.tts) {
+        // L10-voice-deadend: повтор идёт по СНИМКУ выбора (голос/формат/
+        // контракт/локальные пути образца), а не по текущему выбору
+        // другой модели. Если образец пропал — платный запрос молча не
+        // повторяется: пользователь получает понятное объяснение ДО POST.
+        final params = Map<String, dynamic>.of(snap.parameters);
+        final rawPaths = params['audio_sample_paths'] ?? params['audio_sample_path'];
+        final samplePaths = <String>[];
+        if (rawPaths is List) {
+          for (final e in rawPaths) {
+            final s = e?.toString().trim() ?? '';
+            if (s.isNotEmpty) samplePaths.add(s);
+          }
+        } else if (rawPaths is String && rawPaths.trim().isNotEmpty) {
+          samplePaths.add(rawPaths.trim());
+        }
+        if (samplePaths.isNotEmpty) {
+          final missing = samplePaths
+              .where((p) => !File(p).existsSync())
+              .toList();
+          if (missing.isNotEmpty) {
+            await _addGenErrorBubble(
+              'Повтор озвучки остановлен: образец голоса недоступен '
+              '(${missing.length} файл(ов)). Прикрепите образец заново '
+              'и отправьте запрос.',
+            );
+            return;
+          }
+        }
+        final dynamic retryContent = samplePaths.isNotEmpty
+            ? await AudioVoiceCapabilities.buildUserContentWithAudioSample(
+                snap.prompt,
+                samplePaths,
+              )
+            : snap.prompt;
         await _generateAudioSpeech(
           chat: chat,
           prompt: snap.prompt,
-          apiContent: snap.prompt,
+          apiContent: retryContent,
           conn: conn,
           snapshot: snap,
+          parameters: params,
         );
       } else {
         await _generateAudioTranscription(
@@ -3858,12 +4006,21 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                         (caps.reasoning && caps.reasoningLevels.isNotEmpty)
                             ? ReasoningMapper.fromId(settings.reasoningLevel)
                             : ReasoningLevel.off;
+                    // L10-voice-deadend: композер TTS/STT получает
+                    // вложения (образец голоса/аудио) даже когда
+                    // supportsReferenceImages == false — иначе образец
+                    // клонирования был не виден и не удалялся.
+                    final audioComposer = caps.kind == ActiveModelKind.tts ||
+                        caps.kind == ActiveModelKind.stt;
+                    final passComposerAttachments =
+                        caps.supportsReferenceImages || audioComposer;
                     return AdaptiveChatInputBar(
                       key: ValueKey(caps.normalizedId + effType),
                       config: _currentConfig,
                       capabilities: caps,
                       controller: _input,
                       modelType: effType,
+                      audioCapabilities: _audioCapabilities,
                       attachmentsBusy: _attachments.any((a) => a.isBusy),
                       onAspectRatioChanged: (r) => _aspectRatio = r,
                       // V7-3 (Б3/п.8): длительность — nullable-канал;
@@ -3889,19 +4046,18 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                       onAttach: _attach,
                       onSend: _send,
                       onStop: _stop,
-                      // G2-media-references: референсы и их удаление —
-                      // только когда каталог модели разрешил лимит.
-                      mediaAttachments: caps.supportsReferenceImages
+                      // G2-media-references + L10-voice-deadend: референсы
+                      // и образец голоса/аудио + их удаление.
+                      mediaAttachments: passComposerAttachments
                           ? List<AttachmentDraft>.of(_attachments)
                           : const <AttachmentDraft>[],
-                      onRemoveMediaAttachment:
-                          caps.supportsReferenceImages
-                              ? (i) => setState(() {
-                                    if (i >= 0 && i < _attachments.length) {
-                                      _attachments.removeAt(i);
-                                    }
-                                  })
-                              : null,
+                      onRemoveMediaAttachment: passComposerAttachments
+                          ? (i) => setState(() {
+                                if (i >= 0 && i < _attachments.length) {
+                                  _attachments.removeAt(i);
+                                }
+                              })
+                          : null,
                       onStartLive: () {
                         // U1-chat-pinch: щипок сбрасывается перед
                         // переходом на LiveScreen.
@@ -4163,6 +4319,14 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   }
 
   Widget _attachmentActions(Palette p) {
+    // L10-voice-deadend: в TTS-композере с клонированием полоса образца
+    // рисуется ВНУТРИ композера (с удалением через
+    // onRemoveMediaAttachment), здесь не дублируем.
+    final currentKind = _activeModel.current.kind;
+    if (currentKind == ActiveModelKind.tts &&
+        (_audioCapabilities?.supportsVoiceClone ?? false)) {
+      return const SizedBox.shrink();
+    }
     // G2-media-references: в режиме генерации с поддержкой референсов
     // полоса миниатюр рисуется внутри медиа-композера (со счётчиком
     // «N / max»), здесь её не дублируем.

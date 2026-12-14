@@ -26,6 +26,14 @@ import 'reasoning_levels.dart';
 ///    (ModelParameters.sizes -> тело как 'size'), а НЕ в resolutions
 ///    (тиры '720p'/'1080p'/'1K');
 ///  - max_image_references;
+///  - L10-voice-deadend: возможности TTS — голоса и контракт voice
+///    (supported_voices/voices/parameters.voice.values и
+///    voice_required/required), клонирование по образцу
+///    (supports_voice_cloning/input_references). Пишутся в mediaParams:
+///    'voices', 'voice_required', 'supports_voice_cloning' — их читает
+///    AudioVoiceCapabilities через каталог → модель → композер →
+///    GenerationRequest → исполнитель. Значения голосов не выдумываются:
+///    только то, что сообщил каталог;
 ///  - цены за миллион токенов (prompt_per_million,
 ///    completion_per_million ...) либо объект pricing. Валюта каталога
 ///    RouterAI — рубли (поля currency нет, дефолт 'RUB'); масштабирование
@@ -57,6 +65,8 @@ import 'reasoning_levels.dart';
 ///    'supports_image_references' (bool из supported_image_references),
 ///    'image_seed' (bool из image_seed),
 ///    'supports_negative_prompt' (bool из supports_negative_prompt),
+///    'voices' (List<String>), 'voice_required' (bool),
+///    'supports_voice_cloning' (bool) — L10-voice-deadend,
 ///    'input_modalities' / 'output_modalities' (сырые списки architecture),
 ///    'chat_image_output' (bool: тип 'chat' выведен из выходных
 ///    модальностей ['image','text'] — диалоговая модель с выходом
@@ -166,6 +176,12 @@ abstract final class RouterAiParser {
 
     final media = parseMediaParams(m);
 
+    // L10-voice-deadend: голоса/контракт voice/клонирование — только из
+    // данных каталога модели (никаких захардкоженных шаблонов).
+    final voices = parseVoices(m);
+    final voiceRequired = parseVoiceRequired(m);
+    final supportsVoiceClone = parseVoiceCloning(m);
+
     bool? supportsTools;
     if (supportedParams.isNotEmpty) {
       supportsTools = supportedParams.contains('tools') ||
@@ -200,6 +216,10 @@ abstract final class RouterAiParser {
       if (imageRefs is bool) 'supports_image_references': imageRefs,
       if (imageSeed is bool) 'image_seed': imageSeed,
       if (negativePrompt is bool) 'supports_negative_prompt': negativePrompt,
+      if (voices.isNotEmpty) 'voices': voices,
+      if (voiceRequired != null) 'voice_required': voiceRequired,
+      if (supportsVoiceClone != null)
+        'supports_voice_cloning': supportsVoiceClone,
     };
 
     // R-CAT-1-catalog: сырые данные architecture и цен сохраняются в
@@ -221,17 +241,11 @@ abstract final class RouterAiParser {
     final pricingRaw = m['pricing'];
     if (pricingRaw != null) mediaParams['pricing_raw'] = pricingRaw;
     final pricingUnitsRaw = m['pricing_units'];
-    if (pricingUnitsRaw != null) {
-      mediaParams['pricing_units'] = pricingUnitsRaw;
-    }
+    if (pricingUnitsRaw != null) mediaParams['pricing_units'] = pricingUnitsRaw;
     final imagePricingRaw = m['image_pricing'];
-    if (imagePricingRaw != null) {
-      mediaParams['image_pricing_raw'] = imagePricingRaw;
-    }
+    if (imagePricingRaw != null) mediaParams['image_pricing_raw'] = imagePricingRaw;
     final videoPricingRaw = m['video_pricing'];
-    if (videoPricingRaw != null) {
-      mediaParams['video_pricing_raw'] = videoPricingRaw;
-    }
+    if (videoPricingRaw != null) mediaParams['video_pricing_raw'] = videoPricingRaw;
 
     return CatalogEntry(
       connectionId: connectionId,
@@ -571,6 +585,114 @@ abstract final class RouterAiParser {
       durations: durations,
       qualities: qualities,
     );
+  }
+
+  // ---------- L10-voice-deadend: голоса и контракт voice ----------
+
+  /// Голоса TTS из каталога: supported_voices/voices/voice_ids и
+  /// parameters.voice.values / voice.values. Значения только из ответа
+  /// каталога — никаких шаблонов по имени модели.
+  static List<String> parseVoices(Map<String, dynamic> m) {
+    final out = <String>[];
+    void add(Object? raw) {
+      for (final s in asStrList(raw)) {
+        if (s.isNotEmpty && !out.contains(s)) out.add(s);
+      }
+    }
+
+    add(m['supported_voices']);
+    add(m['voices']);
+    add(m['voice_ids']);
+    add(m['supported_voice_ids']);
+    final topProvider = asMap(m['top_provider']);
+    final params =
+        asMap(m['parameters']) ?? asMap(topProvider?['parameters']);
+    if (params != null) {
+      add(constraintValues(params['voice']));
+    }
+    final topVoice = asMap(m['voice']);
+    if (topVoice != null) add(constraintValues(topVoice));
+    return out;
+  }
+
+  /// Контракт voice: true — обязателен, false — необязателен, null —
+  /// каталог не сообщил (не выдумываем). Читает voice_required /
+  /// requires_voice / voice_optional и required/optional внутри
+  /// parameters.voice.
+  static bool? parseVoiceRequired(Map<String, dynamic> m) {
+    for (final k in const <String>[
+      'voice_required',
+      'requires_voice',
+      'require_voice',
+      'tts_voice_required',
+    ]) {
+      final b = _boolOrNull(m[k]);
+      if (b != null) return b;
+    }
+    for (final k in const <String>['voice_optional', 'optional_voice']) {
+      final b = _boolOrNull(m[k]);
+      if (b != null) return !b;
+    }
+    final topProvider = asMap(m['top_provider']);
+    final params =
+        asMap(m['parameters']) ?? asMap(topProvider?['parameters']);
+    final voice = asMap(params?['voice']) ??
+        asMap(m['voice']) ??
+        asMap(topProvider?['voice']);
+    if (voice != null) {
+      final r = _boolOrNull(voice['required'] ?? voice['is_required']);
+      if (r != null) return r;
+      final o = _boolOrNull(voice['optional'] ?? voice['is_optional']);
+      if (o != null) return !o;
+    }
+    return null;
+  }
+
+  /// Клонирование по образцу: true/false из явных полей каталога или
+  /// supported_parameters ('input_references'/'voice_cloning'); null —
+  /// каталог не сообщил.
+  static bool? parseVoiceCloning(Map<String, dynamic> m) {
+    for (final k in const <String>[
+      'supports_voice_cloning',
+      'voice_cloning',
+      'supported_voice_cloning',
+      'supports_input_references',
+      'input_references_enabled',
+    ]) {
+      final raw = m[k];
+      final b = _boolOrNull(raw);
+      if (b != null) return b;
+      if (raw is Map) {
+        final inner = _boolOrNull(
+          raw['enabled'] ?? raw['supported'] ?? raw['available'],
+        );
+        if (inner != null) return inner;
+      }
+    }
+    final topProvider = asMap(m['top_provider']);
+    final params =
+        asMap(m['parameters']) ?? asMap(topProvider?['parameters']);
+    final refs = _boolOrNull(params?['input_references']);
+    if (refs != null) return refs;
+    final supported = asStrList(
+      m['supported_parameters'] ?? topProvider?['supported_parameters'],
+    ).map((e) => e.trim().toLowerCase()).toSet();
+    if (supported.contains('input_references') ||
+        supported.contains('voice_cloning')) {
+      return true;
+    }
+    return null;
+  }
+
+  static bool? _boolOrNull(Object? v) {
+    if (v is bool) return v;
+    if (v is num) return v != 0;
+    if (v is String) {
+      final s = v.trim().toLowerCase();
+      if (s == 'true' || s == '1' || s == 'yes') return true;
+      if (s == 'false' || s == '0' || s == 'no') return false;
+    }
+    return null;
   }
 
   // ---------- терпимые помощники приведения типов ----------

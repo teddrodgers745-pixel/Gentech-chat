@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import '../../app_state.dart';
 import '../../core/generation/active_model_controller.dart';
 import '../../core/generation/audio_selection_store.dart';
+import '../../core/generation/audio_voice_capabilities.dart';
 import '../../core/generation/model_type_override_store.dart' show ModelTypes;
 import '../../core/generation/user_param_override_store.dart';
 import 'widgets/manual_params_sheet.dart';
@@ -148,6 +149,21 @@ import '../../widgets/inputs/text_chat_input.dart';
 /// области чипсов обязателен по приёмке L7, поэтому она строится на
 /// shrinkWrap [ListView] — поведение идентично (кап + вертикальный
 /// скролл + коллапс при фокусе), а инвариант тестов восстановлен.
+///
+/// L10-voice-deadend:
+///  - голоса TTS берутся ТОЛЬКО из [AudioVoiceCapabilities] (каталог
+///    подключения + проверенная документация выбранного провайдера),
+///    захардкоженные наборы 'eve'/'Kore'/'Charon' удалены;
+///  - обязательный voice без списка голосов — ручной ввод ID голоса с
+///    пояснением и ссылкой на документацию (тупика «выберите голос,
+///    но выбрать негде» нет); ложного «Голос: авто» нет;
+///  - необязательный voice можно не выбирать — поле voice тогда не
+///    отправляется, дефолт UI не выдумывает;
+///  - модель с клонированием показывает прикреплённый образец и даёт
+///    его удалить; при наличии образца voice не отправляется;
+///  - панель получает снимок возможностей через [audioCapabilities]
+///    из ChatScreen (каталог → модель → композер → GenerationRequest →
+///    исполнитель).
 class AdaptiveChatInputBar extends StatefulWidget {
   /// L7-composer-chips-icons: капы высоты панели ввода с чипсами.
   ///
@@ -182,6 +198,12 @@ class AdaptiveChatInputBar extends StatefulWidget {
   final String modelType;
   final bool streaming;
   final bool attachmentsBusy;
+
+  /// L10-voice-deadend: возможности озвучки активной модели из каталога
+  /// (голоса, контракт voice, клонирование, форматы, документация).
+  /// null — ChatScreen ещё не доставил снимок; панель не выдумывает
+  /// голоса и предлагает ручной ввод ID.
+  final AudioVoiceCapabilities? audioCapabilities;
 
   /// Устаревшее поле (H3-reasoning-catalog): бинарный/интовый уровень
   /// больше НЕ используется — капсула «Мышление» в [TextChatInput] берёт
@@ -236,6 +258,7 @@ class AdaptiveChatInputBar extends StatefulWidget {
     this.modelType = '',
     this.streaming = false,
     this.attachmentsBusy = false,
+    this.audioCapabilities,
     this.reasoningLevel = 0,
     this.onAspectRatioChanged,
     this.onDurationChanged,
@@ -261,6 +284,10 @@ class AdaptiveChatInputBar extends StatefulWidget {
 class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
   TextEditingController? _internalController;
   final FocusNode _focus = FocusNode();
+
+  /// L10-voice-deadend: ручной ввод ID голоса, когда каталог/документация
+  /// не дали перечня голосов для обязательного voice.
+  final TextEditingController _voiceIdController = TextEditingController();
 
   String _selectedRatio = '1:1';
   int? _selectedDuration;
@@ -295,10 +322,25 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
   ModelParameters? get _pureCatalogParams =>
       widget.capabilities.catalogParams ?? widget.capabilities.params;
 
+  /// L10-voice-deadend: возможности озвучки, переданные ChatScreen из
+  /// каталога. Без снимка — честный unknown-контракт и ручной ввод ID.
+  AudioVoiceCapabilities get _audioCaps {
+    final provided = widget.audioCapabilities;
+    if (provided != null) return provided;
+    return AudioVoiceCapabilities.resolve(
+      connectionId: '',
+      modelId: widget.capabilities.modelId,
+    );
+  }
+
   @override
   void initState() {
     super.initState();
     _focus.addListener(_onFocusChange);
+    final initialVoice = AudioSelectionStore.voice?.trim() ?? '';
+    if (initialVoice.isNotEmpty) {
+      _voiceIdController.text = initialVoice;
+    }
     // `key` содержит normalizedId + тип, поэтому initState срабатывает
     // при смене модели/типа — форсируем сброс на дефолты новой модели.
     _syncDefaultParams(forceReset: true);
@@ -318,6 +360,7 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
       _override = null;
       // R-AUDIO-1: выбор голоса/формата не перетекает на другую модель.
       AudioSelectionStore.reset();
+      _voiceIdController.clear();
       _loadOverrideForCurrentModel();
     }
     if (modelChanged ||
@@ -779,69 +822,70 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
   bool get _supportsReferences =>
       widget.capabilities.supportsReferenceImages;
 
-  /// R-AUDIO-1: набор голосов TTS — только ДОКУМЕНТИРОВАННЫЕ значения
-  /// RouterAI (docs/guides/overview/multimodal/text-to-speech: «eve» —
-  /// пример x-ai/grok-voice-tts-1.0, «Kore»/«Charon» — Gemini TTS,
-  /// «en-US-Harper:MAI-Voice-2» — Azure MAI-Voice). У остальных моделей
-  /// набор голосов не документирован глобально — чипсы не показываются
-  /// (поле voice не отправляется, звучит голос по умолчанию провайдера).
-  List<String> _ttsVoices() {
-    final l = widget.capabilities.modelId.toLowerCase();
-    if (l.contains('grok-voice')) return const <String>['eve'];
-    if (l.contains('gemini') && l.contains('tts')) {
-      return const <String>['Kore', 'Charon'];
-    }
-    if (l.contains('mai-voice-2')) {
-      return const <String>['en-US-Harper:MAI-Voice-2'];
-    }
-    return const <String>[];
-  }
+  /// L10-voice-deadend: голоса TTS — только из [AudioVoiceCapabilities]
+  /// (каталог/документация выбранного провайдера). Захардкоженные
+  /// наборы 'eve'/'Kore'/'Charon' удалены.
+  List<String> _ttsVoices() => _audioCaps.voices;
 
-  /// R-AUDIO-1: форматы выходного аудио TTS. google/gemini-*-tts и
-  /// heygen/heygen-voice-1* отдают только pcm — других чипсов нет
-  /// (иначе запрос завершается ошибкой).
-  List<String> _ttsFormats() {
-    final l = widget.capabilities.modelId.toLowerCase();
-    if (l.contains('heygen') ||
-        ((l.contains('google') || l.contains('gemini')) &&
-            l.contains('tts'))) {
-      return const <String>['pcm'];
-    }
-    return const <String>['mp3', 'pcm'];
-  }
+  /// L10-voice-deadend: форматы выходного аудио — из каталога/
+  /// документации модели (Gemini TTS и heygen — только pcm).
+  List<String> _ttsFormats() => _audioCaps.formats;
 
-  /// R-AUDIO-1: поддержка клонирования голоса по образцу (доки RouterAI,
-  /// таблица «Клонирование по образцу»): bytedance-seed/seed-audio-1-0,
-  /// fish-audio/s2.1-pro, fish-audio/drama-3, heygen/heygen-voice-1*.
-  /// fish-audio/s2-pro клонирование НЕ поддерживает (503) — не входит.
-  bool get _supportsVoiceClone {
-    final l = widget.capabilities.modelId.toLowerCase();
-    return l.contains('seed-audio') ||
-        l.contains('s2.1-pro') ||
-        l.contains('drama-') ||
-        l.contains('heygen-voice');
-  }
+  /// L10-voice-deadend: клонирование по образцу — только по каталогу
+  /// или документированной таблице выбранного провайдера.
+  bool get _supportsVoiceClone => _audioCaps.supportsVoiceClone;
 
-  /// Приводит выбор голоса/формата к спискам ТЕКУЩЕЙ модели: формат,
-  /// которого у модели нет (pcm у google/*-tts), сбрасывается на
-  /// допустимый; голос, не входящий в документированный набор, — на
-  /// дефолт провайдера (null).
+  /// Приводит выбор голоса/формата к возможностям ТЕКУЩЕЙ модели:
+  /// формат, которого у модели нет, сбрасывается на допустимый; голос
+  /// вне КАТАЛОГОВОГО списка сбрасывается (чужой голос не отправляется).
+  /// Если список голосов пуст — ручной ID голоса СОХРАНЯЕТСЯ (раньше
+  /// он здесь сбрасывался в null и получался тупик «выберите голос,
+  /// но выбрать негде»).
   void _normalizeAudioSelection() {
-    final formats = _ttsFormats();
+    final caps = _audioCaps;
+    final formats = caps.formats;
     if (formats.isNotEmpty &&
-        !formats.contains(AudioSelectionStore.responseFormat)) {
+        (AudioSelectionStore.responseFormat == null ||
+            !formats.contains(AudioSelectionStore.responseFormat))) {
       AudioSelectionStore.responseFormat = formats.first;
     }
-    final voices = _ttsVoices();
-    if (voices.isEmpty || !voices.contains(AudioSelectionStore.voice)) {
+    final voices = caps.voices;
+    final current = AudioSelectionStore.voice?.trim();
+    if (voices.isNotEmpty) {
+      if (current == null || current.isEmpty || !voices.contains(current)) {
+        AudioSelectionStore.voice = null;
+      }
+    } else if (current != null && current.isEmpty) {
       AudioSelectionStore.voice = null;
     }
+  }
+
+  String _voiceHelpText(AudioVoiceCapabilities caps) {
+    const otherModel =
+        'Если у модели нет документированного голоса — выберите другую модель.';
+    if (caps.requirement == AudioVoiceRequirement.required) {
+      if (caps.supportsVoiceClone) {
+        return 'Каталог/документация не перечислили голоса. Введите ID голоса '
+            'из документации или прикрепите образец голоса (input_references '
+            'вместо voice). $otherModel';
+      }
+      return 'Каталог/документация не перечислили голоса. Введите ID голоса '
+          'из документации модели. $otherModel';
+    }
+    if (caps.requirement == AudioVoiceRequirement.optional) {
+      return 'Голос необязателен: оставьте поле пустым — поле voice не '
+          'отправляется, дефолт не выдумывается.';
+    }
+    return 'Контракт голоса не подтверждён каталогом/документацией выбранного '
+        'провайдера. Введите ID голоса из документации или выберите модель '
+        'с подтверждённым контрактом.';
   }
 
   @override
   void dispose() {
     _focus.removeListener(_onFocusChange);
     _focus.dispose();
+    _voiceIdController.dispose();
     _internalController?.dispose();
     super.dispose();
   }
@@ -858,7 +902,7 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
   /// Совпадают ли числовые списки по элементам.
   static bool _sameInts(List<int> a, List<int> b) {
     if (a.length != b.length) return false;
-    for (var i = 0; i < b.length; i++) {
+    for (var i = 0; i < a.length; i++) {
       if (a[i] != b[i]) return false;
     }
     return true;
@@ -1161,20 +1205,25 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
     );
   }
 
-  /// R-AUDIO-1: композитор озвучки (TTS). Чипсы голоса — только
-  /// документированные значения RouterAI; формат — mp3/pcm
-  /// (google/*-tts и heygen — только pcm); скрепка образца голоса —
-  /// только для моделей с клонированием. При прикреплённом образце
-  /// поле voice не отправляется (исполнитель, доки RouterAI).
+  /// L10-voice-deadend: композитор озвучки (TTS). Голоса и форматы —
+  /// только из [AudioVoiceCapabilities] (каталог/документация выбранного
+  /// провайдера); список пуст при обязательном voice — ручной ввод ID
+  /// голоса с пояснением и ссылкой, а при клонировании — прикреплённый
+  /// образец (виден и удаляется). «Голос: авто» не показывается:
+  /// необязательный voice можно просто не выбирать, обязательный —
+  /// выбрать/ввести. При образце поле voice не отправляется.
   Widget _buildTtsComposer(BuildContext context) {
     _normalizeAudioSelection();
-    final voices = _ttsVoices();
-    final formats = _ttsFormats();
-    final sampleAttached = widget.mediaAttachments.isNotEmpty;
+    final caps = _audioCaps;
+    final voices = caps.voices;
+    final formats = caps.formats;
+    final clone = caps.supportsVoiceClone;
+    final sampleAttached = clone && widget.mediaAttachments.isNotEmpty;
     return ListenableBuilder(
       listenable: settings,
       builder: (context, _) {
         final p = settings.palette;
+        final selectedVoice = (AudioSelectionStore.voice ?? '').trim();
         return Padding(
           padding: const EdgeInsets.fromLTRB(8, 4, 8, 12),
           child: AnimatedSize(
@@ -1223,32 +1272,38 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
                           ],
                         ),
                       ),
-                      if (voices.isNotEmpty && !sampleAttached) ...[
-                        // «Голос: авто» — поле voice не отправляется,
-                        // звучит голос по умолчанию провайдера.
-                        _paramChip(
-                          p: p,
-                          icon: Icons.record_voice_over_rounded,
-                          label: 'Голос: авто',
-                          selected: AudioSelectionStore.voice == null,
-                          onTap: widget.streaming
-                              ? null
-                              : () {
-                                  HapticFeedback.selectionClick();
-                                  setState(() =>
-                                      AudioSelectionStore.voice = null);
-                                },
-                        ),
+                      // Голоса — ТОЛЬКО из каталога/документации.
+                      // «Голос: авто» удалён: обязательный voice без
+                      // списка получает ручной ввод, необязательный —
+                      // просто не отправляет voice.
+                      if (!sampleAttached && voices.isNotEmpty) ...[
+                        if (caps.requirement ==
+                            AudioVoiceRequirement.optional)
+                          _paramChip(
+                            p: p,
+                            icon: Icons.record_voice_over_rounded,
+                            label: 'Без голоса',
+                            selected: selectedVoice.isEmpty,
+                            onTap: widget.streaming
+                                ? null
+                                : () {
+                                    HapticFeedback.selectionClick();
+                                    _voiceIdController.clear();
+                                    setState(() =>
+                                        AudioSelectionStore.voice = null);
+                                  },
+                          ),
                         for (final v in voices)
                           _paramChip(
                             p: p,
                             icon: Icons.record_voice_over_rounded,
                             label: v,
-                            selected: AudioSelectionStore.voice == v,
+                            selected: selectedVoice == v,
                             onTap: widget.streaming
                                 ? null
                                 : () {
                                     HapticFeedback.selectionClick();
+                                    _voiceIdController.text = v;
                                     setState(
                                         () => AudioSelectionStore.voice = v);
                                   },
@@ -1272,7 +1327,81 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
                         ),
                     ],
                   ),
-                  if (_supportsVoiceClone && sampleAttached)
+                  // L10-VOICE-T-NOLIST: обязательный voice, список пуст —
+                  // никакого ложного «авто»; ручной ввод ID голоса с
+                  // пояснением, куда смотреть, и что делать (включая
+                  // выбор другой модели).
+                  if (!sampleAttached && voices.isEmpty) ...[
+                    const SizedBox(height: 6),
+                    TextField(
+                      key: const ValueKey('l10_voice_id_input'),
+                      controller: _voiceIdController,
+                      enabled: !widget.streaming,
+                      style: fontStyle(
+                        settings.bodyFont,
+                        size: 14,
+                        color: p.text,
+                      ),
+                      decoration: InputDecoration(
+                        isDense: true,
+                        hintText: caps.requiresVoice
+                            ? 'ID голоса (обязателен)'
+                            : caps.voiceOptional
+                                ? 'ID голоса (необязательно)'
+                                : 'ID голоса из документации',
+                        hintStyle: TextStyle(color: p.muted, fontSize: 13),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(12),
+                          borderSide: BorderSide(color: p.border),
+                        ),
+                        enabledBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(12),
+                          borderSide: BorderSide(color: p.border),
+                        ),
+                        focusedBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(12),
+                          borderSide: BorderSide(color: p.accent),
+                        ),
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 8,
+                        ),
+                      ),
+                      onChanged: (value) {
+                        final v = value.trim();
+                        AudioSelectionStore.voice = v.isEmpty ? null : v;
+                      },
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      _voiceHelpText(caps),
+                      style: TextStyle(fontSize: 11.5, color: p.muted),
+                    ),
+                    if (caps.docsUrl.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 2),
+                        child: Text(
+                          'Документация: ${caps.docsUrl}',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            color: p.accent,
+                          ),
+                        ),
+                      ),
+                  ],
+                  if (!sampleAttached &&
+                      voices.isNotEmpty &&
+                      caps.requiresVoice &&
+                      selectedVoice.isEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 6, left: 4),
+                      child: Text(
+                        'Выберите голос из списка каталога — без него '
+                        'отправка остановится до запроса.',
+                        style: TextStyle(fontSize: 11.5, color: p.muted),
+                      ),
+                    ),
+                  if (sampleAttached)
                     Padding(
                       padding: const EdgeInsets.only(top: 6, left: 4),
                       child: Text(
@@ -1285,7 +1414,7 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
                       ),
                     ),
                   const SizedBox(height: 6),
-                  if (_supportsVoiceClone && sampleAttached)
+                  if (sampleAttached)
                     _referenceStrip(p),
                   TextField(
                     controller: _effectiveController,
@@ -1306,7 +1435,7 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
                   Row(
                     children: [
                       const Spacer(),
-                      if (_supportsVoiceClone)
+                      if (clone)
                         IconButton(
                           tooltip: 'Прикрепить образец голоса',
                           padding: EdgeInsets.zero,
