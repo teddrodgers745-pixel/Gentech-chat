@@ -12,47 +12,60 @@
 // HttpOverrides.global (как в a6_oauth_live_refresh_test.dart),
 // ответы кладёт сам тест.
 //
-// L10-model-panel-cleanup-fix-heal1 (лог CI run 49156515216, шаг 10 Run
-// tests, падения ТОЛЬКО здесь: L10-PANEL-T-SELECT на 359:5 и
-// L10-PANEL-T-REFRESH на 403:5 — оба на ОДНОМ ожидании _pumpUntilModels,
-// строка 304: «список моделей не появился за 60 шагов»; T-CLEAN зелёный):
+// L10-model-panel-cleanup-fix2 (CI run 49157140074, шаг Run tests:
+// L10-PANEL-T-SELECT и L10-PANEL-T-REFRESH падают в _pumpUntilModels —
+// «список моделей не появился за 60 шагов» — на ПЕРВОЙ загрузке панели;
+// T-CLEAN зелёный; «[caps] polza-l10: моделей 2» в логе ровно один раз,
+// т.е. sync завершился только в первом тесте, а во 2-м/3-м запрос
+// повисает: ни caps, ни ошибки).
 //
-// Оба упавших теста падают на ПЕРВОЙ прокачке панели с подготовкой,
-// В ТОЧНОСТИ идентичной зелёному T-CLEAN (та же _resetState, тот же
-// enqueue, та же _pumpPanel). Единственное различие — ПОРЯДОК ТЕСТА,
-// т.е. межтестовое состояние. Доказательство из лога: «[caps] polza-l10:
-// моделей 2…» печатается ровно ОДИН РАЗ — на sync первого теста; у
-// T-SELECT/T-REFRESH sync не завершается вовсе: запрос повисает, и ни
-// завершения, ни caps-лога нет.
+// Причина — межтестовое связывание процесс-глобальных состояний:
+//  * панель ходит в глобальный синглтон providerCatalog; все три теста
+//    использовали ОДИН connectionId 'polza-l10' и ОДНУ пару адрес/ключ,
+//    а значит ОДНУ identity в _downloads, ОДИН слот в _syncingById и
+//    общие отпечатки/файлы кэша сервиса (provider_catalog_service.dart);
+//  * HTTP-слой фейковый и тоже процесс-глобальный (один
+//    _FakeHttpOverrides/_FakeHttpClient на файл): его очереди
+//    _queued/_closedWaiting живут между тестами, а enqueueResponse
+//    раздаёт ответы FIFO — сначала висящим запросам из _closedWaiting;
+//  * close() у _FakeRequest не был идемпотентным: _onClosed вызывался
+//    при каждом close(), поэтому одно физическое обращение могло
+//    попасть в _closedWaiting дважды (package:http при отправке тела
+//    финализирует поток, закрывая запрос, и затем ждёт close()).
+// Итог: T-CLEAN оставляет после себя недоеденный «зомби»-запрос (и/или
+// future-остатки реестров синглтона, рождённые в FakeAsync-зоне первого
+// теста); в T-SELECT/T-REFRESH единственный положенный ответ съедается
+// зомби, запрос панели паркуется в _closedWaiting при пустой очереди,
+// _download (client.get().timeout(30с) — фейковые 30с в FakeAsync не
+// наступают) не завершается, sync не возвращается: модели не появляются.
+// Общий предшествующий симптом и у пер-тестовых overrides (до heal1),
+// и у одного общего фейка (heal1): каждая из тех правок снимала лишь
+// одно ребро связности, путь голодания ответа оставался.
 //
-// Причина — старый тестовый паттерн HttpOverrides. Панель ходит в
-// ГЛОБАЛЬНЫЙ синглтон providerCatalog (ProviderCatalogService), который
-// держит свой долгоживущий HTTP-клиент, созданный ЛЕНИВО при первом sync —
-// в зоне и с overrides ПЕРВОГО теста файла. Перезапись HttpOverrides.global
-// в каждом тесте (новый _FakeHttpOverrides + addTearDown-null) не влияет
-// на уже созданный клиент сервиса: запросы второго и третьего тестов
-// уходили в фейк первого теста с ПУСТОЙ очередью ответов и молча висели
-// в _closedWaiting — список моделей не появлялся. Подтверждение паттерна
-// в наборе: A6-T-REFRESH-UI (панель, первый контакт с глобальным сервисом
-// в своём файле-изолейте) — зелёный; повторное использование глобального
-// сервиса следующими тестами с другими overrides — висит.
+// Фикс (три изолирующих слоя + диагностика):
+// 1. Уникальный connectionId и apiKey на каждый тест и уникальный
+//    connectionId на переоткрытие панели в T-SELECT (паттерн a6-теста):
+//    дедупликация (_syncingById по cid, _downloads по identity) и кэш
+//    синглтона (отпечатки, файлы) перестают связывать тесты. Ключ меняется
+//    вместе с cid, чтобы identity тоже была уникальной; в T-SELECT ключ
+//    один на оба открытия (иначе effectiveConfig() не совпадёт с реквизитами
+//    панели и выбор модели не проверится), а cid разный.
+// 2. _pumpUntilModels КОРМИТ фейк ответами в цикле прокачки
+//    (enqueueResponse перед каждой итерацией): если ответ съел чужой
+//    ожидающий запрос, следующий ответ дойдёт до запроса панели. Лишние
+//    ответы безвредны; leftovers сливаются clearResponses() (в tearDown и
+//    явно в T-REFRESH перед 403 — иначе кнопочный запрос получил бы остаток
+//    200 вместо 403). Цикл ожидания ошибки 403 НЕ подкармливает клиента.
+// 3. close() у _FakeRequest сделан идемпотентным — зомби-запросы в
+//    _closedWaiting больше не рождаются от двойного close.
+// 4. reason падения _pumpUntilModels (и ожидания ошибки 403) содержит
+//    диагностику фейка: requestCount, число очередных ответов и число
+//    ожидающих запросов — следующее падение само назовёт причину
+//    (requestCount=0 — запрос не ушёл, зависание выше по цепочке sync;
+//    waitingRequests>0 — ответы съедаются чужими запросами).
 //
-// Фикс (минимальный, строго по логу — точки падения _pumpUntilModels):
-// ОДИН _FakeHttpOverrides на весь файл, установленный в setUpAll и не
-// перезаписываемый между тестами. Любой HttpClient, созданный глобальным
-// сервисом при первом sync, навсегда связан с общим фейком, и каждый тест
-// кладёт свои ответы в очередь ЭТОГО фейка перед прокачкой. Порядок
-// запросов детерминирован: каждый тест доводит свои запросы до конца
-// (очередь и _closedWaiting пусты на границах тестов), поэтому ответы
-// не перемешиваются: T-CLEAN — 1 запрос/1 ответ; T-SELECT — 1+1
-// (первичная загрузка + переоткрытие); T-REFRESH — 1 (загрузка) + 1
-// (кнопка «Загрузить модели», 403). Утверждения не ослаблены: проверка
-// нового сетевого запроса в T-REFRESH считает requestCount на общем
-// клиенте ПОСЛЕ первичной загрузки этого теста. Хелпер _installOverrides
-// удалён — после правки он неиспользуем (unused_element = fatal в CI).
-// Продакшен-файлы не менялись: дифф 1c580b8 (детальный текст ошибки в
-// catch + сохранение выбора в подключение) к первой прокачке панели не
-// относится и теперь впервые реально проверяется живым тестом.
+// Утверждения не ослаблены; три удалённые строки панели не возвращены;
+// продакшн-правки 1c580b8 и L10-heal1 по виджету не трогались.
 
 import 'dart:async';
 import 'dart:convert';
@@ -175,6 +188,7 @@ class _FakeRequest implements HttpClientRequest {
   final Completer<HttpClientResponse> _done =
       Completer<HttpClientResponse>();
   bool _responded = false;
+  bool _closeStarted = false;
 
   final HttpHeaders _headers = _FakeHttpHeaders();
 
@@ -198,9 +212,17 @@ class _FakeRequest implements HttpClientRequest {
   @override
   HttpHeaders get headers => _headers;
 
+  // L10-fix2: close() идемпотентен. package:http может закрыть запрос
+  // дважды (поток тела финализируется с закрытием и затем ждётся
+  // явный close()); без флага второй close() заново регистрировал бы
+  // запрос в _closedWaiting фейка — «зомби», съедающий ответы later
+  // тестов (enqueueResponse раздаёт FIFO сначала висящим запросам).
   @override
   Future<HttpClientResponse> close() {
-    _client._onClosed(this);
+    if (!_closeStarted) {
+      _closeStarted = true;
+      _client._onClosed(this);
+    }
     return _done.future;
   }
 
@@ -234,6 +256,13 @@ class _FakeHttpClient implements HttpClient {
   /// Число начатых сетевых запросов (каждый openUrl = один запрос).
   int requestCount = 0;
 
+  /// Число ответов, ещё не отданных никакому запросу (в очереди).
+  int get queuedCount => _queued.length;
+
+  /// Число закрытых запросов, ожидающих ответа. >0 на границе теста
+  /// означает, что ответы съедаются чужими незавершёнными запросами.
+  int get waitingCount => _closedWaiting.length;
+
   @override
   Future<HttpClientRequest> openUrl(String method, Uri url) async {
     requestCount++;
@@ -261,6 +290,15 @@ class _FakeHttpClient implements HttpClient {
     } else {
       _queued.add(q);
     }
+  }
+
+  /// L10-fix2: слив leftovers. Цикл прокачки подкладывает ответов больше,
+  /// чем нужно (лишние безвредны), но перед ответом с другим статусом
+  /// (403 в T-REFRESH) очередь обязательно чистится — иначе запрос от
+  /// кнопки «Загрузить модели» получил бы остаток 200 со списком.
+  void clearResponses() {
+    _queued.clear();
+    _closedWaiting.clear();
   }
 
   @override
@@ -298,23 +336,30 @@ String _modelsBody(List<String> ids) => jsonEncode(<String, dynamic>{
 /// Изолированное состояние теста: чистое хранилище и подключение,
 /// совпадающее с реквизитами панели (effectiveConfig отдаёт ту же пару
 /// адрес/ключ — выбор модели разрешён без ошибок «чужой профиль»).
-Future<void> _resetState() async {
+///
+/// L10-fix2: apiKey уникален на тест (identity каталога, отпечаток и
+/// файлы кэша синглтона больше не связывают тесты; базовый адрес общий).
+Future<void> _resetState(String apiKey) async {
   SharedPreferences.setMockInitialValues(<String, Object>{});
   await storage.init();
   await settings.load();
   await presets.load();
-  settings.apiKey = 'sk-l10-panel-key';
+  settings.apiKey = apiKey;
   settings.baseUrl = 'https://catalog.example.com/api/v1';
 }
 
-Future<void> _pumpPanel(WidgetTester tester) async {
+Future<void> _pumpPanel(
+  WidgetTester tester, {
+  required String connectionId,
+  required String apiKey,
+}) async {
   await tester.pumpWidget(MaterialApp(
     home: Scaffold(
       body: SingleChildScrollView(
         child: ConnectionModelsPanel(
-          connectionId: 'polza-l10',
+          connectionId: connectionId,
           baseUrl: 'https://catalog.example.com/api/v1',
-          apiKey: 'sk-l10-panel-key',
+          apiKey: apiKey,
         ),
       ),
     ),
@@ -326,15 +371,34 @@ Future<void> _pumpPanel(WidgetTester tester) async {
 /// циклом runAsync/pump (см. a6_oauth_live_refresh_test.dart): пока
 /// загрузка идёт, спиннер планирует кадры бесконечно, и pumpAndSettle
 /// небезопасен.
-Future<void> _pumpUntilModels(WidgetTester tester) async {
+///
+/// L10-fix2: цикл КОРМИТ фейковый клиент ответом перед каждой итерацией.
+/// Не полагаемся на один ответ, положенный до pumpWidget: если ответ был
+/// съеден чужим ожидающим запросом (или запрос панели успел закрыться в
+/// пустую очередь), следующий ответ дойдёт до запроса панели. Лишние
+/// ответы в очереди безвредны и сливаются clearResponses().
+Future<void> _pumpUntilModels(
+  WidgetTester tester,
+  _FakeHttpClient client,
+  String modelsBody,
+) async {
   var shown = false;
   for (var i = 0; i < 60 && !shown; i++) {
+    client.enqueueResponse(modelsBody);
     await tester.runAsync(
         () => Future<void>.delayed(const Duration(milliseconds: 10)));
     await tester.pump(const Duration(milliseconds: 100));
     shown = find.byType(DropdownButtonFormField<String>).evaluate().isNotEmpty;
   }
-  expect(shown, isTrue, reason: 'список моделей не появился за 60 шагов');
+  expect(shown, isTrue,
+      reason: 'список моделей не появился за 60 шагов; fakeHttp: '
+          'requestCount=${client.requestCount}, '
+          'queuedAnswers=${client.queuedCount}, '
+          'waitingRequests=${client.waitingCount}. '
+          'requestCount=0 — запрос панели не ушёл (зависание выше по '
+          'цепочке sync: кэш/реестры синглтона); waitingRequests>0 — '
+          'ответы съедаются чужими незавершёнными запросами в '
+          '_closedWaiting и запрос панели голодает');
 }
 
 Future<void> _disposePanel(WidgetTester tester) async {
@@ -345,18 +409,21 @@ Future<void> _disposePanel(WidgetTester tester) async {
 // ---------- тесты ----------
 
 void main() {
-  // L10-model-panel-cleanup-fix-heal1: один фейковый HttpClient на весь
-  // файл вместо подмены HttpOverrides.global в каждом тесте. Глобальный
-  // сервис каталога (providerCatalog), которым пользуется панель, создаёт
-  // свой HTTP-клиент лениво — при первом sync, в зоне первого теста, — и
-  // дальше ходит ИМЕННО в него. Один общий фейк получает все запросы всех
-  // тестов; каждый тест кладёт свой ответ в очередь ПЕРЕД прокачкой
-  // панели (см. подробности в шапке файла).
+  // Один фейковый HttpClient на весь файл (heal1): запросы сервиса
+  // создают http.Client() лениво и все попадают в этот фейк. Межтестовая
+  // изоляция обеспечивается НЕ пересозданием фейка, а уникальными
+  // connectionId/apiKey каждого теста (реестры и кэш синглтона), цикловым
+  // подкармливанием ответов, идемпотентным close() и сливом leftovers.
   late _FakeHttpOverrides overrides;
 
   setUpAll(() {
     overrides = _FakeHttpOverrides();
     HttpOverrides.global = overrides;
+  });
+
+  tearDown(() {
+    // Гигиена: никакие leftovers/зомби не перетекают в следующий тест.
+    overrides.client.clearResponses();
   });
 
   tearDownAll(() {
@@ -367,12 +434,13 @@ void main() {
       'L10-PANEL-T-CLEAN: в панели нет «обновлено», видимого '
       '«Выберите модель» и «Подключение:»; dropdown доступен '
       'и имеет семантическое имя', (tester) async {
-    await _resetState();
-    overrides.client
-        .enqueueResponse(_modelsBody(const <String>['m-a', 'm-b']));
+    const cid = 'polza-l10-clean';
+    const key = 'sk-l10-panel-clean';
+    await _resetState(key);
 
-    await _pumpPanel(tester);
-    await _pumpUntilModels(tester);
+    await _pumpPanel(tester, connectionId: cid, apiKey: key);
+    await _pumpUntilModels(tester, overrides.client,
+        _modelsBody(const <String>['m-a', 'm-b']));
 
     expect(find.textContaining('обновлено'), findsNothing,
         reason: 'строка «Моделей: N · обновлено ЧЧ:ММ:СС» удалена');
@@ -396,14 +464,18 @@ void main() {
 
   testWidgets(
       'L10-PANEL-T-SELECT: выбор второй модели сохраняется в '
-      'подключение и остаётся выбранным после переоткрытия панели',
-      (tester) async {
-    await _resetState();
-    overrides.client
-        .enqueueResponse(_modelsBody(const <String>['m-a', 'm-b']));
+      'подключение и остаётся выбранным после переоткрытия панели', (tester) async {
+    // Уникальный cid на каждое открытие панели (паттерн a6): слот
+    // дедупликации _syncingById и запись кэша/lastConnection синглтона
+    // не связывают первое и второе открытия.
+    const cidFirst = 'polza-l10-sel-open1';
+    const cidReopen = 'polza-l10-sel-open2';
+    const key = 'sk-l10-panel-sel';
+    await _resetState(key);
 
-    await _pumpPanel(tester);
-    await _pumpUntilModels(tester);
+    await _pumpPanel(tester, connectionId: cidFirst, apiKey: key);
+    await _pumpUntilModels(tester, overrides.client,
+        _modelsBody(const <String>['m-a', 'm-b']));
 
     // Выбираем вторую модель из списка.
     await tester.tap(find.byType(DropdownButtonFormField<String>));
@@ -422,11 +494,12 @@ void main() {
 
     await _disposePanel(tester);
 
-    // Переоткрытие панели: свежая загрузка каталога, прежний выбор.
-    overrides.client
-        .enqueueResponse(_modelsBody(const <String>['m-a', 'm-b']));
-    await _pumpPanel(tester);
-    await _pumpUntilModels(tester);
+    // Переоткрытие панели: свежая загрузка каталога (свой cid), прежний
+    // выбор. Ключ/адрес те же — effectiveConfig() совпадает с реквизитами
+    // панели, выбор модели разрешён и виден в initialValue.
+    await _pumpPanel(tester, connectionId: cidReopen, apiKey: key);
+    await _pumpUntilModels(tester, overrides.client,
+        _modelsBody(const <String>['m-a', 'm-b']));
 
     final field = tester.widget<DropdownButtonFormField<String>>(
       find.byType(DropdownButtonFormField<String>),
@@ -440,17 +513,23 @@ void main() {
       'L10-PANEL-T-REFRESH: нажатие «Загрузить модели» выполняет '
       'новый сетевой запрос, ошибка остаётся видимой, список не '
       'исчезает', (tester) async {
-    await _resetState();
-    overrides.client
-        .enqueueResponse(_modelsBody(const <String>['m-a', 'm-b']));
+    const cid = 'polza-l10-refresh';
+    const key = 'sk-l10-panel-refresh';
+    await _resetState(key);
 
-    await _pumpPanel(tester);
-    await _pumpUntilModels(tester);
+    await _pumpPanel(tester, connectionId: cid, apiKey: key);
+    // Первичная загрузка: цикл подкладывает только 200 со списком.
+    await _pumpUntilModels(tester, overrides.client,
+        _modelsBody(const <String>['m-a', 'm-b']));
     final before = overrides.client.requestCount;
     expect(before, greaterThanOrEqualTo(1),
         reason: 'первичная загрузка каталога выполнила сетевой запрос');
 
     // Обновление с ошибкой сервера: сообщение видно, кнопка работает.
+    // Лишние 200 от цикла прокачки сливаем ДО 403 — иначе запрос от
+    // кнопки получит остаток 200 со списком вместо ошибки. После этого
+    // цикл ожидания ошибки клиента НЕ подкармливает.
+    overrides.client.clearResponses();
     overrides.client.enqueueResponse(
       jsonEncode(<String, dynamic>{'error': 'forbidden'}),
       status: 403,
@@ -465,7 +544,10 @@ void main() {
       errorShown = find.textContaining('Ошибка 403').evaluate().isNotEmpty;
     }
     expect(errorShown, isTrue,
-        reason: 'ошибка загрузки остаётся видимой пользователю');
+        reason: 'ошибка загрузки остаётся видимой пользователю; fakeHttp: '
+            'requestCount=${overrides.client.requestCount}, '
+            'queuedAnswers=${overrides.client.queuedCount}, '
+            'waitingRequests=${overrides.client.waitingCount}');
     expect(overrides.client.requestCount, greaterThan(before),
         reason:
             'нажатие кнопки выполнило реальный сетевой запрос — удаление '
