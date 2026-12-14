@@ -19,50 +19,31 @@
 // т.е. sync завершился только в первом тесте, а во 2-м/3-м запрос
 // повисает: ни caps, ни ошибки).
 //
-// Причина — межтестовое связывание процесс-глобальных состояний:
-//  * панель ходит в глобальный синглтон providerCatalog; все три теста
-//    использовали ОДИН connectionId 'polza-l10' и ОДНУ пару адрес/ключ,
-//    а значит ОДНУ identity в _downloads, ОДИН слот в _syncingById и
-//    общие отпечатки/файлы кэша сервиса (provider_catalog_service.dart);
-//  * HTTP-слой фейковый и тоже процесс-глобальный (один
-//    _FakeHttpOverrides/_FakeHttpClient на файл): его очереди
-//    _queued/_closedWaiting живут между тестами, а enqueueResponse
-//    раздаёт ответы FIFO — сначала висящим запросам из _closedWaiting;
-//  * close() у _FakeRequest не был идемпотентным: _onClosed вызывался
-//    при каждом close(), поэтому одно физическое обращение могло
-//    попасть в _closedWaiting дважды (package:http при отправке тела
-//    финализирует поток, закрывая запрос, и затем ждёт close()).
-// Итог: T-CLEAN оставляет после себя недоеденный «зомби»-запрос (и/или
-// future-остатки реестров синглтона, рождённые в FakeAsync-зоне первого
-// теста); в T-SELECT/T-REFRESH единственный положенный ответ съедается
-// зомби, запрос панели паркуется в _closedWaiting при пустой очереди,
-// _download (client.get().timeout(30с) — фейковые 30с в FakeAsync не
-// наступают) не завершается, sync не возвращается: модели не появляются.
-// Общий предшествующий симптом и у пер-тестовых overrides (до heal1),
-// и у одного общего фейка (heal1): каждая из тех правок снимала лишь
-// одно ребро связности, путь голодания ответа оставался.
+// L10-model-panel-cleanup-fix3 (CI run 49183391181, шаг Run tests:
+// диагностика reason подтвердила — в обоих падениях fakeHttp
+// requestCount=1 по файлу (единственный запрос сделал T-CLEAN),
+// queuedAnswers=60, waitingRequests=0): запрос панели ВООБЩЕ НЕ ДОХОДИТ
+// ДО HTTP. Между открытием панели и сетью в ProviderCatalogService.sync()
+// два ожидания: await loadCache() и дедупликация _syncingById.
+// Дедупликация исключена (уникальные cid, fix2). Остаётся loadCache():
+// _loadFuture ??= _readCache() — future создаётся ОДИН раз на процесс,
+// в FakeAsync-зоне первого testWidgets (внутри — реальный IO через
+// path_provider). Тесты 2/3 ожидают тот же future синглтона
+// providerCatalog, созданный в чужой зоне, — ожидание не завершается,
+// sync не доходит до _download. В реальном приложении дефекта нет
+// (одна зона, настоящее время) — это дефект тестовой изоляции.
 //
-// Фикс (три изолирующих слоя + диагностика):
-// 1. Уникальный connectionId и apiKey на каждый тест и уникальный
-//    connectionId на переоткрытие панели в T-SELECT (паттерн a6-теста):
-//    дедупликация (_syncingById по cid, _downloads по identity) и кэш
-//    синглтона (отпечатки, файлы) перестают связывать тесты. Ключ меняется
-//    вместе с cid, чтобы identity тоже была уникальной; в T-SELECT ключ
-//    один на оба открытия (иначе effectiveConfig() не совпадёт с реквизитами
-//    панели и выбор модели не проверится), а cid разный.
-// 2. _pumpUntilModels КОРМИТ фейк ответами в цикле прокачки
-//    (enqueueResponse перед каждой итерацией): если ответ съел чужой
-//    ожидающий запрос, следующий ответ дойдёт до запроса панели. Лишние
-//    ответы безвредны; leftovers сливаются clearResponses() (в tearDown и
-//    явно в T-REFRESH перед 403 — иначе кнопочный запрос получил бы остаток
-//    200 вместо 403). Цикл ожидания ошибки 403 НЕ подкармливает клиента.
-// 3. close() у _FakeRequest сделан идемпотентным — зомби-запросы в
-//    _closedWaiting больше не рождаются от двойного close.
-// 4. reason падения _pumpUntilModels (и ожидания ошибки 403) содержит
-//    диагностику фейка: requestCount, число очередных ответов и число
-//    ожидающих запросов — следующее падение само назовёт причину
-//    (requestCount=0 — запрос не ушёл, зависание выше по цепочке sync;
-//    waitingRequests>0 — ответы съедаются чужими запросами).
+// Фикс fix3: ProviderCatalogService.debugResetForTest() — сброс ВСЕГО
+// межтестового состояния синглтона (_loadFuture = null — ключевой пункт:
+// следующий loadCache() стартует заново в зоне текущего теста; плюс
+// очистка _syncingById/_syncingIdentityById/_syncingForceById/_downloads
+// и кэша в памяти _byConnection/_syncedAt/_fingerprintById/
+// _lastConnectionById). Вызов — в _resetState КАЖДОГО теста, до
+// pumpWidget. Продакшн-поведение сервиса не изменено.
+//
+// Правки fix2 СОХРАНЕНЫ (не откатывать): уникальные connectionId и
+// apiKey на тест, кормление ответами в цикле прокачки, идемпотентный
+// close() фейка, слив leftovers, диагностика в reason падения.
 //
 // Утверждения не ослаблены; три удалённые строки панели не возвращены;
 // продакшн-правки 1c580b8 и L10-heal1 по виджету не трогались.
@@ -76,6 +57,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../lib/app_state.dart';
+import '../lib/core/catalog/provider_catalog_service.dart';
 import '../lib/core/storage.dart';
 import '../lib/widgets/connection_models_panel.dart';
 
@@ -339,7 +321,14 @@ String _modelsBody(List<String> ids) => jsonEncode(<String, dynamic>{
 ///
 /// L10-fix2: apiKey уникален на тест (identity каталога, отпечаток и
 /// файлы кэша синглтона больше не связывают тесты; базовый адрес общий).
+///
+/// L10-fix3: сброс синглтона providerCatalog КАЖДОГО теста, до
+/// pumpWidget. Ключевой пункт — _loadFuture = null: future чтения кэша
+/// создаётся заново в FakeAsync-зоне ТЕКУЩЕГО теста; future из зоны
+/// чужого теста не завершается никогда, и sync() навсегда висит на
+/// `await loadCache()`, не доходя до _download.
 Future<void> _resetState(String apiKey) async {
+  providerCatalog.debugResetForTest();
   SharedPreferences.setMockInitialValues(<String, Object>{});
   await storage.init();
   await settings.load();
@@ -411,9 +400,10 @@ Future<void> _disposePanel(WidgetTester tester) async {
 void main() {
   // Один фейковый HttpClient на весь файл (heal1): запросы сервиса
   // создают http.Client() лениво и все попадают в этот фейк. Межтестовая
-  // изоляция обеспечивается НЕ пересозданием фейка, а уникальными
-  // connectionId/apiKey каждого теста (реестры и кэш синглтона), цикловым
-  // подкармливанием ответов, идемпотентным close() и сливом leftovers.
+  // изоляция обеспечивается НЕ пересозданием фейка, а сбросом синглтона
+  // каталога (fix3), уникальными connectionId/apiKey каждого теста
+  // (реестры и кэш синглтона), цикловым подкармливанием ответов,
+  // идемпотентным close() и сливом leftovers.
   late _FakeHttpOverrides overrides;
 
   setUpAll(() {

@@ -229,6 +229,32 @@ class ProviderCatalogService extends ChangeNotifier {
   /// Все параллельные вызовы ожидают завершения одного чтения кэша.
   Future<void> loadCache() => _loadFuture ??= _readCache();
 
+  /// L10-model-panel-cleanup-fix3: сброс всего межтестового состояния
+  /// синглтона (только для тестов; продакшн-поведение не меняется —
+  /// метод никто, кроме тестов, не вызывает).
+  ///
+  /// Ключевой пункт: `_loadFuture = null`. `loadCache()` кеширует future
+  /// чтения кэша на процесс; в widget-тестах этот future создаётся в
+  /// FakeAsync-зоне первого `testWidgets` и совершает реальный IO через
+  /// path_provider. Тест, запущенный позже, ожидает тот же future из
+  /// своей FakeAsync-зоны — ожидание не завершается никогда, и
+  /// `sync()` не доходит до `_download` (в CI это выглядело как «зависание
+  /// до HTTP»: requestCount=0 у панели, очередь ответов не разбирается).
+  /// После сброса следующий `loadCache()` запускает чтение заново —
+  /// уже в зоне текущего теста.
+  @visibleForTesting
+  void debugResetForTest() {
+    _loadFuture = null;
+    _byConnection.clear();
+    _syncedAt.clear();
+    _fingerprintById.clear();
+    _lastConnectionById.clear();
+    _syncingById.clear();
+    _syncingIdentityById.clear();
+    _syncingForceById.clear();
+    _downloads.clear();
+  }
+
   Future<void> _readCache() async {
     try {
       final dir = await _cacheDir();
