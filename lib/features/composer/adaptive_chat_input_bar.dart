@@ -17,7 +17,6 @@ import '../../theme.dart';
 import '../../widgets/attachment_strip.dart';
 import '../../widgets/inputs/live_voice_input.dart';
 import '../../widgets/inputs/text_chat_input.dart';
-import 'modes/image_gen_mode.dart';
 
 /// Адаптивная панель ввода чата. Мгновенно перестраивается при смене
 /// пресета или модели:
@@ -113,6 +112,29 @@ import 'modes/image_gen_mode.dart';
 /// не превышает [kPanelMaxHeight] ни в одном состоянии (с полосой
 /// референсов кап чипсов уменьшается), прокрутка чипсов при наборе
 /// не снимает фокус — работает как в L7, не трогается.
+///
+/// L10-chip-summary:
+///  - полный список пресетов по умолчанию СВЁРНУТ в постоянную строку
+///    сводки «[Видео/Изображение] [выбранные значения] [▲/▼]»
+///    ([_summaryRow]): сначала заголовок типа, затем фактические
+///    выбранные значения (пропорция, длительность, разрешение,
+///    качество) и кнопка-стрелочка, доступная screen reader (Semantics),
+///    которая раскрывает полный список пресетов и сворачивает обратно,
+///    освобождая поле ввода;
+///  - раскрытие/сворачивание НЕ меняет выбор: значения чипсов и
+///    отправляемые параметры (ActiveModelController.selected*) остаются
+///    как есть, текст и фокус поля не теряются;
+///  - в раскрытом состоянии чипсы панели строятся по-прежнему внутри
+///    капа высоты с вертикальной прокруткой (L7/A2-12 — не тронуто);
+///  - иконки параметров увеличены и стали яснее: чипсы 17 -> 19,
+///    заголовок 18 -> 20; пропорции — aspect_ratio, разрешения — hd,
+///    качество — звезда; иконка длительности (будильник,
+///    timer_outlined) сохранена как есть;
+///  - захардкоженные запасные пропорции (видео-набор '16:9/9:16/1:1'
+///    и ImageGenMode.aspectRatios) удалены из [_availableAspectRatios]
+///    и [_catalogAspectRatios]: пустой каталог — честное отсутствие
+///    данных и доступная ручная настройка («Указать параметры
+///    вручную» / кнопка «Параметры»).
 ///
 /// L7-fix-runtests (лог CI run 47948103325, шаг Run tests): область
 /// чипсов первоначально строилась на SingleChildScrollView — и в
@@ -245,6 +267,12 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
   String? _selectedResolution;
   String? _selectedQuality;
 
+  /// L10-chip-summary: полный список пресетов раскрыт?
+  /// false (по умолчанию) — показывается строка сводки
+  /// [тип][выбранные значения][▲/▼], поле ввода свободно.
+  /// Переключение НЕ меняет выбор и не трогает фокус поля.
+  bool _chipsExpanded = false;
+
   /// Локальная копия сохранённого override параметров: чипсы обновляются
   /// сразу после сохранения, не дожидаясь пересборки контроллера модели.
   ModelParameters? _override;
@@ -347,13 +375,17 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
         widget.capabilities.params?.aspectRatios ?? const <String>[];
     if (fromCaps.isNotEmpty) return fromCaps;
     final cfg = widget.config;
+    // Каталог-производные конфиги (ChatScreen кладёт сюда только
+    // каталожные списки).
     if (cfg is ImageGenModelConfig && cfg.availableAspectRatios.isNotEmpty) {
       return cfg.availableAspectRatios;
     }
-    if (_isVideoMode) {
-      return const <String>['16:9', '9:16', '1:1'];
-    }
-    return <String>[for (final r in ImageGenMode.aspectRatios) r.id];
+    // L10-chip-summary: захардкоженные запасные наборы пропорций
+    // (видео '16:9/9:16/1:1' и ImageGenMode.aspectRatios) удалены —
+    // каталог источник правды; пустой список = честное отсутствие
+    // данных каталога (сводка без выдуманных пресетов + ручная
+    // настройка).
+    return const <String>[];
   }
 
   /// Длительности для чипсов панели (M2-flow; M3): дискретный список
@@ -534,6 +566,12 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
   ///
   /// M3: база — ЧИСТЫЙ каталог ([_pureCatalogParams]), а не merged,
   /// урезанный/обогащенный сохранённым override.
+  ///
+  /// L10-chip-summary: захардкоженные фоллбэки (видео '16:9/9:16/1:1',
+  /// ImageGenMode.aspectRatios) удалены и из листа: пустой каталог —
+  /// честное отсутствие данных («Нет в каталоге модели — свободный
+  /// ввод»), а не выдуманный пресет. Каталог-производный конфиг
+  /// (ChatScreen кладёт сюда только каталожные списки) сохранён.
   List<String> _catalogAspectRatios() {
     final params = _pureCatalogParams;
     final fromCaps = params?.aspectRatios ?? const <String>[];
@@ -545,10 +583,7 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
     if (cfg is ImageGenModelConfig && cfg.availableAspectRatios.isNotEmpty) {
       return cfg.availableAspectRatios;
     }
-    if (_isVideoMode) {
-      return const <String>['16:9', '9:16', '1:1'];
-    }
-    return <String>[for (final r in ImageGenMode.aspectRatios) r.id];
+    return const <String>[];
   }
 
   static List<String> _mergeUniqueStr(
@@ -1009,7 +1044,7 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
         seed: res.seed,
         clearNulls: true,
       );
-      // M1: seed уходит в ChatScreen тем же механизмом, что duration.
+      // M1: seed уходит в ChatScreen тем же механизмом, что и duration.
       widget.onSeedChanged?.call(res.seed);
     });
   }
@@ -1469,9 +1504,13 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
     );
   }
 
-  /// Композитор медиа-генерации (изображение/видео): чипсы параметров
-  /// из каталога модели, скрепка референсов (только по каталогу),
-  /// полоса миниатюр референсов, поле промпта, голосовой ввод и отправка.
+  /// Композитор медиа-генерации (изображение/видео).
+  ///
+  /// L10-chip-summary: постоянная строка сводки
+  /// «[Видео/Изображение] [выбранные значения] [▲/▼]»
+  /// ([_summaryRow]); полный список пресетов — только по стрелочке
+  /// ([_expandedChipsWrap] внутри L7-капа высоты). Раскрытие/
+  /// сворачивание не меняет выбор, текст и фокус поля.
   ///
   /// L7-composer-chips-icons: область чипсов внутри капа высоты с
   /// вертикальной прокруткой; при наборе текста (фокус поля) область
@@ -1491,6 +1530,11 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
         final qualities = _availableQualities();
         final hasSpec =
             _override != null || widget.capabilities.params != null;
+        // L10: есть ли вообще какие-то каталожные пресеты для чипсов.
+        final hasSelectableChips = ratios.isNotEmpty ||
+            (isVideo && durations.isNotEmpty) ||
+            resolutions.isNotEmpty ||
+            qualities.isNotEmpty;
 
         // L7: кап области чипсов. При фокусе поля (набор текста,
         // клавиатура открыта) панель сворачивается сильнее — чипсы
@@ -1523,157 +1567,47 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  // L7-composer-chips-icons: область чипсов внутри капа
-                  // высоты, с вертикальной прокруткой: лишние чипсы
-                  // уходят за край и листаются пальцем (свайп
-                  // вверх/вниз); при наборе текста область сильнее
-                  // сворачивается, прокрутка НЕ снимает фокус и не
-                  // убирает клавиатуру.
-                  _cappedChips(
+                  // L10-chip-summary: постоянная строка сводки
+                  // «[Видео/Изображение] [выбранные значения] [▲/▼]».
+                  // Сворачивает полный список пресетов и освобождает
+                  // поле ввода; выбор значений при toggle не меняется.
+                  if (hasSelectableChips)
+                    _summaryRow(
+                      p,
+                      isVideo: isVideo,
+                      hasSelectableChips: hasSelectableChips,
+                    ),
+                  // L10: полный список пресетов — только по стрелочке
+                  // (L7: внутри капа высоты с вертикальной прокруткой;
+                  // при наборе текста область сильнее сворачивается,
+                  // прокрутка НЕ снимает фокус).
+                  if (hasSelectableChips && _chipsExpanded)
+                    _cappedChips(
+                      _expandedChipsWrap(
+                        p,
+                        isVideo: isVideo,
+                        ratios: ratios,
+                        durations: durations,
+                        resolutions: resolutions,
+                        qualities: qualities,
+                        hasSpec: hasSpec,
+                      ),
+                      areaKey: 'l7_chips_area',
+                      scrollKey: 'l7_chips_scroll',
+                      cap: chipsCap,
+                    ),
+                  // L10/T-EMPTY: каталожных пресетов нет — никаких
+                  // выдуманных пропорций/длительностей; честное
+                  // отсутствие данных и доступная ручная настройка.
+                  if (!hasSelectableChips)
                     Wrap(
                       spacing: 6,
                       runSpacing: 6,
                       crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 10,
-                            vertical: 5,
-                          ),
-                          decoration: BoxDecoration(
-                            color: p.accent.withValues(alpha: 0.14),
-                            borderRadius: BorderRadius.circular(14),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                isVideo
-                                    ? Icons.videocam_rounded
-                                    : Icons.image_rounded,
-                                // L7: иконка заголовка «Видео»/«Изображение»
-                                // увеличена 15 -> 18.
-                                size: 18,
-                                color: p.accent,
-                              ),
-                              const SizedBox(width: 5),
-                              Text(
-                                isVideo ? 'Видео' : 'Изображение',
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w700,
-                                  color: p.accent,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                        for (final ratio in ratios)
-                          _paramChip(
-                            p: p,
-                            icon: Icons.crop_rounded,
-                            label: ratio,
-                            selected: _selectedRatio == ratio,
-                            onTap: widget.streaming
-                                ? null
-                                : () {
-                                    HapticFeedback.selectionClick();
-                                    setState(() => _selectedRatio = ratio);
-                                    ActiveModelController
-                                        .updateSelectedMediaParams(
-                                      aspectRatio: ratio,
-                                    );
-                                    widget.onAspectRatioChanged?.call(ratio);
-                                  },
-                          ),
-                        if (isVideo && durations.isNotEmpty)
-                          for (final sec in durations)
-                            _paramChip(
-                              p: p,
-                              icon: Icons.timer_outlined,
-                              label: '${sec}с',
-                              selected: _selectedDuration == sec,
-                              onTap: widget.streaming
-                                  ? null
-                                  : () {
-                                      HapticFeedback.selectionClick();
-                                      setState(() =>
-                                          _selectedDuration = sec);
-                                      ActiveModelController
-                                          .updateSelectedMediaParams(
-                                        duration: sec,
-                                      );
-                                      widget.onDurationChanged?.call(sec);
-                                    },
-                            ),
-                        if (resolutions.isNotEmpty)
-                          for (final res in resolutions)
-                            _paramChip(
-                              p: p,
-                              icon: Icons.high_quality_outlined,
-                              label: res,
-                              selected: _selectedResolution == res,
-                              onTap: widget.streaming
-                                  ? null
-                                  : () {
-                                      HapticFeedback.selectionClick();
-                                      setState(
-                                          () => _selectedResolution = res);
-                                      ActiveModelController
-                                          .updateSelectedMediaParams(
-                                        resolution: res,
-                                      );
-                                      widget.onResolutionChanged?.call(res);
-                                    },
-                            ),
-                        if (qualities.isNotEmpty)
-                          for (final q in qualities)
-                            _paramChip(
-                              p: p,
-                              icon: Icons.auto_awesome_outlined,
-                              label: q,
-                              selected: _selectedQuality == q,
-                              onTap: widget.streaming
-                                  ? null
-                                  : () {
-                                      HapticFeedback.selectionClick();
-                                      setState(() => _selectedQuality = q);
-                                      ActiveModelController
-                                          .updateSelectedMediaParams(
-                                        quality: q,
-                                      );
-                                      widget.onQualityChanged?.call(q);
-                                    },
-                            ),
-                        if (!hasSpec)
-                          ActionChip(
-                            visualDensity: VisualDensity.compact,
-                            avatar: Icon(
-                              Icons.tune_rounded,
-                              size: 15,
-                              color: p.accent,
-                            ),
-                            label: Text(
-                              'Указать параметры вручную',
-                              style: TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
-                                color: p.accent,
-                              ),
-                            ),
-                            backgroundColor:
-                                p.accent.withValues(alpha: 0.10),
-                            side: BorderSide(
-                              color: p.accent.withValues(alpha: 0.35),
-                            ),
-                            onPressed: _openManualParamsDialog,
-                          ),
+                        if (!hasSpec) _manualParamsChip(p),
                       ],
                     ),
-                    areaKey: 'l7_chips_area',
-                    scrollKey: 'l7_chips_scroll',
-                    cap: chipsCap,
-                  ),
                   const SizedBox(height: 6),
                   // G2-media-references: полоса миниатюр референсов со
                   // счётчиком «N / max» над полем ввода — только когда
@@ -1823,6 +1757,283 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
     );
   }
 
+  /// L10-chip-summary: постоянная строка сводки — сначала заголовок
+  /// типа («Видео»/«Изображение»), затем фактические выбранные значения
+  /// (показываются только в свёрнутом состоянии: в раскрытом полный
+  /// список пресетов сам показывает все значения) и в конце
+  /// кнопка-стрелочка раскрытия/сворачивания.
+  ///
+  /// Строка строится на [Wrap] (а не на Row): на узких экранах
+  /// сводка переносится на второй ряд без overflow (L10-CHIPS-T-NARROW).
+  Widget _summaryRow(
+    Palette p, {
+    required bool isVideo,
+    required bool hasSelectableChips,
+  }) {
+    final items = <Widget>[
+      Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+        decoration: BoxDecoration(
+          color: p.accent.withValues(alpha: 0.14),
+          borderRadius: BorderRadius.circular(14),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              isVideo ? Icons.videocam_rounded : Icons.image_rounded,
+              // L10: иконка заголовка «Видео»/«Изображение»
+              // увеличена 18 -> 20.
+              size: 20,
+              color: p.accent,
+            ),
+            const SizedBox(width: 5),
+            Text(
+              isVideo ? 'Видео' : 'Изображение',
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+                color: p.accent,
+              ),
+            ),
+          ],
+        ),
+      ),
+    ];
+    if (!_chipsExpanded) {
+      // Сводка отражает ФАКТИЧЕСКИЕ выбранные значения; они же уходят
+      // в запрос (ActiveModelController.selected*) и не меняются при
+      // toggle.
+      if (_selectedRatio.trim().isNotEmpty) {
+        items.add(_summaryValueChip(
+          p,
+          icon: Icons.aspect_ratio,
+          label: _selectedRatio.trim(),
+        ));
+      }
+      if (isVideo && _selectedDuration != null) {
+        items.add(_summaryValueChip(
+          p,
+          // Иконка длительности (будильник) — сохранена как есть.
+          icon: Icons.timer_outlined,
+          label: '${_selectedDuration}с',
+        ));
+      }
+      if (_selectedResolution != null && _selectedResolution!.trim().isNotEmpty) {
+        items.add(_summaryValueChip(
+          p,
+          icon: Icons.hd,
+          label: _selectedResolution!.trim(),
+        ));
+      }
+      if (_selectedQuality != null && _selectedQuality!.trim().isNotEmpty) {
+        items.add(_summaryValueChip(
+          p,
+          icon: Icons.star_outline,
+          label: _selectedQuality!.trim(),
+        ));
+      }
+    }
+    if (hasSelectableChips) {
+      items.add(
+        Semantics(
+          button: true,
+          label: _chipsExpanded
+              ? 'Свернуть список параметров'
+              : 'Показать все параметры',
+          child: IconButton(
+            key: const ValueKey('l10_chips_toggle'),
+            tooltip: _chipsExpanded
+                ? 'Свернуть параметры'
+                : 'Показать все параметры',
+            visualDensity: VisualDensity.compact,
+            padding: EdgeInsets.zero,
+            constraints:
+                const BoxConstraints(minWidth: 34, minHeight: 34),
+            iconSize: 24,
+            icon: Icon(
+              _chipsExpanded
+                  ? Icons.keyboard_arrow_up
+                  : Icons.keyboard_arrow_down,
+              size: 24,
+              color: p.muted,
+            ),
+            onPressed: () =>
+                setState(() => _chipsExpanded = !_chipsExpanded),
+          ),
+        ),
+      );
+    }
+    return Wrap(
+      key: const ValueKey('l10_summary_row'),
+      spacing: 6,
+      runSpacing: 6,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: items,
+    );
+  }
+
+  /// L10: значение в строке сводки. Тап раскрывает полный список
+  /// пресетов (пользователи привыкли, что параметры «в самом чипе»).
+  Widget _summaryValueChip(Palette p, {required IconData icon, required String label}) {
+    return InkWell(
+      borderRadius: BorderRadius.circular(14),
+      onTap: _chipsExpanded
+          ? null
+          : () => setState(() => _chipsExpanded = true),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+        decoration: BoxDecoration(
+          color: p.accent.withValues(alpha: 0.10),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: p.accent.withValues(alpha: 0.35)),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 19, color: p.accent),
+            const SizedBox(width: 4),
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+                color: p.accent,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// L10: полный список пресетов в раскрытом состоянии (заголовок типа
+  /// теперь в строке сводки — без дублей). Все значения ТОЛЬКО из
+  /// каталога: что дал каталог, то и показываем.
+  Widget _expandedChipsWrap(
+    Palette p, {
+    required bool isVideo,
+    required List<String> ratios,
+    required List<int> durations,
+    required List<String> resolutions,
+    required List<String> qualities,
+    required bool hasSpec,
+  }) {
+    return Wrap(
+      spacing: 6,
+      runSpacing: 6,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        for (final ratio in ratios)
+          _paramChip(
+            p: p,
+            icon: Icons.aspect_ratio,
+            label: ratio,
+            selected: _selectedRatio == ratio,
+            onTap: widget.streaming
+                ? null
+                : () {
+                    HapticFeedback.selectionClick();
+                    setState(() => _selectedRatio = ratio);
+                    ActiveModelController
+                        .updateSelectedMediaParams(
+                      aspectRatio: ratio,
+                    );
+                    widget.onAspectRatioChanged?.call(ratio);
+                  },
+          ),
+        if (isVideo && durations.isNotEmpty)
+          for (final sec in durations)
+            _paramChip(
+              p: p,
+              icon: Icons.timer_outlined,
+              label: '${sec}с',
+              selected: _selectedDuration == sec,
+              onTap: widget.streaming
+                  ? null
+                  : () {
+                      HapticFeedback.selectionClick();
+                      setState(() =>
+                          _selectedDuration = sec);
+                      ActiveModelController
+                          .updateSelectedMediaParams(
+                        duration: sec,
+                      );
+                      widget.onDurationChanged?.call(sec);
+                    },
+            ),
+        if (resolutions.isNotEmpty)
+          for (final res in resolutions)
+            _paramChip(
+              p: p,
+              icon: Icons.hd,
+              label: res,
+              selected: _selectedResolution == res,
+              onTap: widget.streaming
+                  ? null
+                  : () {
+                      HapticFeedback.selectionClick();
+                      setState(
+                          () => _selectedResolution = res);
+                      ActiveModelController
+                          .updateSelectedMediaParams(
+                        resolution: res,
+                      );
+                      widget.onResolutionChanged?.call(res);
+                    },
+            ),
+        if (qualities.isNotEmpty)
+          for (final q in qualities)
+            _paramChip(
+              p: p,
+              icon: Icons.star_outline,
+              label: q,
+              selected: _selectedQuality == q,
+              onTap: widget.streaming
+                  ? null
+                  : () {
+                      HapticFeedback.selectionClick();
+                      setState(() => _selectedQuality = q);
+                      ActiveModelController
+                          .updateSelectedMediaParams(
+                        quality: q,
+                      );
+                      widget.onQualityChanged?.call(q);
+                    },
+            ),
+        if (!hasSpec) _manualParamsChip(p),
+      ],
+    );
+  }
+
+  /// «Указать параметры вручную» — чип ручной настройки, показывается,
+  /// когда у модели нет параметров каталога (честное отсутствие данных
+  /// вместо выдуманных пресетов). Кнопка «Параметры» в нижнем ряду
+  /// открывает тот же лист всегда.
+  Widget _manualParamsChip(Palette p) {
+    return ActionChip(
+      visualDensity: VisualDensity.compact,
+      avatar: Icon(
+        Icons.tune_rounded,
+        size: 17,
+        color: p.accent,
+      ),
+      label: Text(
+        'Указать параметры вручную',
+        style: TextStyle(
+          fontSize: 12,
+          fontWeight: FontWeight.w600,
+          color: p.accent,
+        ),
+      ),
+      backgroundColor: p.accent.withValues(alpha: 0.10),
+      side: BorderSide(
+        color: p.accent.withValues(alpha: 0.35),
+      ),
+      onPressed: _openManualParamsDialog,
+    );
+  }
+
   /// Полоса миниатюр референсов со счётчиком лимита «N / max».
   /// Удаление каждого вложения — кнопкой в углу миниатюры
   /// (делегирует в [AdaptiveChatInputBar.onRemoveMediaAttachment]).
@@ -1880,7 +2091,9 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
           mainAxisSize: MainAxisSize.min,
           children: [
             // L7: значки параметров в чипсах увеличены 14 -> 17.
-            Icon(icon, size: 17, color: fg),
+            // L10: ещё больше (17 -> 19) и яснее
+            // (aspect_ratio / timer_outlined / hd / star).
+            Icon(icon, size: 19, color: fg),
             const SizedBox(width: 4),
             Text(
               label,

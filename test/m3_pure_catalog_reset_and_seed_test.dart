@@ -113,6 +113,13 @@ Future<void> _tapReset(WidgetTester tester) async {
   await tester.pumpAndSettle();
 }
 
+/// L10-chip-summary: чипсы панели по умолчанию свёрнуты в строку
+/// сводки — перед проверкой чипсов панели список раскрывается.
+Future<void> _expandPanelChips(WidgetTester tester) async {
+  await tester.tap(find.byKey(const ValueKey('l10_chips_toggle')));
+  await tester.pumpAndSettle();
+}
+
 void main() {
   setUpAll(() {
     TestWidgetsFlutterBinding.ensureInitialized();
@@ -175,6 +182,8 @@ void main() {
     expect(saved!.durations?.discrete, const <int>[4]);
     // Выбранная длительность — 4.
     expect(ActiveModelController.selectedDuration, 4);
+    // L10: чипсы панели свёрнуты в строку сводки — раскрываем список.
+    await _expandPanelChips(tester);
     // На панели остались ВСЕ чипсы каталога, '4с' — выбран.
     expect(find.text('4с'), findsOneWidget);
     expect(find.text('8с'), findsOneWidget);

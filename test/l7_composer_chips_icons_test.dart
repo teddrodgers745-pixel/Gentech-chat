@@ -7,9 +7,13 @@
 //    прокрутка чипсов НЕ снимает фокус (клавиатура остаётся открытой);
 //    A2-12-chips-typing-rows: свёрнутая область — минимум 2 полных
 //    ряда чипсов (>= 64), а не узкая полоска в один ряд;
-//  - L7-T-ICONS: значки в чипсах = 17 (было 14), иконка заголовка
-//    «Видео» = 18 (было 15), иконка в кружке pending-карточки = 24
-//    (было 18).
+//  - L7-T-ICONS: значки в чипсах больше прежних (L10: 19, было 14),
+//    иконка заголовка «Видео» больше прежних (L10: 20, было 15),
+//    иконка в кружке pending-карточки = 24 (было 18).
+//
+// L10-chip-summary: полный список пресетов по умолчанию свёрнут в
+// строку сводки — перед проверками капа/иконок список раскрывается
+// стрелочкой (ValueKey('l10_chips_toggle')).
 //
 // Тест использует относительные импорты в lib/ — внутренние импорты
 // lib-файлов тоже относительные, цепочка разрешается без имени пакета.
@@ -30,6 +34,7 @@ import '../lib/widgets/message_view.dart';
 final Key _panelKey = const ValueKey('l7_composer_panel');
 final Key _areaKey = const ValueKey('l7_chips_area');
 final Key _scrollKey = const ValueKey('l7_chips_scroll');
+final Key _toggleKey = const ValueKey('l10_chips_toggle');
 
 /// Видео-модель с ОЧЕНЬ многими чипсами (пропорции + длительности +
 /// разрешения + качества) — как Seedance/видео-модели каталога.
@@ -81,6 +86,13 @@ void _narrowViewport(WidgetTester tester) {
   addTearDown(tester.view.reset);
 }
 
+/// L10-chip-summary: список пресетов свёрнут в строку сводки —
+/// раскрываем стрелочкой перед проверками области чипсов.
+Future<void> _expandChips(WidgetTester tester) async {
+  await tester.tap(find.byKey(_toggleKey));
+  await tester.pumpAndSettle();
+}
+
 double _areaHeight(WidgetTester tester) =>
     tester.getSize(find.byKey(_areaKey)).height;
 
@@ -114,6 +126,9 @@ void main() {
     await tester.pumpWidget(_barHost(_videoCapsWithManyChips()));
     await tester.pumpAndSettle();
 
+    // L10: полный список пресетов свёрнут — раскрываем.
+    await _expandChips(tester);
+
     // Панель (поле + чипсы + кнопки) не выше капа.
     expect(
       _panelHeight(tester),
@@ -135,6 +150,9 @@ void main() {
     _narrowViewport(tester);
     await tester.pumpWidget(_barHost(_videoCapsWithManyChips()));
     await tester.pumpAndSettle();
+
+    // L10: список пресетов свёрнут — раскрываем.
+    await _expandChips(tester);
 
     final beforeArea = _areaHeight(tester);
     final beforePanel = _panelHeight(tester);
@@ -181,17 +199,21 @@ void main() {
     await tester.pumpWidget(_barHost(_videoCapsWithManyChips()));
     await tester.pumpAndSettle();
 
-    // Значки пропорций (и остальных параметров) в чипсах: 17 (было 14).
-    final cropIcon = find.byWidgetPredicate(
-        (w) => w is Icon && w.icon == Icons.crop_rounded);
-    expect(cropIcon, findsWidgets);
-    expect(tester.widget<Icon>(cropIcon.first).size, 17);
+    // L10: полный список пресетов свёрнут — раскрываем.
+    await _expandChips(tester);
 
-    // Иконка слева от чипа «Видео»: 18 (было 15).
+    // Значки пропорций (и остальных параметров) в чипсах:
+    // L10 увеличил 17 -> 19 (изначально было 14).
+    final cropIcon = find.byWidgetPredicate(
+        (w) => w is Icon && w.icon == Icons.aspect_ratio);
+    expect(cropIcon, findsWidgets);
+    expect(tester.widget<Icon>(cropIcon.first).size, 19);
+
+    // Иконка слева от чипа «Видео»: L10 увеличил 18 -> 20 (было 15).
     final camIcon = find.byWidgetPredicate(
         (w) => w is Icon && w.icon == Icons.videocam_rounded);
     expect(camIcon, findsOneWidget);
-    expect(tester.widget<Icon>(camIcon).size, 18);
+    expect(tester.widget<Icon>(camIcon).size, 20);
 
     // Иконка в кружочке pending-карточки: 24 (было 18).
     final msg = ChatMessage(
