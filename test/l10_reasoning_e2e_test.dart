@@ -5,7 +5,6 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:gentech_chat/core/catalog/catalog_entry.dart';
 import 'package:gentech_chat/core/catalog/provider_catalog_service.dart';
 import 'package:gentech_chat/models/chat_message.dart';
 import 'package:gentech_chat/services/chat_service.dart';
@@ -351,7 +350,7 @@ void main() {
       connection,
     );
     expect(entry, isNotNull);
-    final e = entry!;
+    final e = entry;
     final levels = e.reasoning?.levels ?? const <String>[];
     expect(levels, isEmpty);
 

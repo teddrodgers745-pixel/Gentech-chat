@@ -1,11 +1,40 @@
-НЕДОСТАЮЩИЕ ФАЙЛЫ: нет
+НЕДОСТАЮЩИЕ ФАЙЛЫ: lib/screens/chat_screen.dart
 
-Причина разрыва (контракт RouterAI подтверждён живым пробником — reasoning:{effort}, message.reasoning/delta.reasoning, usage с reasoning_tokens):
-1) UI → Service: `_ChatScreenState._runCompletion` пропускал выбранный уровень через `ReasoningMapper.fromId(...).name`. Enum знает только off/low/medium/high/xhigh/max: уровень каталога `none` (и любое не-enum значение каталога) молча превращался в `off`, а `_buildReasoningPayload` трактует `off` как «блок reasoning не отправлять». То же в `_cycleReasoning` (`ReasoningMapper.fromId(next).id`): `none` сохранялся как `off`. Теперь уровень берётся ТОЛЬКО из `caps.reasoningLevels` в исходном написании (`ChatService.resolveReasoningEffort`: точное совпадение → default_effort каталога → первый уровень каталога; пустой список уровней → null), `none` не маппится в `off`, неподдерживаемый уровень не отправляется, mandatory/default обрабатываются существующим `_buildReasoningPayload`/пробами.
-2) State/Service: `_pacedStream` при наличии метаданных (usage/sources/tool*) отдавал ЦЕЛЫЙ исходный чанк, а затем ещё раз его reasoning и content (reasoning + content дублировались, если провайдер совмещал usage/sources с delta). Теперь метаданные идут отдельным пустым по content/reasoning чанком, reasoning — ровно один раз отдельным чанком, content — ровно один раз через pacer.
-3) Парсинг ответа: строгие `as String?` для content/reasoning_content заменены на безопасный `_reasoningFrom`: читает `reasoning_content`, затем `reasoning` (строка) или объект `content`/`text`; `null`/пустая строка/объект без текста дают пустой reasoning (никакого выдумывания по reasoning_tokens). RouterAI-форма запроса уже правильная (`reasoning: {effort}` при `_isRouterAi`), это покрыто тестом.
-4) Storage/Serialization: round-trip `ChatMessage.reasoning` проверен (toJson/fromJson сохраняет строку; старая история без поля читается пустой строкой) — изменений схемы не требуется; скрытые поля в экспорт не добавлялись.
+ПРИЧИНА ПАДЕНИЯ:
+Коммит d92ed25 в diff показывает, что `lib/screens/chat_screen.dart` был
+обрезан с 4464 строк до одной пустой строки. Файл в присланном блоке `КОД:`
+присутствует как ПУСТОЙ (`=== lib/screens/chat_screen.dart ===` без кода), а
+полный diff обрезан. Именно поэтому анализатор выдал каскад ошибок:
 
-Что изменено по слоям: `chat_service.dart` (резолв каталогового уровня, безопасный парсинг message/delta.reasoning, исправление `_pacedStream`, reasoning в ChatResult), `chat_screen.dart` (raw-уровень без none→off в `_runCompletion` и `_cycleReasoning`), новый `test/l10_reasoning_e2e_test.dart` (фикстуры из контракта RouterAI: reasoning-строка/null, SSE delta.reasoning + usage, round-trip, reasoning_tokens без текста, каталог без уровней).
+- `lib/main.dart:234` — `The name 'ChatScreen' isn't a class`;
+- `test/u1_chat_pinch_and_viewer_cancel_test.dart:146,412` — `ChatScreen` не определён;
+- `test/a2_8_image_fixes_test.dart:443,463` — `retryInterruptedSyncImage` не определена;
+- `test/f1_retry_resume_test.dart:279,307,386` — `resumePendingVideoJobsOnForeground`,
+  `cancelRestoreSubscription`, `handleRestoredJobEvent` не определены;
+- `test/i2_image_restore_chat_test.dart:238,269,301,322,346,369,370,469` —
+  `handleRestoredJobEvent`, `resumePendingJobById` не определены;
+- `test/l4_routerai_image_restore_test.dart:478,527,548,577,604` —
+  `restoreInterruptedSyncImages`, `kInterruptedImagePendingName`,
+  `resumePendingJobById` не определены;
+- `test/l6a_perchat_model_restore_test.dart:65,71,86,99` — `applyChatModel` не определена;
+- `test/v8_video_show_immediately_test.dart:405,419` — `handleRestoredJobEvent` не определена.
 
-Как проверить живым тестом: выбрать текстовую модель RouterAI с уровнями каталога, в капсуле «Мышление» выбрать High и отправить запрос — в POST /chat/completions должны уйти Authorization: Bearer выбранного подключения, model и `"reasoning":{"effort":"high"}`; в ответе стрима reasoning приходит из delta.reasoning, в чате и после перезапуска видна одна сворачиваемая секция «Размышления» с тем же текстом. Выбрать None — в теле уходит `"reasoning":{"effort":"none"}` (не исчезает); модель без уровней в каталоге — блок reasoning в тело не добавляется. CI: `flutter test --reporter expanded` (в т.ч. `test/l10_reasoning_e2e_test.dart`).
+Все перечисленные символы объявляются именно в `lib/screens/chat_screen.dart`
+(см. КАРТУ АРХИТЕКТУРЫ: стриминг чата живёт в `chat_screen.dart`, там же
+восстановление задач и `applyChatModel`). Без исходного содержимого файла
+восстановить 4464 строки продакшен-кода невозможно; заглушка сломала бы
+приложение и не прошла бы живые тесты. Нужен полный файл
+`lib/screens/chat_screen.dart` до коммита d92ed25 (или полный diff).
+
+ИСПРАВЛЕНО В ПРИСЛАННЫХ ФАЙЛАХ (по логу Analyze Code):
+1) `test/l10_reasoning_e2e_test.dart:354:20` — warning
+   `unnecessary_non_null_assertion`: `final e = entry!;` заменён на
+   `final e = entry;` (parseEntry в текущей ветке возвращает не-null).
+2) `test/l10_reasoning_e2e_test.dart:8:8` — `unnecessary_import`:
+   удалён дублирующий импорт `core/catalog/catalog_entry.dart`
+   (все используемые типы реэкспортируются `provider_catalog_service.dart`).
+3) `test/l10_audio_result_cost_test.dart:18:8` — `unnecessary_import`:
+   удалён неиспользуемый импорт `dart:async`.
+
+После возврата `lib/screens/chat_screen.dart` весь каскад ошибок CatScreen /
+функций восстановления исчезнет. Сами проверяемые тесты не ослаблены.

@@ -15,7 +15,6 @@
 // сетевые вызовы выполняются в зоне HttpOverrides.runWithHttpOverrides
 // с _RealHttpOverrides (базовая реализация dart:io). Продакшен не тронут.
 
-import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
