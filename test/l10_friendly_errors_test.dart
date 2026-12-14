@@ -288,29 +288,53 @@ void main() {
       'в карточке короткое сообщение и «Повторить» без технического дампа',
       (tester) async {
     const secret = 'pza_super_secret_token_1234567890';
-    _handler = (req) async {
-      if (req.method == 'POST' &&
-          req.url == RouterAiAuthService.routeraiTokenEndpoint) {
-        throw const SocketException(
-          "Failed host lookup: 'routerai.ru' (OS Error: Name or service "
-          "not known, errno = 7) token=$secret",
-        );
-      }
-      return const _StubReply(200, '{}');
-    };
 
-    final pkce = PkcePair.generate();
-    routerAiAuth.debugSeedPendingPkceForTest(
-      pkce,
-      'http://127.0.0.1:8080/auth/routerai/callback',
-    );
-    final ok = await routerAiAuth.handleCallbackUri(Uri.parse(
-      'http://127.0.0.1:8080/auth/routerai/callback'
-      '?code=one_time_old_code&state=${pkce.state}',
-    ));
-    expect(ok, isFalse);
+    // L10-friendly-errors-heal2: сетевая часть PKCE и чтение хранилища —
+    // реальные асинхронные операции (Dio/HttpClient + SharedPreferences).
+    // В fake-async зоне testWidgets их ожидание до pumpWidget не получает
+    // продвижения таймеров/событий и тест висел до 10-минутного тайм-аута
+    // (CI run 49355148855). Выполняем их в tester.runAsync (тот же приём,
+    // что в i1_image_job_persistence_test / g1 / r_media-тестах), затем
+    // обычный pumpWidget для проверки UI.
+    String msg = '';
+    String diag = '';
+    bool canRetry = false;
+    String debugRaw = '';
+    String debugErr = '';
 
-    final msg = routerAiAuth.errorMessage ?? '';
+    await tester.runAsync(() async {
+      _handler = (req) async {
+        if (req.method == 'POST' &&
+            req.url == RouterAiAuthService.routeraiTokenEndpoint) {
+          throw const SocketException(
+            "Failed host lookup: 'routerai.ru' (OS Error: Name or service "
+            "not known, errno = 7) token=$secret",
+          );
+        }
+        return const _StubReply(200, '{}');
+      };
+
+      final pkce = PkcePair.generate();
+      routerAiAuth.debugSeedPendingPkceForTest(
+        pkce,
+        'http://127.0.0.1:8080/auth/routerai/callback',
+      );
+      final ok = await routerAiAuth.handleCallbackUri(Uri.parse(
+        'http://127.0.0.1:8080/auth/routerai/callback'
+        '?code=one_time_old_code&state=${pkce.state}',
+      ));
+      expect(ok, isFalse);
+
+      msg = routerAiAuth.errorMessage ?? '';
+      diag = routerAiAuth.errorDiagnostic ?? '';
+      canRetry = routerAiAuth.canRetryError;
+
+      debugRaw =
+          await storage.getString(RouterAiAuthService.debugRawKey) ?? '';
+      debugErr =
+          await storage.getString(RouterAiAuthService.debugErrorKey) ?? '';
+    });
+
     expect(msg, contains('Не удалось подключиться'));
     expect(msg, contains('Проверьте интернет'));
     expect(msg, isNot(contains('DioException')));
@@ -318,19 +342,14 @@ void main() {
     expect(msg, isNot(contains('errno')));
     expect(msg, isNot(contains('routerai.ru')));
     expect(msg, isNot(contains(secret)));
-    expect(routerAiAuth.canRetryError, isTrue);
+    expect(canRetry, isTrue);
 
     // Диагностика редактируется: токен вычищен, технические детали — нет.
-    final diag = routerAiAuth.errorDiagnostic ?? '';
     expect(diag, isNot(contains(secret)));
     expect(diag, contains('routerai.ru'));
     expect(diag, contains('errno'));
 
     // Токен не сохраняется в отладочные ключи хранилища.
-    final debugRaw =
-        await storage.getString(RouterAiAuthService.debugRawKey) ?? '';
-    final debugErr =
-        await storage.getString(RouterAiAuthService.debugErrorKey) ?? '';
     expect(debugRaw, isNot(contains(secret)));
     expect(debugErr, isNot(contains(secret)));
 
