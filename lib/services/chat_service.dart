@@ -78,9 +78,12 @@ class StreamChunk {
 
 class ChatResult {
   final String text;
+
+  /// Текст рассуждений ответа (если провайдер его вернул).
+  final String reasoning;
   final Map<String, dynamic>? usage;
 
-  const ChatResult({this.text = '', this.usage});
+  const ChatResult({this.text = '', this.reasoning = '', this.usage});
 }
 
 class PickedFileRef {
@@ -568,10 +571,36 @@ class ChatService {
     sub = src.listen(
       (chunk) {
         if (out.isClosed) return;
-        if (chunk.toolName != null ||
+        // L10-reasoning-e2e: метаданные (usage/sources/инструменты)
+        // отдаются ОТДЕЛЬНЫМ пустым по content/reasoning чанком.
+        // Раньше при наличии метаданных наружу уходил ЦЕЛЫЙ chunk, а
+        // затем его reasoning и content добавлялись ещё раз — дубль
+        // reasoning/контента, когда провайдер совмещает usage/sources
+        // с delta. Текст теперь всегда идёт через pacer ровно один раз,
+        // reasoning — ровно один раз отдельным чанком.
+        final hasMeta = chunk.toolName != null ||
+            chunk.toolArgs != null ||
+            chunk.toolStatus != null ||
+            chunk.toolResult != null ||
+            chunk.toolJobId != null ||
+            chunk.toolProgress != null ||
+            chunk.toolMedia != null ||
             chunk.usage != null ||
-            chunk.sources.isNotEmpty) {
-          out.add(chunk);
+            chunk.sources.isNotEmpty;
+        if (hasMeta) {
+          out.add(StreamChunk(
+            '',
+            '',
+            toolName: chunk.toolName,
+            toolArgs: chunk.toolArgs,
+            toolStatus: chunk.toolStatus,
+            toolResult: chunk.toolResult,
+            toolJobId: chunk.toolJobId,
+            toolProgress: chunk.toolProgress,
+            toolMedia: chunk.toolMedia,
+            usage: chunk.usage,
+            sources: chunk.sources,
+          ));
         }
         if (chunk.reasoning.isNotEmpty) {
           out.add(StreamChunk('', chunk.reasoning));
@@ -625,7 +654,11 @@ class ChatService {
       holder: holder,
     ).toList();
     final res = holder.result;
-    return ChatResult(text: res?.content ?? '', usage: res?.usage);
+    return ChatResult(
+      text: res?.content ?? '',
+      reasoning: res?.reasoning ?? '',
+      usage: res?.usage,
+    );
   }
 
   Tool? _findTool(List<Tool> tools, String name) {
@@ -783,6 +816,24 @@ class ChatService {
     return t.isEmpty ? null : t;
   }
 
+  /// Текст рассуждений из message/delta: RouterAI присылает строку в
+  /// поле `reasoning` (или null), Polza/OpenAI-совместимые — в
+  /// `reasoning_content`; встречается также объект с `content`/`text`.
+  /// null, пустая строка и объект без текста НЕ превращаются в
+  /// выдуманный текст; результат сохраняется как пришёл (без trim).
+  static String _reasoningFrom(Map? source) {
+    if (source == null) return '';
+    final rc = source['reasoning_content'];
+    if (rc is String && rc.isNotEmpty) return rc;
+    final raw = source['reasoning'];
+    if (raw is String) return raw;
+    if (raw is Map) {
+      final t = raw['content'] ?? raw['text'];
+      if (t is String) return t;
+    }
+    return '';
+  }
+
   static String? _normalizeAspectRatio(Object? v) {
     final s = _plainString(v);
     if (s == null) return null;
@@ -803,7 +854,7 @@ class ChatService {
   /// Эффективный режим поиска с учётом возможностей модели:
   /// «нативный» у модели БЕЗ нативного поиска переводится в «провайдер» —
   /// серверный инструмент поиска даёт реальные источники и не даёт
-  /// модели выдумывать ссылки. Остальные режимы — как выбран.
+  /// модели выдумывать ссылки. Остальные режимы — как выбрано.
   ///
   /// L5-routerai-search-modes: то же правило применено к RouterAI —
   /// как в фиксе Polza. Модель без нативного поиска (например
@@ -822,6 +873,37 @@ class ChatService {
       }
     }
     return mode;
+  }
+
+  /// L10-reasoning-e2e: канонический уровень reasoning, выбранный ТОЛЬКО
+  /// из каталога активной модели. Возвращает значение каталога в его
+  /// исходном написании: `none` остаётся `none` (не превращается в
+  /// `off`), неизвестные enum-значения не теряются. Если сохранённый
+  /// уровень не входит в список модели, берётся default_effort каталога,
+  /// затем первый уровень каталога; пустой список уровней — null
+  /// (блок reasoning не отправляется и не выдумывается).
+  static String? resolveReasoningEffort({
+    required bool supported,
+    required List<String> levels,
+    String? savedLevel,
+    String defaultEffort = '',
+  }) {
+    if (!supported || levels.isEmpty) return null;
+    String? match(String? value) {
+      final v = (value ?? '').trim();
+      if (v.isEmpty) return null;
+      final low = v.toLowerCase();
+      for (final l in levels) {
+        final raw = l.trim();
+        if (raw.toLowerCase() == low) return raw;
+      }
+      return null;
+    }
+
+    final first = levels.first.trim();
+    return match(savedLevel) ??
+        match(defaultEffort) ??
+        (first.isEmpty ? null : first);
   }
 
   /// Payload размышлений: выбранный уровень уходит провайдеру КАК ЕСТЬ,
@@ -1502,16 +1584,7 @@ class ChatService {
             }
             final msg = (choices[0] as Map)['message'] as Map?;
             content = (msg?['content'] as String?) ?? '';
-            final rc = (msg?['reasoning_content'] as String?) ?? '';
-            var rs = '';
-            final rawReasoning = msg?['reasoning'];
-            if (rawReasoning is String) {
-              rs = rawReasoning;
-            } else if (rawReasoning is Map) {
-              final t = rawReasoning['content'] ?? rawReasoning['text'];
-              if (t is String) rs = t;
-            }
-            reasoning = rc.isNotEmpty ? rc : rs;
+            reasoning = _reasoningFrom(msg);
             calls = _parseToolCalls(msg?['tool_calls'] as List?);
             // R-MEDIA-1-chat-image: картинки диалоговой image-модели
             // приходят в message.images — часто при content: null.
@@ -1647,17 +1720,9 @@ class ChatService {
             deltaImages.addAll(_imagesFromList(rawImages));
           }
 
-          final c = (delta['content'] as String?) ?? '';
-          final rc = (delta['reasoning_content'] as String?) ?? '';
-          var rs = '';
-          final rawReasoning = delta['reasoning'];
-          if (rawReasoning is String) {
-            rs = rawReasoning;
-          } else if (rawReasoning is Map) {
-            final t = rawReasoning['content'] ?? rawReasoning['text'];
-            if (t is String) rs = t;
-          }
-          final r = rc.isNotEmpty ? rc : rs;
+          final rawContent = delta['content'];
+          final c = rawContent is String ? rawContent : '';
+          final r = _reasoningFrom(delta);
           if (c.isNotEmpty || r.isNotEmpty) {
             content += c;
             reasoning += r;
