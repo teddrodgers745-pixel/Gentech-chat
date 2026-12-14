@@ -167,12 +167,6 @@ class _FakeRequest implements HttpClientRequest {
   bool bufferOutput = true;
 
   @override
-  String get method_ => method;
-
-  @override
-  Uri get uri_ => uri;
-
-  @override
   HttpHeaders get headers => _headers;
 
   @override
