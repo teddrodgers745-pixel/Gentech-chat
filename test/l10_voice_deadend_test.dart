@@ -30,12 +30,23 @@
 //    настоящий I/O без runAsync не завершается; зонный override
 //    возвращает настоящий dart:io HttpClient (тот же приём, что в
 //    i2/f1-тестах). Проверяемые контракты не менялись.
+//
+// L10-voice-deadend-heal2 (лог CI run 49367645634, шаг 10 Run tests,
+// единственное падение — L10-VOICE-T-CATALOG: google_fonts пытался
+// скачать Literata-Regular с fonts.gstatic.com и бросил необработанное
+// исключение «Failed to load font ...» — в виджет-тестах
+// TestWidgetsFlutterBinding подменяет HTTP заглушкой 400, а этот набор
+// не запрещал runtime-fetching google_fonts, в отличие от g1/g2/
+// r_media-тестов). Фикс: GoogleFonts.config.allowRuntimeFetching = false
+// в main() — документированный способ тестировать google_fonts без
+// сети (шрифт тихо подменяется fallback'ом). Продакшен не менялся.
 
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:google_fonts/google_fonts.dart';
 
 import '../lib/core/catalog/catalog_entry.dart';
 import '../lib/core/catalog/parsing/routerai_parser.dart';
@@ -180,6 +191,14 @@ Future<List<GenerationEvent>> _generateSpeech({
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  // L10-voice-deadend-heal2: google_fonts в виджет-тестах НЕ должен
+  // ходить в сеть. TestWidgetsFlutterBinding подменяет HTTP заглушкой
+  // 400, и попытка загрузки Literata-Regular с fonts.gstatic.com
+  // бросала необработанное исключение «Failed to load font ...»,
+  // роняя L10-VOICE-T-CATALOG (тот же приём, что в g1/g2/r_media-
+  // тестах). Шрифт тихо подменяется fallback'ом.
+  GoogleFonts.config.allowRuntimeFetching = false;
 
   setUp(() {
     AudioSelectionStore.reset();

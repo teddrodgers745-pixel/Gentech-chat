@@ -1,44 +1,31 @@
 НЕДОСТАЮЩИЕ ФАЙЛЫ: нет
 
-# L10-voice-deadend-heal1 (CI run 49366793631, шаг 9 Analyze Code)
+L10-voice-deadend-heal2 (лог CI run 49367645634, шаг 10 Run tests):
+Упавшие тесты из лога:
+  - test/l10_voice_deadend_test.dart: L10-VOICE-T-CATALOG —
+    единственное падение прогона (+327 -1: Some tests failed).
+    Исключение: google_fonts «Failed to load font with url:
+    https://fonts.gstatic.com/... Literata-Regular ...».
 
-Упавшие проверки из лога (analyze: warning/error фатальны, info — нет,
-т.к. запуск с `--no-fatal-infos`):
+Причина: набор использует testWidgets (после heal1) и рендерит
+AdaptiveChatInputBar → TTS-композер → TextField со стилем
+fontStyle(settings.bodyFont). fontStyle обращается к google_fonts,
+который при включённом runtime-fetching пытается скачать шрифт по
+сети. В виджет-тестах TestWidgetsFlutterBinding подменяет HTTP
+заглушкой 400, загрузка падает необработанным исключением и валит
+текущий тест. В g1_video_player_test / g2_media_references_test /
+r_media_1_routerai_media_test это уже решено флагом
+GoogleFonts.config.allowRuntimeFetching = false.
 
-1. warning unused_element `_ttsVoices` — adaptive_chat_input_bar.dart:828
-2. warning unused_element `_ttsFormats` — adaptive_chat_input_bar.dart:832
-3. warning unused_element `_supportsVoiceClone` — adaptive_chat_input_bar.dart:836
-   Причина: три приватных члена объявлены, но `_buildTtsComposer` читал
-   `caps.voices/caps.formats/caps.supportsVoiceClone` напрямую.
-   Фикс: `_buildTtsComposer` использует `_ttsVoices()`, `_ttsFormats()`,
-   `_supportsVoiceClone` — хелперы возвращают те же значения из того же
-   `_audioCaps`, поведение не менялось.
+Фикс (только тест, минимальный): добавлен импорт
+package:google_fonts/google_fonts.dart и установка
+GoogleFonts.config.allowRuntimeFetching = false в main() сразу после
+TestWidgetsFlutterBinding.ensureInitialized() — документированный
+способ тестировать google_fonts без сети (шрифт тихо подменяется
+fallback'ом). Проверяемые контракты не менялись, продакшен-код
+(adaptive_chat_input_bar.dart и др.) не трогался.
 
-4. error undefined_identifier `tester` — test/l10_voice_deadend_test.dart
-   строки 185, 188, 193, 194, 254, 255, 264, 265, 291, 292, 357, 366,
-   372, 450, 451, 453, 454.
-   Причина: все 5 тестов используют виджет-API (`tester.pumpWidget/tap/
-   enterText`), но объявлены как `test(...)` — параметра `tester` у
-   `test` нет.
-   Фикс: переведены на `testWidgets`. Реальная работа (локальный
-   HttpServer, временные файлы, POST /audio/speech через
-   GenerationService) выполняется через `tester.runAsync` +
-   `HttpOverrides.runWithHttpOverrides(_RealHttpOverrides())`:
-   TestWidgetsFlutterBinding ставит глобальную 400-заглушку HTTP и
-   fake-async-зону, где настоящий I/O без runAsync не завершается;
-   зонный override возвращает настоящий dart:io HttpClient к локальному
-   серверу-двойнику (тот же приём, что в i2/f1-тестах).
-
-5. error undefined_identifier `AttachmentStrip` —
-   test/l10_voice_deadend_test.dart:372:53.
-   Фикс: добавлен импорт `../lib/widgets/attachment_strip.dart`.
-
-Не тронуто (info, сборку не роняет, `--no-fatal-infos`):
-- unnecessary_import catalog_entry.dart в chat_screen.dart;
-- deprecated withOpacity/opacity, prefer_const_constructors и прочие info.
-
-Проверяемые контракты не ослаблены: те же сценарии и ожидания
-(каталог → голос → ровно один POST с Bearer; ручной ввод ID при
-обязательном voice без списка; необязательный voice без поля voice;
-клонирование с input_references без voice; снимок выбора при повторе
-grok/eve).
+Проверка без локального Flutter: analyze в предыдущем прогоне зелёный
+(warning '_ttsVoices isn't referenced' отсутствует — метод используется
+в _buildTtsComposer); новый импорт google_fonts используется
+(GoogleFonts.config), unused_import не добавляется.
