@@ -22,6 +22,10 @@ final PolzaAuthService polzaAuth = PolzaAuthService();
 enum PolzaAuthStatus { unauthenticated, authenticating, authenticated, error }
 
 /// Профиль, баланс и лимиты авторизованного пользователя Polza AI.
+///
+/// L10-oauth-account-metrics: метрики (баланс, лимит, расход) — это
+/// данные текущего сетевого ответа, а не вечная истина. В хранилище
+/// сохраняется только профиль; метрики всегда перечитываются запросом.
 class PolzaAccountInfo {
   final String userId;
   final String email;
@@ -29,6 +33,10 @@ class PolzaAccountInfo {
   final double? balance;
   final String currency;
   final double? creditLimit;
+
+  /// Лимит_remaining из GET /v1/key: сколько осталось до лимита.
+  /// null означает, что сервер это поле не вернул (или лимит не задан).
+  final double? limitRemaining;
   final double? usedCredits;
   final int? rateLimitRpm;
   final DateTime updatedAt;
@@ -40,6 +48,7 @@ class PolzaAccountInfo {
     this.balance,
     this.currency = 'RUB',
     this.creditLimit,
+    this.limitRemaining,
     this.usedCredits,
     this.rateLimitRpm,
     required this.updatedAt,
@@ -47,49 +56,57 @@ class PolzaAccountInfo {
 
   double? get remainingLimit {
     final limit = creditLimit;
-    final used = usedCredits;
     if (limit == null) return null;
+    final remaining = limitRemaining;
+    if (remaining != null) return remaining;
+    final used = usedCredits;
     if (used == null) return limit;
-    return (limit - used).clamp(0.0, double.infinity);
+    return (limit - used).clamp(0.0, double.infinity).toDouble();
   }
 
+  /// L10-oauth-account-metrics: в кэш попадает только профиль.
+  /// Баланс/лимит/расход не сохраняются как «вечная истина» и не
+  /// переживают перезапуск или смену аккаунта.
   Map<String, dynamic> toJson() => <String, dynamic>{
         'userId': userId,
         'email': email,
-        'label': label,
-        'balance': balance,
-        'currency': currency,
-        'creditLimit': creditLimit,
-        'usedCredits': usedCredits,
-        'rateLimitRpm': rateLimitRpm,
+        'label': _safeLabel(label),
         'updatedAt': updatedAt.toIso8601String(),
       };
 
   factory PolzaAccountInfo.fromJson(Map<String, dynamic> json) {
+    // L10-oauth-account-metrics: старые кэши могли содержать баланс и
+    // лимит — игнорируем их: при чтении метрики всегда null, пока не
+    // придёт свежий ответ сервера.
+    final rawLabel = (json['label'] ?? '').toString();
     return PolzaAccountInfo(
       userId: (json['userId'] ?? '').toString(),
       email: (json['email'] ?? '').toString(),
-      label: (json['label'] ?? 'Polza AI Аккаунт').toString(),
-      balance: _toDouble(json['balance']),
-      currency: (json['currency'] ?? 'RUB').toString(),
-      creditLimit: _toDouble(json['creditLimit']),
-      usedCredits: _toDouble(json['usedCredits']),
-      rateLimitRpm: _toInt(json['rateLimitRpm']),
+      label: _safeLabel(rawLabel),
+      balance: null,
+      currency: 'RUB',
+      creditLimit: null,
+      limitRemaining: null,
+      usedCredits: null,
+      rateLimitRpm: null,
       updatedAt: DateTime.tryParse((json['updatedAt'] ?? '').toString()) ??
           DateTime.now(),
     );
   }
 
+  /// label из /v1/key — это маскированный ключ. Маскированную копию
+  /// ключа не храним и не показываем.
+  static String _safeLabel(String value) {
+    final v = value.trim();
+    if (v.isEmpty || v.startsWith('pza_') || v.startsWith('sk-')) {
+      return 'Polza AI Аккаунт';
+    }
+    return v;
+  }
+
   static double? _toDouble(Object? v) {
     if (v is num) return v.toDouble();
     if (v is String) return double.tryParse(v.trim().replaceAll(',', '.'));
-    return null;
-  }
-
-  static int? _toInt(Object? v) {
-    if (v is int) return v;
-    if (v is num) return v.toInt();
-    if (v is String) return int.tryParse(v.trim());
     return null;
   }
 }
@@ -212,6 +229,11 @@ class PolzaAuthService extends ChangeNotifier {
   FriendlyError? _lastError;
   bool _loadingBalance = false;
 
+  /// L10-oauth-account-metrics: версия аккаунта. Любая смена сессии
+  /// (вход, выход, сброс) увеличивает её, поэтому ответ старого запроса
+  /// не может перезаписать метрики нового аккаунта.
+  int _accountVersion = 0;
+
   PkcePair? _pendingPkce;
   String? _pendingRedirectUri;
   HttpServer? _loopbackServer;
@@ -235,7 +257,8 @@ class PolzaAuthService extends ChangeNotifier {
   String? get errorDiagnostic => _lastError?.diagnostic;
   bool get canRetryError => _lastError?.retryable ?? false;
 
-  /// Маскированное представление токена для показа в UI.
+  /// Маскированное представление токена (для служебных нужд; в UI
+  /// L10-oauth-account-metrics ключ больше не выводится).
   String get maskedToken {
     final t = _accessToken ?? '';
     if (t.isEmpty) return '';
@@ -262,16 +285,33 @@ class PolzaAuthService extends ChangeNotifier {
   /// Восстановление сессии при старте приложения.
   Future<void> load() async {
     try {
-      _accessToken = await _tokenStore.readAccessToken();
-      _account = await _tokenStore.readAccount();
+      final token = await _tokenStore.readAccessToken();
+      final cached = await _tokenStore.readAccount();
+      _accessToken = token;
 
-      if (_accessToken != null && _accessToken!.isNotEmpty) {
-        _status = PolzaAuthStatus.authenticated;
-        if (settings.apiKey.trim().isEmpty) applyToSettings();
+      if (token == null || token.isEmpty) {
+        _account = null;
+        _status = PolzaAuthStatus.unauthenticated;
+        await _tokenStore.clear();
         notifyListeners();
-        unawaited(refreshAccountStatus());
-        _syncCatalog(_accessToken!);
+        return;
       }
+
+      _account = cached;
+      _status = PolzaAuthStatus.authenticated;
+
+      // L10-oauth-account-metrics: перезаписываем старый кэш профилем
+      // без метрик — остатки баланса/лимита из прошлых версий удаляются.
+      if (_account != null) {
+        try {
+          await _tokenStore.saveAccount(_account!);
+        } catch (_) {}
+      }
+
+      if (settings.apiKey.trim().isEmpty) applyToSettings();
+      notifyListeners();
+      unawaited(refreshAccountStatus());
+      _syncCatalog(token);
     } catch (_) {
       _status = PolzaAuthStatus.unauthenticated;
     }
@@ -708,21 +748,26 @@ class PolzaAuthService extends ChangeNotifier {
     _isExchanging = false;
     await _stopLoopbackServer();
 
+    // L10-oauth-account-metrics: новый вход — новый аккаунт. Старые
+    // метрики не переносим, старые запросы обновления инвалидируем.
+    _accountVersion++;
+    _loadingBalance = false;
+
     _accessToken = accessToken;
     _status = PolzaAuthStatus.authenticated;
     _errorMessage = null;
     _lastError = null;
 
-    final prev = _account;
     _account = PolzaAccountInfo(
-      userId: userId.isNotEmpty ? userId : (prev?.userId ?? ''),
-      email: prev?.email ?? '',
-      label: prev?.label ?? 'Polza AI Аккаунт',
-      balance: prev?.balance,
-      currency: prev?.currency ?? 'RUB',
-      creditLimit: prev?.creditLimit,
-      usedCredits: prev?.usedCredits,
-      rateLimitRpm: prev?.rateLimitRpm,
+      userId: userId,
+      email: '',
+      label: 'Polza AI Аккаунт',
+      balance: null,
+      currency: 'RUB',
+      creditLimit: null,
+      limitRemaining: null,
+      usedCredits: null,
+      rateLimitRpm: null,
       updatedAt: DateTime.now(),
     );
 
@@ -767,6 +812,11 @@ class PolzaAuthService extends ChangeNotifier {
   /// 3) GET https://polza.ai/api/auth/userinfo — id/name/email пользователя.
   /// Неудача любого эндпоинта не роняет остальные (каждый в try/catch).
   ///
+  /// L10-oauth-account-metrics: отсутствие данных не считается нулём и не
+  /// трактуется как «без ограничений» — соответствующие поля остаются
+  /// null, а UI показывает «Недоступно». Баланс/лимит не переносятся из
+  /// предыдущего ответа и не сохраняются как вечная истина.
+  ///
   /// A6-oauth-live-refresh: метод ВСЕГДА идёт в сеть (никакого
   /// TTL-кэша внутри), флаг загрузки выставляется с notifyListeners()
   /// в начале и гарантированно снимается в finally; повторный вызов,
@@ -777,6 +827,7 @@ class PolzaAuthService extends ChangeNotifier {
     if (token == null || token.isEmpty) return;
     if (_loadingBalance) return;
 
+    final version = _accountVersion;
     _loadingBalance = true;
     notifyListeners();
 
@@ -787,12 +838,10 @@ class PolzaAuthService extends ChangeNotifier {
       };
 
       double? balance;
-      // `spentAmount` из /v2/balance — фоллбэк usedCredits, если ключ не
-      // сообщил свой расход (`usage` / `limit` + `limit_remaining`).
-      double? balanceSpent;
+      String currency = 'RUB';
       double? creditLimit;
+      double? limitRemaining;
       double? usedCredits;
-      bool keyUsageKnown = false;
       var email = _account?.email ?? '';
       var label = _account?.label ?? 'Polza AI Аккаунт';
       var userId = _account?.userId ?? '';
@@ -806,6 +855,7 @@ class PolzaAuthService extends ChangeNotifier {
             validateStatus: (s) => s != null && s < 500,
           ),
         );
+        if (_isStale(token, version)) return;
         if (res.statusCode == 200 && res.data is Map) {
           final map = Map<String, dynamic>.from(res.data as Map);
           final root = map['data'] is Map
@@ -815,11 +865,13 @@ class PolzaAuthService extends ChangeNotifier {
           // Приоритет — `available` («сколько можно потратить»), фоллбэк —
           // полный кошелёк `amount`. Суммы приходят строками "1200.06000000".
           balance = _extractDouble(root, const <String>['available', 'amount']);
-          balanceSpent = _extractDouble(root, const <String>['spentAmount']);
+          final cur = (root['currency'] ?? '').toString().trim();
+          if (cur.isNotEmpty) currency = cur;
         }
       } catch (_) {
-        // Баланс недоступен — продолжаем с ключом и профилем.
+        // Баланс недоступен — поле остаётся null, продолжаем.
       }
+      if (_isStale(token, version)) return;
 
       // --- 2) Лимит и расход ключа: GET /api/v1/key (без обёртки data) ---
       try {
@@ -830,6 +882,7 @@ class PolzaAuthService extends ChangeNotifier {
             validateStatus: (s) => s != null && s < 500,
           ),
         );
+        if (_isStale(token, version)) return;
         if (res.statusCode == 200 && res.data is Map) {
           final map = Map<String, dynamic>.from(res.data as Map);
           final root = map['data'] is Map
@@ -837,31 +890,34 @@ class PolzaAuthService extends ChangeNotifier {
               : map;
 
           final limit = _extractDouble(root, const <String>['limit']);
-          final limitRemaining =
+          final remaining =
               _extractDouble(root, const <String>['limit_remaining']);
           final usage = _extractDouble(root, const <String>['usage']);
 
-          if (limit != null) creditLimit = limit;
-          if (limit != null && limitRemaining != null) {
-            // usedCredits = limit - limit_remaining, чтобы
-            // PolzaAccountInfo.remainingLimit вернул точный limit_remaining.
-            usedCredits = (limit - limitRemaining).clamp(0.0, double.infinity);
-            keyUsageKnown = true;
-          } else if (usage != null) {
-            usedCredits = usage;
-            keyUsageKnown = true;
+          // Документация: limit == null — лимит не задан. Не заменяем
+          // отсутствие лимита на «0» или «без ограничений».
+          if (limit != null) {
+            creditLimit = limit;
+            if (remaining != null) {
+              limitRemaining = remaining;
+              usedCredits =
+                  (limit - remaining).clamp(0.0, double.infinity).toDouble();
+            } else if (usage != null) {
+              usedCredits = usage;
+            }
           }
 
           if (userId.isEmpty) {
             final cuid = (root['creator_user_id'] ?? '').toString().trim();
             if (cuid.isNotEmpty) userId = cuid;
           }
-          final keyLabel = (root['label'] ?? '').toString().trim();
-          if (keyLabel.isNotEmpty) label = keyLabel;
+          // Поле `label` в /v1/key — маскированный ключ. Дополнительную
+          // копию ключа не сохраняем и не показываем.
         }
       } catch (_) {
-        // Данные ключа недоступны — продолжаем с профилем.
+        // Данные ключа недоступны — лимит остаётся null.
       }
+      if (_isStale(token, version)) return;
 
       // --- 3) Профиль пользователя: GET /api/auth/userinfo ---
       try {
@@ -872,6 +928,7 @@ class PolzaAuthService extends ChangeNotifier {
             validateStatus: (s) => s != null && s < 500,
           ),
         );
+        if (_isStale(token, version)) return;
         if (res.statusCode == 200 && res.data is Map) {
           final map = Map<String, dynamic>.from(res.data as Map);
           final root = map['data'] is Map
@@ -891,27 +948,35 @@ class PolzaAuthService extends ChangeNotifier {
         // Профиль недоступен (scopes не выданы / сеть) — не критично.
       }
 
-      // `spentAmount` из баланса используем только если ключ не сообщил расход.
-      if (!keyUsageKnown) usedCredits ??= balanceSpent;
+      if (_isStale(token, version)) return;
 
       final updated = PolzaAccountInfo(
         userId: userId,
         email: email,
         label: label,
-        balance: balance ?? _account?.balance,
-        currency: 'RUB',
-        creditLimit: creditLimit ?? _account?.creditLimit,
-        usedCredits: usedCredits ?? _account?.usedCredits,
-        rateLimitRpm: _account?.rateLimitRpm,
+        // L10-oauth-account-metrics: только значения текущего ответа.
+        balance: balance,
+        currency: currency,
+        creditLimit: creditLimit,
+        limitRemaining: limitRemaining,
+        usedCredits: usedCredits,
+        rateLimitRpm: null,
         updatedAt: DateTime.now(),
       );
       _account = updated;
-      await _tokenStore.saveAccount(updated);
+      try {
+        await _tokenStore.saveAccount(updated);
+      } catch (_) {}
     } finally {
-      _loadingBalance = false;
-      notifyListeners();
+      if (_accountVersion == version) {
+        _loadingBalance = false;
+        notifyListeners();
+      }
     }
   }
+
+  bool _isStale(String token, int version) =>
+      _accessToken != token || _accountVersion != version;
 
   static double? _extractDouble(Map<String, dynamic> map, List<String> keys) {
     for (final k in keys) {
@@ -926,7 +991,10 @@ class PolzaAuthService extends ChangeNotifier {
   /// Используется живыми тестами A2-2 (ключ в запросе == ключ сессии).
   @visibleForTesting
   void debugAuthenticatedSession(String token) {
+    _accountVersion++;
+    _loadingBalance = false;
     _accessToken = token;
+    _account = null;
     _status = PolzaAuthStatus.authenticated;
     _errorMessage = null;
     _lastError = null;
@@ -936,6 +1004,8 @@ class PolzaAuthService extends ChangeNotifier {
   /// A2-2: сброс сессии для изоляции тестов (без сетевых побочных эффектов).
   @visibleForTesting
   void debugResetSession() {
+    _accountVersion++;
+    _loadingBalance = false;
     _accessToken = null;
     _account = null;
     _errorMessage = null;
@@ -999,6 +1069,11 @@ class PolzaAuthService extends ChangeNotifier {
     _isExchanging = false;
     await _stopLoopbackServer();
 
+    // L10-oauth-account-metrics: смена аккаунта — инвалидируем запросы
+    // старого аккаунта и очищаем все сохранённые метрики/профиль.
+    _accountVersion++;
+    _loadingBalance = false;
+
     final oldToken = _accessToken;
     _accessToken = null;
     _account = null;
@@ -1006,6 +1081,9 @@ class PolzaAuthService extends ChangeNotifier {
     _lastError = null;
     _status = PolzaAuthStatus.unauthenticated;
     await _tokenStore.clear();
+    try {
+      await storage.setString(debugParsedKey, '');
+    } catch (_) {}
 
     if (oldToken != null &&
         oldToken.isNotEmpty &&

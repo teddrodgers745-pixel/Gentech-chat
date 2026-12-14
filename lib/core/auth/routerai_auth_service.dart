@@ -27,6 +27,10 @@ enum RouterAiAuthStatus {
 
 /// Минимальные сведения об аккаунте RouterAI: OAuth отдаёт только ключ,
 /// профиль хранит метку и время обновления.
+///
+/// L10-oauth-account-metrics: баланс/лимит RouterAI в REST-документации
+/// не документированы для OAuth-ключа, поэтому как вечная истина они
+/// здесь не хранятся; UI показывает «Недоступно».
 class RouterAiAccountInfo {
   final String userId;
   final String label;
@@ -137,6 +141,10 @@ class RouterAiAuthService extends ChangeNotifier {
   FriendlyError? _lastError;
   bool _loadingBalance = false;
 
+  /// L10-oauth-account-metrics: версия аккаунта для инвалидации
+  /// устаревших ответов при смене сессии/выходе.
+  int _accountVersion = 0;
+
   PkcePair? _pendingPkce;
   String? _pendingRedirectUri;
   HttpServer? _loopbackServer;
@@ -164,7 +172,8 @@ class RouterAiAuthService extends ChangeNotifier {
   String? get errorDiagnostic => _lastError?.diagnostic;
   bool get canRetryError => _lastError?.retryable ?? false;
 
-  /// Маскированное представление ключа для показа в UI.
+  /// Маскированное представление ключа (служебно; в UI L10 ключ не
+  /// выводится).
   String get maskedToken {
     final t = _accessToken ?? '';
     if (t.isEmpty) return '';
@@ -188,15 +197,26 @@ class RouterAiAuthService extends ChangeNotifier {
 
   /// Восстановление сессии при старте приложения.
   Future<void> load() async {
+    _accountVersion++;
+    _loadingBalance = false;
     try {
-      _accessToken = await _tokenStore.readAccessToken();
-      _account = await _tokenStore.readAccount();
-      if (_accessToken != null && _accessToken!.isNotEmpty) {
-        _status = RouterAiAuthStatus.authenticated;
-        if (settings.apiKey.trim().isEmpty) applyToSettings();
+      final token = await _tokenStore.readAccessToken();
+      final cached = await _tokenStore.readAccount();
+      _accessToken = token;
+
+      if (token == null || token.isEmpty) {
+        _account = null;
+        _status = RouterAiAuthStatus.unauthenticated;
+        await _tokenStore.clear();
         notifyListeners();
-        _syncCatalog(_accessToken!);
+        return;
       }
+
+      _account = cached;
+      _status = RouterAiAuthStatus.authenticated;
+      if (settings.apiKey.trim().isEmpty) applyToSettings();
+      notifyListeners();
+      _syncCatalog(token);
     } catch (_) {
       _status = RouterAiAuthStatus.unauthenticated;
     }
@@ -631,14 +651,19 @@ class RouterAiAuthService extends ChangeNotifier {
     _isExchanging = false;
     await _stopLoopbackServer();
 
+    // L10-oauth-account-metrics: новый вход — новый аккаунт; старые
+    // данные и запросы обновления не переносятся.
+    _accountVersion++;
+    _loadingBalance = false;
+
     _accessToken = accessToken;
     _status = RouterAiAuthStatus.authenticated;
     _errorMessage = null;
     _lastError = null;
 
     _account = RouterAiAccountInfo(
-      userId: userId.isNotEmpty ? userId : (_account?.userId ?? ''),
-      label: _account?.label ?? 'RouterAI Аккаунт',
+      userId: userId,
+      label: 'RouterAI Аккаунт',
       updatedAt: DateTime.now(),
     );
 
@@ -704,7 +729,18 @@ class RouterAiAuthService extends ChangeNotifier {
   /// (ChatService._round), а здесь дополнительно: если каталог всё же
   /// ответил 401/403 — токен протух (перевыпущен в личном кабинете),
   /// сессия закрывается сразу. Успешный ответ обновляет метку времени
-  /// аккаунта. Флаг загрузки выставляется с notifyListeners() в начале
+  /// аккаунта.
+  ///
+  /// L10-oauth-account-metrics: в живой документации RouterAI
+  /// (https://routerai.ru/llms-full.txt, guides/overview/oauth-pkce.md,
+  /// guides/overview/authentication.md, guides/overview/team-management.md)
+  /// нет REST-эндпоинта баланса/лимита для обычного OAuth-ключа. Баланс
+  /// описан только как MCP-инструмент get_balance сервера
+  /// https://routerai.ru/api/v1/mcp (guides/mcp/overview.md), а не как
+  /// REST GET. Поэтому эндпоинт не выдумывается, баланс/лимит остаются
+  /// «Недоступно», а каталог моделей обновляется независимо.
+  ///
+  /// Флаг загрузки выставляется с notifyListeners() в начале
   /// и гарантированно снимается в finally; повторный вызов, пока
   /// предыдущий не завершился, подавляется.
   Future<void> refreshAccountStatus() async {
@@ -712,6 +748,7 @@ class RouterAiAuthService extends ChangeNotifier {
     if (token == null || token.isEmpty) return;
     if (_loadingBalance) return;
 
+    final version = _accountVersion;
     _loadingBalance = true;
     notifyListeners();
 
@@ -726,6 +763,8 @@ class RouterAiAuthService extends ChangeNotifier {
           validateStatus: (s) => s != null && s < 500,
         ),
       );
+      if (_accountVersion != version || _accessToken != token) return;
+
       final status = res.statusCode ?? 0;
       if (status == 401 || status == 403) {
         debugPrint('[RouterAiAuth] refresh: ключ не принят (HTTP $status) '
@@ -740,13 +779,17 @@ class RouterAiAuthService extends ChangeNotifier {
           updatedAt: DateTime.now(),
         );
         _account = updated;
-        await _tokenStore.saveAccount(updated);
+        try {
+          await _tokenStore.saveAccount(updated);
+        } catch (_) {}
       }
     } catch (_) {
       // Сеть недоступна — сохраняем прежний профиль, ключ не трогаем.
     } finally {
-      _loadingBalance = false;
-      notifyListeners();
+      if (_accountVersion == version) {
+        _loadingBalance = false;
+        notifyListeners();
+      }
     }
   }
 
@@ -755,7 +798,10 @@ class RouterAiAuthService extends ChangeNotifier {
   /// Используется живыми тестами A2-2 (ключ в запросе == ключ сессии).
   @visibleForTesting
   void debugAuthenticatedSession(String token) {
+    _accountVersion++;
+    _loadingBalance = false;
     _accessToken = token;
+    _account = null;
     _status = RouterAiAuthStatus.authenticated;
     _errorMessage = null;
     _lastError = null;
@@ -765,6 +811,8 @@ class RouterAiAuthService extends ChangeNotifier {
   /// A2-2: сброс сессии для изоляции тестов (без сетевых побочных эффектов).
   @visibleForTesting
   void debugResetSession() {
+    _accountVersion++;
+    _loadingBalance = false;
     _accessToken = null;
     _account = null;
     _errorMessage = null;
@@ -828,6 +876,10 @@ class RouterAiAuthService extends ChangeNotifier {
     _isExchanging = false;
     await _stopLoopbackServer();
 
+    // L10-oauth-account-metrics: инвалидируем запросы старого аккаунта.
+    _accountVersion++;
+    _loadingBalance = false;
+
     final oldToken = _accessToken;
     _accessToken = null;
     _account = null;
@@ -835,6 +887,9 @@ class RouterAiAuthService extends ChangeNotifier {
     _lastError = null;
     _status = RouterAiAuthStatus.unauthenticated;
     await _tokenStore.clear();
+    try {
+      await storage.setString(debugParsedKey, '');
+    } catch (_) {}
 
     // Если в настройках лежал именно этот RouterAI-ключ — убираем его,
     // чтобы запросы не уходили с протухшим ключом.

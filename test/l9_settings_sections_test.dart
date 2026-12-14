@@ -3,25 +3,16 @@
 // L9-settings-sections: живой тест визуального разделения секций
 // настроек и полноты карточек OAuth (Polza / RouterAI).
 //
-// L9-T-SECTIONS: секции Polza и RouterAI имеют отдельные заголовки
-//                 и визуальное разделение (порядок + зазор при прокрутке).
-// L9-T-OAUTH-CARD: карточка RouterAI показывает имя провайдера, статус
-//                  и действия (вход/выход) — не пустой блок.
-// L9-T-ACTIONS-KEPT: действия авторизации сохранены — правка меняет
-//                    только отображение (кнопки включены и привязаны
-//                    к исходным обработчикам auth-сервисов).
+// L10-oauth-account-metrics обновил контракт UI: внешние заголовки
+// провайдеров, бейдж «OAuth 2.0 PKCE» и плитки «Статус»/«Ключ» удалены,
+// вместо них в обеих карточках показываются «Баланс» и «Лимит».
 //
-// L9-fix-runtests (лог CI run 48166696092, шаг 10 Run tests, строки
-// 147 и 159): оба падения — один и тот же хрупкий finder. В бою кнопки
-// входа создаются через FilledButton.icon, а он возвращает приватный
-// подкласс _FilledButtonWithIcon extends FilledButton (runtimeType
-// отличается). find.byType/find.widgetWithText сравнивают runtimeType
-// ТОЧНО и подклассы не матчат (док: "This does not do subclass tests"),
-// поэтому кнопка с надписью «Войти через ...» не находилась, хотя была
-// в дереве и работала. Поиск переведён на find.byWidgetPredicate
-// (`is FilledButton`) — он матчит и базовый класс, и подклассы.
-// Строгость проверок не снижена: по-прежнему требуется РОВНО одна
-// FilledButton с нужной надписью и ненулевым onPressed.
+// L9-T-SECTIONS: Polza и RouterAI — отдельные карточки с видимым
+//                 зазором, без внешних заголовков-дублей.
+// L9-T-OAUTH-CARD: карточка RouterAI показывает имя провайдера,
+//                  «Баланс»/«Лимит»/«Войдите» и действие входа.
+// L9-T-ACTIONS-KEPT: действия авторизации сохранены — правка меняет
+//                    только отображение.
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -82,91 +73,89 @@ void main() {
     await tester.pump(const Duration(milliseconds: 50));
   }
 
-  testWidgets('L9-T-SECTIONS: секции Polza и RouterAI имеют отдельные '
-      'заголовки и визуальное разделение', (tester) async {
+  testWidgets('L9-T-SECTIONS: Polza и RouterAI — отдельные карточки '
+      'с видимым зазором и без внешних заголовков', (tester) async {
     await pumpSettings(tester);
 
-    final polzaHeader =
-        find.byKey(const ValueKey<String>('settings_section_header_polza'));
-    final routeraiHeader =
-        find.byKey(const ValueKey<String>('settings_section_header_routerai'));
-    expect(polzaHeader, findsOneWidget,
-        reason: 'карточка Polza должна иметь собственный заголовок секции');
-    expect(routeraiHeader, findsOneWidget,
-        reason: 'карточка RouterAI должна иметь собственный заголовок секции');
+    final polzaCard = find.byKey(const ValueKey<String>('polza_auth_card'));
+    final routeraiCard =
+        find.byKey(const ValueKey<String>('routerai_auth_card'));
+    expect(polzaCard, findsOneWidget);
+    expect(routeraiCard, findsOneWidget);
 
-    // Заголовки идут в правильном порядке и разнесены по вертикали:
-    // секции не сливаются в одну сплошную карточку.
-    final polzaTop = tester.getTopLeft(polzaHeader).dy;
-    final routeraiTop = tester.getTopLeft(routeraiHeader).dy;
+    // L10-oauth-account-metrics: отдельных заголовков над OAuth больше нет.
+    expect(
+      find.byKey(const ValueKey<String>('settings_section_header_polza')),
+      findsNothing,
+      reason: 'внешний заголовок Polza над карточкой удалён',
+    );
+    expect(
+      find.byKey(const ValueKey<String>('settings_section_header_routerai')),
+      findsNothing,
+      reason: 'внешний заголовок RouterAI над карточкой удалён',
+    );
+    expect(find.text('POLZA AI'), findsNothing);
+    expect(find.text('ROUTERAI'), findsNothing);
+
+    // Карточки идут в правильном порядке и разнесены по вертикали.
+    final polzaTop = tester.getTopLeft(polzaCard).dy;
+    final routeraiTop = tester.getTopLeft(routeraiCard).dy;
     expect(polzaTop, lessThan(routeraiTop));
     expect(routeraiTop - polzaTop, greaterThan(120.0),
-        reason: 'между заголовками секций должен быть видимый зазор '
-            '(карточка + отступ)');
+        reason: 'между карточками секций должен быть видимый зазор');
 
-    // Прокрутка (acceptance: «Прокрутить») не разрушает разделение:
-    // после сдвига обе секции по-прежнему на месте, порядок сохранён.
+    // Прокрутка не разрушает разделение: обе карточки на месте.
     await scrollUp(tester, 120);
-    expect(polzaHeader, findsOneWidget);
-    expect(routeraiHeader, findsOneWidget);
-    expect(tester.getTopLeft(polzaHeader).dy,
-        lessThan(tester.getTopLeft(routeraiHeader).dy));
-
-    // Обе карточки подключений физически разделены: каждая — свой
-    // контейнер, а не общая поверхность.
-    expect(find.byKey(const ValueKey<String>('polza_auth_card')),
-        findsOneWidget);
-    expect(find.byKey(const ValueKey<String>('routerai_auth_card')),
-        findsOneWidget);
+    expect(polzaCard, findsOneWidget);
+    expect(routeraiCard, findsOneWidget);
+    expect(tester.getTopLeft(polzaCard).dy,
+        lessThan(tester.getTopLeft(routeraiCard).dy));
   });
 
-  testWidgets('L9-T-OAUTH-CARD: карточка RouterAI показывает имя, статус '
-      'и действия — не пустой блок', (tester) async {
+  testWidgets('L9-T-OAUTH-CARD: карточка RouterAI показывает имя, баланс, '
+      'лимит и действие — не пустой блок', (tester) async {
     await pumpSettings(tester);
 
     final card =
         find.byKey(const ValueKey<String>('routerai_auth_card'));
     expect(card, findsOneWidget);
 
-    // Имя провайдера.
+    // Имя провайдера сохранено ВНУТРИ карточки.
     expect(
-      find.descendant(
-        of: card,
-        matching: find.text('RouterAI'),
-      ),
+      find.descendant(of: card, matching: find.text('RouterAI')),
       findsOneWidget,
     );
 
-    // Статус: до входа карточка обязана явно показывать состояние.
+    // L10-oauth-account-metrics: баланс и лимит вместо статуса и ключа.
     expect(
-      find.descendant(
-        of: card,
-        matching: find.text('Не подключено'),
-      ),
+      find.descendant(of: card, matching: find.text('Баланс')),
       findsOneWidget,
-      reason: 'бейдж статуса должен быть виден и до входа',
     );
     expect(
-      find.descendant(
-        of: card,
-        matching: find.text('OAuth 2.0 PKCE'),
-      ),
+      find.descendant(of: card, matching: find.text('Лимит')),
       findsOneWidget,
+    );
+    expect(
+      find.descendant(of: card, matching: find.text('Войдите')),
+      findsNWidgets(2),
+      reason: 'до входа оба значения — «Войдите»',
     );
 
-    // Информационный ряд (статус + ключ) — карточка не выглядит бедной.
+    // Удалённые элементы больше не появляются.
+    expect(
+      find.descendant(of: card, matching: find.text('OAuth 2.0 PKCE')),
+      findsNothing,
+    );
     expect(
       find.descendant(of: card, matching: find.text('Статус')),
-      findsOneWidget,
+      findsNothing,
     );
     expect(
       find.descendant(of: card, matching: find.text('Ключ')),
-      findsOneWidget,
+      findsNothing,
     );
 
     // Действие входа доступно прямо из карточки.
-    // L9-fix-runtests: filledButtonWithText матчит и FilledButton,
-    // и подкласс _FilledButtonWithIcon, который создаёт FilledButton.icon.
     final loginButton = filledButtonWithText('Войти через RouterAI');
     expect(loginButton, findsOneWidget);
   });
@@ -176,8 +165,7 @@ void main() {
     await pumpSettings(tester);
 
     // Кнопки входа присутствуют, включены и остались привязанными
-    // к исходным обработчикам (мы не трогали логику авторизации —
-    // только отображение).
+    // к исходным обработчикам.
     final routeraiLogin = filledButtonWithText('Войти через RouterAI');
     expect(routeraiLogin, findsOneWidget);
     expect(tester.widget<FilledButton>(routeraiLogin).onPressed,

@@ -13,14 +13,15 @@ import 'connection_models_panel.dart';
 
 /// Карточка аккаунта Polza AI (OAuth 2.0 PKCE) — первая секция настроек.
 ///
-/// L9-settings-sections: карточке предшествует заголовок секции
-/// (uppercase-имя провайдера + разделительная линия), карточка всегда
-/// показывает имя провайдера и статус (Подключено / Не подключено).
+/// L10-oauth-account-metrics: отдельный заголовок «POLZA AI» над карточкой,
+/// бейдж «OAuth 2.0 PKCE» и плитки «Статус»/«Ключ» удалены. Имя провайдера
+/// живёт внутри карточки. Показываются только «Баланс» и «Лимит»:
+/// до входа — «Войдите», при неизвестных данных — «Недоступно».
 ///
 /// До входа: кнопка «Войти через Polza» (системный браузер + локальный
 /// loopback-перехват редиректа), состояние ожидания и ручной ввод
-/// кода/ключа. После входа: статус, email/имя, маскированный токен,
-/// баланс с обновлением, лимиты с прогресс-баром, «Пополнить» и «Выйти».
+/// кода/ключа. После входа: email, баланс и лимит с обновлением,
+/// «Пополнить» и «Выйти». Маскированный ключ в UI не выводится.
 ///
 /// Панель «Загрузить модели» рендерится снаружи, сразу под карточкой.
 class PolzaAuthSection extends StatefulWidget {
@@ -35,9 +36,12 @@ class PolzaAuthSection extends StatefulWidget {
 
 class _PolzaAuthSectionState extends State<PolzaAuthSection> {
   /// A6-oauth-live-refresh: каталог моделей обновляется значком обновления
-  /// вместе с балансом/ключом — нужен локальный флаг, чтобы спиннер
+  /// вместе с балансом/лимитом — нужен локальный флаг, чтобы спиннер
   /// показывался, пока идёт ЛЮБАЯ из двух параллельных операций.
   bool _refreshingCatalog = false;
+
+  static const String _signInValue = 'Войдите';
+  static const String _unavailableValue = 'Недоступно';
 
   @override
   void initState() {
@@ -50,36 +54,6 @@ class _PolzaAuthSectionState extends State<PolzaAuthSection> {
         unawaited(polzaAuth.refreshAccountStatus());
       }
     });
-  }
-
-  /// L9-settings-sections: заголовок секции подключения — uppercase
-  /// имя провайдера с иконкой и тонкой линией до края. Даёт визуальную
-  /// иерархию при прокрутке: секции Polza и RouterAI не сливаются.
-  /// L9-settings-sections-heal1: ключ по требованию живого теста
-  /// L9-T-SECTIONS (settings_section_header_polza) — раньше заголовок
-  /// был без ключа, и тест не находил ни один виджет.
-  Widget _sectionHeader(Palette p) {
-    return Padding(
-      key: const ValueKey<String>('settings_section_header_polza'),
-      padding: const EdgeInsets.only(bottom: 8),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.center,
-        children: [
-          Icon(Icons.bolt_rounded, size: 15, color: p.accent),
-          const SizedBox(width: 6),
-          const Text(
-            'POLZA AI',
-            style: TextStyle(
-              fontSize: 12,
-              fontWeight: FontWeight.w800,
-              letterSpacing: 1.2,
-            ),
-          ),
-          const SizedBox(width: 10),
-          Expanded(child: Container(height: 1, color: p.divider)),
-        ],
-      ),
-    );
   }
 
   Future<void> _manualCodeDialog(BuildContext context) async {
@@ -149,7 +123,7 @@ class _PolzaAuthSectionState extends State<PolzaAuthSection> {
     if (ok == true) await polzaAuth.logout();
   }
 
-  /// A6-oauth-live-refresh: значок обновления дергает И баланс/ключ
+  /// A6-oauth-live-refresh: значок обновления дергает И баланс/лимит
   /// (refreshAccountStatus: GET /v2/balance + GET /v1/key + userinfo),
   /// И каталог моделей (providerCatalog.sync(force: true) — с фиксом
   /// дедупликации это гарантированный сетевой запрос).
@@ -187,7 +161,6 @@ class _PolzaAuthSectionState extends State<PolzaAuthSection> {
           return Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              _sectionHeader(p),
               Container(
                 key: const ValueKey<String>('polza_auth_card'),
                 padding: const EdgeInsets.all(16),
@@ -255,6 +228,17 @@ class _PolzaAuthSectionState extends State<PolzaAuthSection> {
     );
   }
 
+  String _money(double value, String currency) {
+    final sym = switch (currency) {
+      'RUB' => '₽',
+      'USD' => r'$',
+      'EUR' => '€',
+      'CNY' => '¥',
+      _ => currency,
+    };
+    return '${value.toStringAsFixed(2)} $sym';
+  }
+
   Widget _buildUnsigned(BuildContext context, Palette p) {
     final busy = polzaAuth.isAuthenticating;
     final err = polzaAuth.errorMessage;
@@ -283,11 +267,7 @@ class _PolzaAuthSectionState extends State<PolzaAuthSection> {
                           color: p.text,
                         ),
                       ),
-                      // L9-settings-sections: карточка без входа —
-                      // это рабочее состояние, а не пустой блок:
-                      // бейдж статуса виден всегда.
                       _badge('Не подключено', p.muted, p),
-                      _badge('OAuth 2.0 PKCE', p.accent, p),
                     ],
                   ),
                   const SizedBox(height: 3),
@@ -305,15 +285,15 @@ class _PolzaAuthSectionState extends State<PolzaAuthSection> {
             ),
           ],
         ),
-        // L9-settings-sections: до входа карточка показывает
-        // информационный ряд (статус + ключ), как authed-состояние.
+        // L10-oauth-account-metrics: до входа — только «Баланс» и «Лимит»
+        // со значением «Войдите» (без плиток статуса и ключа).
         const SizedBox(height: 12),
         Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Expanded(child: _infoBox(p, 'Статус', 'Не подключено')),
+            Expanded(child: _infoBox(p, 'Баланс', _signInValue)),
             const SizedBox(width: 10),
-            Expanded(child: _infoBox(p, 'Ключ', 'Не задан')),
+            Expanded(child: _infoBox(p, 'Лимит', _signInValue)),
           ],
         ),
         if (err != null && err.isNotEmpty) ...[
@@ -429,11 +409,12 @@ class _PolzaAuthSectionState extends State<PolzaAuthSection> {
 
   Widget _buildAuthed(BuildContext context, Palette p) {
     final acc = polzaAuth.account;
+    final rawCurrency = acc?.currency.trim() ?? '';
+    final currency = rawCurrency.isEmpty ? 'RUB' : rawCurrency;
+    final email = acc?.email.trim() ?? '';
     final balance = acc?.balance;
-    final currency = acc?.currency ?? settings.currency;
     final limit = acc?.creditLimit;
-    final used = acc?.usedCredits;
-    final rpm = acc?.rateLimitRpm;
+    final limitRemaining = acc?.limitRemaining;
     final isPolzaActive =
         settings.baseUrl.trim() == PolzaAuthService.polzaBaseUrl &&
             settings.apiKey.trim() == polzaAuth.accessToken.trim();
@@ -441,25 +422,26 @@ class _PolzaAuthSectionState extends State<PolzaAuthSection> {
     final busy = polzaAuth.isLoadingBalance || _refreshingCatalog;
 
     final String balanceText;
-    if (balance != null) {
-      final sym = switch (currency) {
-        'RUB' => '₽',
-        'USD' => r'$',
-        _ => currency,
-      };
-      balanceText = '${balance.toStringAsFixed(2)} $sym';
+    if (balance == null) {
+      balanceText = _unavailableValue;
     } else {
-      balanceText = 'Доступен';
+      balanceText = _money(balance, currency);
     }
 
-    String limitText = 'Без ограничений';
+    String limitText = _unavailableValue;
     double? limitProgress;
-    if (limit != null && limit > 0) {
-      final u = used ?? 0.0;
-      limitProgress = (u / limit).clamp(0.0, 1.0);
-      limitText = '${u.toStringAsFixed(1)} / ${limit.toStringAsFixed(1)}';
-    } else if (rpm != null && rpm > 0) {
-      limitText = '$rpm запр./мин';
+    if (limit != null) {
+      if (limitRemaining != null) {
+        limitText = 'Осталось ${_money(limitRemaining, currency)} '
+            'из ${_money(limit, currency)}';
+        if (limit > 0) {
+          final used =
+              (limit - limitRemaining).clamp(0.0, limit).toDouble();
+          limitProgress = (used / limit).clamp(0.0, 1.0).toDouble();
+        }
+      } else {
+        limitText = _money(limit, currency);
+      }
     }
 
     return Column(
@@ -491,12 +473,10 @@ class _PolzaAuthSectionState extends State<PolzaAuthSection> {
                     ],
                   ),
                   const SizedBox(height: 3),
-                  // Email и маскированный токен переносятся целиком —
-                  // текст не обрезается многоточием.
+                  // L10-oauth-account-metrics: только email/имя профиля.
+                  // Маскированная копия ключа больше не выводится.
                   Text(
-                    (acc?.email.isNotEmpty == true)
-                        ? '${acc!.email} • ${polzaAuth.maskedToken}'
-                        : 'Токен: ${polzaAuth.maskedToken}',
+                    email.isNotEmpty ? email : 'Аккаунт подключён',
                     softWrap: true,
                     style: TextStyle(
                       fontSize: 12,
@@ -508,9 +488,9 @@ class _PolzaAuthSectionState extends State<PolzaAuthSection> {
               ),
             ),
             // A6-oauth-live-refresh: во время запроса вместо Icons.refresh
-            // — спиннер; по нажатию обновляются баланс/ключ И каталог.
+            // — спиннер; по нажатию обновляются баланс/лимит И каталог.
             IconButton(
-              tooltip: 'Обновить баланс, лимиты и модели',
+              tooltip: 'Обновить баланс, лимит и модели',
               onPressed: busy ? null : () => unawaited(_refreshAll()),
               icon: busy
                   ? SizedBox(
@@ -534,7 +514,7 @@ class _PolzaAuthSectionState extends State<PolzaAuthSection> {
             Expanded(
               child: _infoBox(
                 p,
-                'Лимиты и квота',
+                'Лимит',
                 limitText,
                 progress: limitProgress,
               ),

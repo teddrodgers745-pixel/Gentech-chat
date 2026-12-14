@@ -13,17 +13,15 @@ import 'connection_models_panel.dart';
 /// Карточка аккаунта RouterAI (OAuth 2.0 PKCE) — вторая секция настроек,
 /// размещается ниже карточки Polza AI.
 ///
-/// L9-settings-sections: карточке предшествует заголовок секции
-/// (uppercase-имя провайдера + разделительная линия). Карточка больше
-/// не выглядит бедной: и до входа показываются имя провайдера, бейдж
-/// статуса («Не подключено»), информационный ряд «Статус / Ключ» и
-/// действия; после входа — бейдж «Подключено», информационный ряд
-/// «Статус сессии / Ключ» и действия (вход/выход, обновление).
+/// L10-oauth-account-metrics: отдельный заголовок «ROUTERAI» над карточкой,
+/// бейдж «OAuth 2.0 PKCE» и плитки «Статус»/«Ключ» удалены. Имя провайдера
+/// живёт внутри карточки. Показываются «Баланс» и «Лимит»: до входа —
+/// «Войдите», после входа — честное «Недоступно», потому что RouterAI не
+/// документирует REST-эндпоинт баланса для обычного OAuth-ключа.
 ///
 /// До входа: кнопка «Войти через RouterAI» (системный браузер и локальный
 /// loopback-перехват редиректа), состояние ожидания и ручной ввод кода
-/// или ключа. После входа: статус, маскированный ключ (sk-...), значок
-/// обновления сессии/каталога и выход.
+/// или ключа. После входа: значок обновления данных/каталога и выход.
 /// Панель «Загрузить модели» рендерится снаружи, сразу под карточкой.
 class RouterAiAuthSection extends StatefulWidget {
   const RouterAiAuthSection({super.key});
@@ -41,6 +39,9 @@ class _RouterAiAuthSectionState extends State<RouterAiAuthSection> {
   /// идёт ЛЮБАЯ из двух параллельных операций.
   bool _refreshing = false;
 
+  static const String _signInValue = 'Войдите';
+  static const String _unavailableValue = 'Недоступно';
+
   @override
   void initState() {
     super.initState();
@@ -51,35 +52,6 @@ class _RouterAiAuthSectionState extends State<RouterAiAuthSection> {
         unawaited(routerAiAuth.refreshAccountStatus());
       }
     });
-  }
-
-  /// L9-settings-sections: заголовок секции подключения — uppercase
-  /// имя провайдера с иконкой и тонкой линией до края. Даёт визуальную
-  /// иерархию при прокрутке: секции Polza и RouterAI не сливаются.
-  /// L9-settings-sections-heal1: ключ по требованию живого теста
-  /// L9-T-SECTIONS (settings_section_header_routerai).
-  Widget _sectionHeader(Palette p) {
-    return Padding(
-      key: const ValueKey<String>('settings_section_header_routerai'),
-      padding: const EdgeInsets.only(bottom: 8),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.center,
-        children: [
-          Icon(Icons.hub_outlined, size: 15, color: p.accent),
-          const SizedBox(width: 6),
-          const Text(
-            'ROUTERAI',
-            style: TextStyle(
-              fontSize: 12,
-              fontWeight: FontWeight.w800,
-              letterSpacing: 1.2,
-            ),
-          ),
-          const SizedBox(width: 10),
-          Expanded(child: Container(height: 1, color: p.divider)),
-        ],
-      ),
-    );
   }
 
   Future<void> _manualCodeDialog(BuildContext context) async {
@@ -176,7 +148,6 @@ class _RouterAiAuthSectionState extends State<RouterAiAuthSection> {
           return Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              _sectionHeader(p),
               Container(
                 key: const ValueKey<String>('routerai_auth_card'),
                 padding: const EdgeInsets.all(16),
@@ -246,8 +217,7 @@ class _RouterAiAuthSectionState extends State<RouterAiAuthSection> {
     );
   }
 
-  /// L9-settings-sections: информационный бокс, как в карточке Polza —
-  /// маленький контейнер «метка + значение» для статуса и ключа.
+  /// Информационный бокс «метка + значение» для баланса и лимита.
   Widget _infoBox(Palette p, String label, String value) {
     return Container(
       padding: const EdgeInsets.all(12),
@@ -308,10 +278,7 @@ class _RouterAiAuthSectionState extends State<RouterAiAuthSection> {
                           color: p.text,
                         ),
                       ),
-                      // L9-settings-sections: статус всегда виден —
-                      // карточка не превращается в пустой блок.
                       _badge('Не подключено', p.muted, p),
-                      _badge('OAuth 2.0 PKCE', p.accent, p),
                     ],
                   ),
                   const SizedBox(height: 2),
@@ -329,27 +296,21 @@ class _RouterAiAuthSectionState extends State<RouterAiAuthSection> {
             ),
           ],
         ),
-        // L9-settings-sections: до входа карточка показывает
-        // информационный ряд (статус + ключ), как authed-состояние.
-        // L9-settings-sections-heal1 (лог CI run 48165705815, шаг 10
-        // Run tests, L9-T-OAUTH-CARD строка 116: «Found 2 widgets with
-        // text "Не подключено"»): бейдж И значение инфобокса дублировали
-        // одну и ту же строку, тест требует РОВНО одну. Бейдж остаётся
-        // (тест: «бейдж статуса должен быть виден и до входа»), значение
-        // инфобокса переформулировано — уникальный текст без дублей.
+        // L10-oauth-account-metrics: до входа — только «Баланс» и «Лимит»
+        // со значением «Войдите» (без плиток статуса и ключа).
         const SizedBox(height: 12),
         Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Expanded(child: _infoBox(p, 'Статус', 'Ожидает входа')),
+            Expanded(child: _infoBox(p, 'Баланс', _signInValue)),
             const SizedBox(width: 10),
-            Expanded(child: _infoBox(p, 'Ключ', 'Не задан')),
+            Expanded(child: _infoBox(p, 'Лимит', _signInValue)),
           ],
         ),
         const SizedBox(height: 10),
         Text(
-          'После входа здесь появится статус сессии, ключ и панель '
-          'загрузки моделей каталога RouterAI.',
+          'После входа здесь появится панель загрузки моделей каталога '
+          'RouterAI.',
           softWrap: true,
           style: TextStyle(
             fontSize: 12,
@@ -519,7 +480,7 @@ class _RouterAiAuthSectionState extends State<RouterAiAuthSection> {
             // A6-oauth-live-refresh: во время запроса вместо Icons.refresh
             // — спиннер; по нажатию обновляются сессия И каталог моделей.
             IconButton(
-              tooltip: 'Обновить сессию и модели',
+              tooltip: 'Обновить данные аккаунта и модели',
               onPressed: busy ? null : () => unawaited(_refreshAll()),
               icon: busy
                   ? SizedBox(
@@ -534,18 +495,28 @@ class _RouterAiAuthSectionState extends State<RouterAiAuthSection> {
             ),
           ],
         ),
-        // L9-settings-sections: после входа карточка показывает
-        // полноценный информационный ряд (статус сессии + ключ) —
-        // не только текстовую строку.
+        // L10-oauth-account-metrics: REST-эндпоинт баланса/лимита RouterAI
+        // в документации для OAuth-ключа не описан — не выдумываем его
+        // и показываем честное «Недоступно».
         const SizedBox(height: 14),
         Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Expanded(child: _infoBox(p, 'Статус сессии', 'Активна')),
+            Expanded(child: _infoBox(p, 'Баланс', _unavailableValue)),
             const SizedBox(width: 10),
-            // Маскированный ключ переносится целиком, без обрезки.
-            Expanded(child: _infoBox(p, 'Ключ', routerAiAuth.maskedToken)),
+            Expanded(child: _infoBox(p, 'Лимит', _unavailableValue)),
           ],
+        ),
+        const SizedBox(height: 8),
+        Text(
+          'RouterAI не документирует REST-эндпоинт баланса для OAuth-ключа, '
+          'поэтому эти значения недоступны.',
+          softWrap: true,
+          style: TextStyle(
+            fontSize: 11.5,
+            color: p.muted,
+            height: 1.3,
+          ),
         ),
         const SizedBox(height: 12),
         Wrap(
