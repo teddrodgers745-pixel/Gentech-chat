@@ -143,7 +143,9 @@ class _StubRequest implements HttpClientRequest {
     _sent.add(rec);
     final h = _handler;
     if (h == null) {
-      _done.complete(const _StubResponse(500, 'no handler'));
+      // L10-friendly-errors-heal1: _StubResponse не const (у него
+      // инициализатор поля _headers), тело — List<int> (utf8.encode).
+      _done.complete(_StubResponse(500, utf8.encode('no handler')));
       return _done.future;
     }
     final reply = await h(rec);
@@ -282,9 +284,9 @@ void main() {
     await _resetState();
   });
 
-  test('L10-ERR-T-DNS: PKCE DNS-исключение с hostname/errno/токеном — '
+  testWidgets('L10-ERR-T-DNS: PKCE DNS-исключение с hostname/errno/токеном — '
       'в карточке короткое сообщение и «Повторить» без технического дампа',
-      () async {
+      (tester) async {
     const secret = 'pza_super_secret_token_1234567890';
     _handler = (req) async {
       if (req.method == 'POST' &&
@@ -370,7 +372,9 @@ void main() {
           req.method == 'POST' &&
           req.url == RouterAiAuthService.routeraiTokenEndpoint;
       if (!isToken) {
-        return const _StubReply(200, jsonEncode(<String, dynamic>{'data': []}));
+        // L10-friendly-errors-heal1: jsonEncode — не const-выражение,
+        // const у _StubReply снят.
+        return _StubReply(200, jsonEncode(<String, dynamic>{'data': []}));
       }
       if (failFirst) {
         failFirst = false;
@@ -378,7 +382,7 @@ void main() {
           "Failed host lookup: 'routerai.ru' (OS Error: ..., errno = 7)",
         );
       }
-      return const _StubReply(
+      return _StubReply(
         200,
         jsonEncode(<String, dynamic>{'key': 'sk-new-flow-token'}),
       );
@@ -438,9 +442,9 @@ void main() {
     await routerAiAuth.logout();
   });
 
-  test('L10-ERR-T-402: 402 «недостаточно средств» сохраняет смысл, '
+  testWidgets('L10-ERR-T-402: 402 «недостаточно средств» сохраняет смысл, '
       'не становится сетевым сбоем и не предлагает бесплатный повтор',
-      () async {
+      (tester) async {
     final f = FriendlyError.fromStatus(
       402,
       jsonEncode(<String, dynamic>{
@@ -484,7 +488,7 @@ void main() {
     expect(find.text('Настройки'), findsOneWidget);
   });
 
-  test('L10-ERR-T-SECRET: ошибка аудио/поиска с $e и секретом — '
+  test('L10-ERR-T-SECRET: ошибка аудио/поиска с \$e и секретом — '
       'в UI/истории нет секрета и сырого стека, классификация сохранена',
       () async {
     const secret = 'pza_audio_secret_token_000111';

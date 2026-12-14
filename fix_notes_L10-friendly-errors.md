@@ -1,10 +1,29 @@
 НЕДОСТАЮЩИЕ ФАЙЛЫ: нет
 
-Причина: OAuth-карточки показывали сырой errorMessage (DioException/SocketException с hostname, errno, токеном), ChatService подставлял `$e` в ошибки предзапроса поиска и инструментов, аудио-исполнители — в NetworkError.details, а отладочное хранилище OAuth сохраняло сырые ответы/ключи. Плюс form-urlencoded fallback повторно отправлял одноразовый authorization_code.
+# L10-friendly-errors-heal1 (лог CI run 49354325076, шаг 9 Analyze Code)
 
-Что изменено по слоям:
-1) UI: обе OAuth-карточки показывают только человеческое сообщение; для сетевых/временных сбоев добавлена кнопка «Повторить» (key polza_auth_retry_button / routerai_auth_retry_button), которая запускает новый flow. ErrorBubble показывает безопасный mapper GenError (старые записи истории тоже безопасны).
-2) State/Service: добавлен lib/core/errors/friendly_error.dart — классификация DNS/timeout/401/402/429/5xx/модерации, безопасное userMessage и редактированная диагностика (без токенов, auth-кодов, секретных query/JSON-полей, стектрейсов). Polza/RouterAI OAuth: ошибка обмена классифицируется, одноразовый код обменивается ровно одним POST (fallback удалён), повтор — только новый PKCE-flow (retryAuthFlow). ChatService/аудио/GenErrorMapper санитизируют `$e` и provider-детали, сохраняя осмысленные 402/лимит/модерацию.
-3) Storage/Serialization: _saveDebug пишет только санитизированную диагностику, parsed-ключ маскируется; GenErrorMapper.detailsOf/fromCode и ErrorBubble безопасно отображают старые записи, не перезаписывая исходные данные.
+Упал шаг `flutter analyze --no-fatal-infos`. Все 10 error — в одном файле
+`test/l10_friendly_errors_test.dart`; продакшен-код не затрагивался.
 
-Как проверить живым тестом: открыть настройки при недоступном DNS (или временно заблокировать routerai.ru) и нажать вход — карточка покажет «Не удалось подключиться. Проверьте интернет и повторите.» и «Повторить»; в логах/отладке нет токена, в UI нет DioException/hostname/errno; нажать «Повторить» — откроется новый OAuth-flow с новым state/code_challenge; при 402 провайдера в чате карточка «Ошибка оплаты или лимита» сохраняет причину и не предлагает бесплатный повтор. Автотесты: flutter test test/l10_friendly_errors_test.dart и весь набор.
+Список ошибок из лога и исправления:
+1. `146:22 const_with_non_const` + `146:47 argument_type_not_assignable` —
+   `_done.complete(const _StubResponse(500, 'no handler'))`: `_StubResponse`
+   не const-конструктор (у него инициализатор поля `_headers`), а его
+   параметр `_body` типизирован `List<int>`, не `String`.
+   Исправлено: `_StubResponse(500, utf8.encode('no handler'))` (без const).
+2. `335:11`, `342:11`, `350:19 undefined_identifier 'tester'` — тест
+   `L10-ERR-T-DNS` использует `tester.pumpWidget/pump/widgetList`, но был
+   объявлен через `test(...)`. Переведён на `testWidgets(..., (tester) async)`.
+3. `373:38`, `383:9 const_eval_method_invocation` — `const _StubReply(...,
+   jsonEncode(...))`: `jsonEncode` нельзя вызывать в const-выражении.
+   `const` снят в обеих точках теста `L10-ERR-T-RETRY`.
+4. `470:11`, `479:11 undefined_identifier 'tester'` — тест
+   `L10-ERR-T-402` использует `tester.pumpWidget/pump`, но был объявлен
+   через `test(...)`. Переведён на `testWidgets(..., (tester) async)`.
+5. `487:50 undefined_identifier 'e'` — в строковом литерале описания
+   теста `L10-ERR-T-SECRET` неэкранированный `$e` интерполировался как
+   переменная. Заменено на `\$e`.
+
+Проверяемые утверждения тестов и продакшен-код не менялись; импорты
+остались используемыми (unused_import нет). Info-замечания
+(prefer_const_constructors) в ci-шаге --no-fatal-infos не фатальны.
