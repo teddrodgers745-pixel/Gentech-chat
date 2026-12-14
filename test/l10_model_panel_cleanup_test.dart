@@ -45,6 +45,23 @@
 // apiKey на тест, кормление ответами в цикле прокачки, идемпотентный
 // close() фейка, слив leftovers, диагностика в reason падения.
 //
+// L10-model-panel-cleanup-fix4 (CI run 49190166106, шаг Run tests:
+// T-CLEAN и T-SELECT зелёные — сброс синглтона работает; T-REFRESH
+// падает на tap(): finder нашёл 0 виджетов с type OutlinedButton,
+// являющихся предками текста «Загрузить модели»). Причина: кнопка в
+// панели — OutlinedButton.icon (lib/widgets/connection_models_panel.dart),
+// который создаёт экземпляр ПОДКЛАССА _OutlinedButtonWithIcon.
+// find.widgetWithText(OutlinedButton, ...) в конечном счёте опирается на
+// find.byType — ТОЧНОЕ сравнение runtimeType, подкласс не совпадает.
+// Это дефект finder-а в тесте, а не панели. Продакшн-кнопка не менялась.
+// Фикс fix4: нажатие — по тексту метки кнопки find.text('Загрузить
+// модели') (единственный в панели, первый виджет колонки — на экране;
+// ensureVisible на случай прокрутки). Жест по метке доходит до
+// InkWell кнопки, onPressed срабатывает как раньше. Остальной сценарий
+// T-REFRESH сохранён: clearResponses + один 403 перед нажатием, цикл
+// ожидания «Ошибка 403» без подкармливания 200, утверждения не
+// ослаблены: ошибка видна, requestCount вырос, dropdown не исчез.
+//
 // Утверждения не ослаблены; три удалённые строки панели не возвращены;
 // продакшн-правки 1c580b8 и L10-heal1 по виджету не трогались.
 
@@ -524,8 +541,18 @@ void main() {
       jsonEncode(<String, dynamic>{'error': 'forbidden'}),
       status: 403,
     );
-    await tester.tap(
-        find.widgetWithText(OutlinedButton, 'Загрузить модели'));
+    // L10-fix4: OutlinedButton.icon создаёт ПОДКЛАСС _OutlinedButtonWithIcon,
+    // а find.widgetWithText(OutlinedButton, ...) сравнивает runtimeType
+    // ТОЧНО (find.byType) — подкласс не совпадал и finder был пуст.
+    // Нажимаем по тексту метки кнопки: она единственная в панели, жест
+    // доходит до её InkWell. Метка — первый виджет колонки панели, но
+    // на случай прокрутки сначала ensureVisible.
+    final refreshLabel = find.text('Загрузить модели');
+    expect(refreshLabel, findsOneWidget,
+        reason: 'метка кнопки «Загрузить модели» присутствует в панели');
+    await tester.ensureVisible(refreshLabel);
+    await tester.pump();
+    await tester.tap(refreshLabel);
     var errorShown = false;
     for (var i = 0; i < 60 && !errorShown; i++) {
       await tester.runAsync(
