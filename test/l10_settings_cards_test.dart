@@ -11,6 +11,14 @@
 //                     сохраняется после переоткрытия экрана.
 // L10-CARDS-T-GREEN:  весь набор прогоняется в CI шагом Run tests.
 //
+// L10-settings-cards-heal1 (лог CI run 49285198282, шаг 9 Analyze Code:
+// ровно два error — use_of_void_result на 137:20 и 148:20, оба в этом
+// файле): в обеих точках вызывался `await settings.setPalette(...)` —
+// метод возвращает void (не Future), а await void-выражения даёт
+// use_of_void_result. Await снят в обеих точках; перестройка дерева
+// после смены палитры по-прежнему прокачивается следующим
+// `await tester.pump()`, проверяемое поведение тестов не менялось.
+//
 // Правка только визуальная: callbacks, состояние и навигация прежние —
 // тесты это фиксируют (те же SwitchListTile и те же обработчики).
 
@@ -134,7 +142,8 @@ void main() {
 
     // Переключаем на светлую палитру существующей настройкой —
     // правка оформления не влияет на выбор темы.
-    await settings.setPalette('light');
+    // L10-settings-cards-heal1: setPalette возвращает void — await снят.
+    settings.setPalette('light');
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 50));
     final lightCard = await checkCards(tester, 'светлая');
@@ -144,8 +153,8 @@ void main() {
     expect(darkCard, isNot(lightCard),
         reason: 'оттенок карточки должен следовать палитре');
 
-    // Возвращаем исходную тему.
-    await settings.setPalette(beforeId);
+    // Возвращаем исходную тему (heal1: await снят — метод void).
+    settings.setPalette(beforeId);
     await tester.pump();
     expect(settings.paletteId, beforeId);
   });
