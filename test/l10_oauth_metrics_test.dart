@@ -13,6 +13,20 @@
 // REST-эндпоинт баланса не выдумывается.
 // L10-OAUTH-T-KEEP: обе сессии активны — effectiveConfig() и модель
 // следуют выбранному пользователем провайдеру.
+//
+// L10-oauth-account-metrics-heal2 (лог CI run 49362521543, шаг 10 Run
+// tests: единственное падение — L10-OAUTH-T-UNKNOWN, строка 513:
+// «Expected: null / Actual: <75.5>» — в тесте с 403 на баланс пришёл
+// баланс 75.5 из предыдущего теста METRICS). Причина — межтестовая
+// утечка фейкового HTTP: Dio (PolzaAuthService._dio) и package:http
+// кэшируют созданный HttpClient. HttpOverrides.global меняется между
+// тестами, но уже закэшированный в Dio клиент ПЕРВОГО теста продолжает
+// отвечать лямбдой METRICS (available 75.5). Минимальный тестовый фикс:
+// _FakeHttpClient читает общий активный responder (_activeResponder) и
+// пишет в общий журнал (_activeRequests); конструктор каждого тестового
+// фейка переключает responder и очищает журнал. Тот же активный
+// responder используют и закэшированные Dio, и package:http-клиенты.
+// Продакшен не менялся, проверяемые утверждения не ослаблены.
 
 import 'dart:async';
 import 'dart:convert';
@@ -202,18 +216,36 @@ class _FakeRequest implements HttpClientRequest {
   dynamic noSuchMethod(Invocation invocation) => null;
 }
 
+// L10-oauth-account-metrics-heal2: Dio и package:http кэшируют созданный
+// HttpClient внутри своих адаптеров/клиентов. Поскольку между тестами
+// HttpOverrides.global заменяется, закэшированный клиент прошлого теста
+// продолжал отвечать старой лямбдой. Общий активный responder и журнал
+// запросов устраняют утечку: любой закэшированный _FakeHttpClient при
+// запросе читает ТЕКУЩИЙ responder, а новый конструктор фейка в каждом
+// тесте переключает responder и очищает журнал.
+_Responder? _activeResponder;
+final List<_FakeRequest> _activeRequests = <_FakeRequest>[];
+
 class _FakeHttpClient implements HttpClient {
-  _FakeHttpClient(this._responder);
+  _FakeHttpClient(_Responder responder) {
+    _activeResponder = responder;
+    _activeRequests.clear();
+  }
 
-  final _Responder _responder;
-  final List<_FakeRequest> requests = <_FakeRequest>[];
+  List<_FakeRequest> get requests => _activeRequests;
 
-  _Reply _respond(_FakeRequest request) => _responder(request);
+  _Reply _respond(_FakeRequest request) {
+    final responder = _activeResponder;
+    if (responder == null) {
+      return const _Reply(404, '{"error":"no active responder"}');
+    }
+    return responder(request);
+  }
 
   @override
   Future<HttpClientRequest> openUrl(String method, Uri url) async {
     final req = _FakeRequest(this, method, url);
-    requests.add(req);
+    _activeRequests.add(req);
     return req;
   }
 
