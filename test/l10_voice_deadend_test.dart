@@ -15,6 +15,21 @@
 //  - L10-VOICE-T-GROK: путь grok с подтверждённым eve сохраняется,
 //    повтор использует снимок исходного выбора, а не текущий выбор
 //    другой модели.
+//
+// L10-voice-deadend-heal1 (лог CI run 49366793631, шаг 9 Analyze Code):
+//  - все 5 тестов использовали виджет-API (`tester.pumpWidget`/`tap`/
+//    `enterText`), но были объявлены как `test(...)` — параметра
+//    `tester` в колбэке `test` нет (18 ошибок undefined_identifier).
+//    Переведены на `testWidgets`;
+//  - добавлен импорт AttachmentStrip (undefined_identifier на 372:53);
+//  - реальная сеть/диск (локальный HttpServer, временные файлы,
+//    POST /audio/speech через GenerationService) внутри testWidgets
+//    выполняются через `tester.runAsync` + HttpOverrides.
+//    runWithHttpOverrides(_RealHttpOverrides()): TestWidgetsFlutterBinding
+//    ставит глобальную 400-заглушку HTTP и fake-async-зону, в которой
+//    настоящий I/O без runAsync не завершается; зонный override
+//    возвращает настоящий dart:io HttpClient (тот же приём, что в
+//    i2/f1-тестах). Проверяемые контракты не менялись.
 
 import 'dart:convert';
 import 'dart:io';
@@ -36,6 +51,25 @@ import '../lib/features/composer/adaptive_chat_input_bar.dart';
 import '../lib/models/attachment_draft.dart';
 import '../lib/models/model_config.dart';
 import '../lib/services/chat_service.dart';
+import '../lib/widgets/attachment_strip.dart';
+
+/// Возвращает НАСТОЯЩИЙ dart:io HttpClient: TestWidgetsFlutterBinding
+/// подменяет HTTP-слой 400-заглушкой, runWithHttpOverrides открывает
+/// реальную сеть для тела в зоне (паттерн i2/f1).
+class _RealHttpOverrides extends HttpOverrides {}
+
+/// Реальная асинхронная работа (локальный HttpServer, файлы, HTTP к
+/// нему) в зоне с настоящим сетевым клиентом — обязательно через
+/// tester.runAsync: fake-async-зона testWidgets реальные сокеты/файлы
+/// не продвигает.
+Future<T?> _real<T>(WidgetTester tester, Future<T> Function() body) {
+  return tester.runAsync<T>(
+    () => HttpOverrides.runWithHttpOverrides<Future<T>>(
+      body,
+      _RealHttpOverrides(),
+    ),
+  );
+}
 
 class _VoiceServer {
   _VoiceServer._(this._server);
@@ -152,9 +186,9 @@ void main() {
     ChatService.activeModelAcceptsAudioInput = false;
   });
 
-  test('L10-VOICE-T-CATALOG: два голоса в каталоге, голос обязателен — '
+  testWidgets('L10-VOICE-T-CATALOG: два голоса в каталоге, голос обязателен — '
       'выбранный второй уходит ровно одним POST без другого голоса',
-      () async {
+      (tester) async {
     final entry = _entryFromCatalogJson(<String, dynamic>{
       'id': 'test/tts-catalog',
       'architecture': <String, dynamic>{
@@ -194,45 +228,54 @@ void main() {
     await tester.pump(const Duration(milliseconds: 200));
     expect(AudioSelectionStore.voice, 'beta');
 
-    final server = await _VoiceServer.start();
-    addTearDown(server.close);
-    final temp = await Directory.systemTemp.createTemp('l10_voice_catalog');
-    addTearDown(() => ArtifactMaterializer.documentsDirOverride = null);
-    addTearDown(() => temp.delete(recursive: true));
-    ArtifactMaterializer.documentsDirOverride = temp.path;
+    final tempDir = (await tester.runAsync(
+      () => Directory.systemTemp.createTemp('l10_voice_catalog'),
+    ))!;
+    final server = (await _real(tester, _VoiceServer.start))!;
+    try {
+      ArtifactMaterializer.documentsDirOverride = tempDir.path;
+      final params = caps.requestParameters(
+        voice: AudioSelectionStore.voice,
+        format: 'mp3',
+      );
+      final events = await _real(
+        tester,
+        () => _generateSpeech(
+          server: server,
+          model: entry.id,
+          apiKey: 'selected-key',
+          content: 'Привет, мир!',
+          parameters: params,
+        ),
+      );
 
-    final params = caps.requestParameters(
-      voice: AudioSelectionStore.voice,
-      format: 'mp3',
-    );
-    final events = await _generateSpeech(
-      server: server,
-      model: entry.id,
-      apiKey: 'selected-key',
-      content: 'Привет, мир!',
-      parameters: params,
-    );
-
-    expect(
-      events.whereType<GenerationFailure>(),
-      isEmpty,
-    );
-    expect(server.postCount, 1);
-    expect(server.paths.first, '/api/v1/audio/speech');
-    expect(server.authHeaders.first, 'Bearer selected-key');
-    final body = jsonDecode(server.bodies.first) as Map;
-    expect(body['model'], 'test/tts-catalog');
-    expect(body['input'], 'Привет, мир!');
-    expect(body['voice'], 'beta');
-    expect(body['voice'], isNot('alpha'));
-    expect(body['response_format'], anyOf('mp3', 'pcm'));
-    expect(body.containsKey('input_references'), isFalse);
-    expect(jsonEncode(body).contains('alpha'), isFalse);
+      expect(
+        events!.whereType<GenerationFailure>(),
+        isEmpty,
+      );
+      expect(server.postCount, 1);
+      expect(server.authHeaders.first, 'Bearer selected-key');
+      expect(server.paths.first, '/api/v1/audio/speech');
+      final body = jsonDecode(server.bodies.first) as Map;
+      expect(body['model'], 'test/tts-catalog');
+      expect(body['input'], 'Привет, мир!');
+      expect(body['voice'], 'beta');
+      expect(body['voice'], isNot('alpha'));
+      expect(body['response_format'], anyOf('mp3', 'pcm'));
+      expect(body.containsKey('input_references'), isFalse);
+      expect(jsonEncode(body).contains('alpha'), isFalse);
+    } finally {
+      ArtifactMaterializer.documentsDirOverride = null;
+      await tester.runAsync(() async {
+        await server.close();
+        await tempDir.delete(recursive: true);
+      });
+    }
   });
 
-  test('L10-VOICE-T-NOLIST: обязательный voice без списка — нет «авто», '
+  testWidgets('L10-VOICE-T-NOLIST: обязательный voice без списка — нет «авто», '
       'есть ручной ID голоса, пояснение и ссылка на документацию',
-      () async {
+      (tester) async {
     final entry = _entryFromCatalogJson(<String, dynamic>{
       'id': 'test/tts-no-list',
       'architecture': <String, dynamic>{
@@ -266,8 +309,8 @@ void main() {
     expect(AudioSelectionStore.voice, 'documented-voice-id');
   });
 
-  test('L10-VOICE-T-OPTIONAL: документированный необязательный voice — '
-      'отправка без voice, дефолт UI не выдумывается', () async {
+  testWidgets('L10-VOICE-T-OPTIONAL: документированный необязательный voice — '
+      'отправка без voice, дефолт UI не выдумывается', (tester) async {
     final entry = _entryFromCatalogJson(<String, dynamic>{
       'id': 'test/tts-optional',
       'architecture': <String, dynamic>{
@@ -293,37 +336,46 @@ void main() {
     expect(AudioSelectionStore.voice, isNull);
     expect(find.text('Голос: авто'), findsNothing);
 
-    final server = await _VoiceServer.start();
-    addTearDown(server.close);
-    final temp = await Directory.systemTemp.createTemp('l10_voice_optional');
-    addTearDown(() => ArtifactMaterializer.documentsDirOverride = null);
-    addTearDown(() => temp.delete(recursive: true));
-    ArtifactMaterializer.documentsDirOverride = temp.path;
+    final tempDir = (await tester.runAsync(
+      () => Directory.systemTemp.createTemp('l10_voice_optional'),
+    ))!;
+    final server = (await _real(tester, _VoiceServer.start))!;
+    try {
+      ArtifactMaterializer.documentsDirOverride = tempDir.path;
+      final params = caps.requestParameters(
+        voice: AudioSelectionStore.voice,
+        format: 'mp3',
+      );
+      expect(params.containsKey('voice'), isFalse);
 
-    final params = caps.requestParameters(
-      voice: AudioSelectionStore.voice,
-      format: 'mp3',
-    );
-    expect(params.containsKey('voice'), isFalse);
+      final events = await _real(
+        tester,
+        () => _generateSpeech(
+          server: server,
+          model: entry.id,
+          apiKey: 'key-optional',
+          content: 'Без голоса',
+          parameters: params,
+        ),
+      );
 
-    final events = await _generateSpeech(
-      server: server,
-      model: entry.id,
-      apiKey: 'key-optional',
-      content: 'Без голоса',
-      parameters: params,
-    );
-
-    expect(events.whereType<GenerationFailure>(), isEmpty);
-    expect(server.postCount, 1);
-    final body = jsonDecode(server.bodies.first) as Map;
-    expect(body.containsKey('voice'), isFalse);
-    expect(body['response_format'], 'mp3');
+      expect(events!.whereType<GenerationFailure>(), isEmpty);
+      expect(server.postCount, 1);
+      final body = jsonDecode(server.bodies.first) as Map;
+      expect(body.containsKey('voice'), isFalse);
+      expect(body['response_format'], 'mp3');
+    } finally {
+      ArtifactMaterializer.documentsDirOverride = null;
+      await tester.runAsync(() async {
+        await server.close();
+        await tempDir.delete(recursive: true);
+      });
+    }
   });
 
-  test('L10-VOICE-T-CLONE: образец виден и удаляется, уходит в '
+  testWidgets('L10-VOICE-T-CLONE: образец виден и удаляется, уходит в '
       'input_references, voice одновременно отсутствует; кодирование не '
-      'зависит от глобального флага активной модели', () async {
+      'зависит от глобального флага активной модели', (tester) async {
     final entry = _entryFromCatalogJson(<String, dynamic>{
       'id': 'test/tts-clone',
       'architecture': <String, dynamic>{
@@ -345,92 +397,104 @@ void main() {
     );
     expect(caps.supportsVoiceClone, isTrue);
 
-    final temp = await Directory.systemTemp.createTemp('l10_voice_clone');
-    addTearDown(() => ArtifactMaterializer.documentsDirOverride = null);
-    addTearDown(() => temp.delete(recursive: true));
-    ArtifactMaterializer.documentsDirOverride = temp.path;
-    final wav = File('${temp.path}/sample.wav');
+    final tempDir = (await tester.runAsync(
+      () => Directory.systemTemp.createTemp('l10_voice_clone'),
+    ))!;
+    final wav = File('${tempDir.path}/sample.wav');
     final sampleBytes = <int>[0x52, 0x49, 0x46, 0x46, 1, 2, 3, 4, 9, 9];
-    await wav.writeAsBytes(sampleBytes);
+    await tester.runAsync(() => wav.writeAsBytes(sampleBytes));
 
-    bool removed = false;
-    await tester.pumpWidget(
-      _composerHost(
-        caps,
-        attachments: <AttachmentDraft>[AttachmentDraft(file: wav)],
-        onRemove: (i) {
-          if (i == 0) removed = true;
-        },
-      ),
-    );
-    await tester.pump();
-    expect(
-      find.textContaining('Образец голоса прикреплён'),
-      findsOneWidget,
-    );
-    expect(find.text('Голос: авто'), findsNothing);
-    final dynamic strip = tester.widget(find.byType(AttachmentStrip));
-    final dynamic cb = strip.onRemove; // ignore: avoid_dynamic_calls
-    expect(cb, isNotNull); // ignore: avoid_dynamic_calls
-    cb(0); // ignore: avoid_dynamic_calls
-    expect(removed, isTrue);
+    final server = (await _real(tester, _VoiceServer.start))!;
+    try {
+      bool removed = false;
+      await tester.pumpWidget(
+        _composerHost(
+          caps,
+          attachments: <AttachmentDraft>[AttachmentDraft(file: wav)],
+          onRemove: (i) {
+            if (i == 0) removed = true;
+          },
+        ),
+      );
+      await tester.pump();
+      expect(
+        find.textContaining('Образец голоса прикреплён'),
+        findsOneWidget,
+      );
+      expect(find.text('Голос: авто'), findsNothing);
+      final dynamic strip = tester.widget(find.byType(AttachmentStrip));
+      final dynamic cb = strip.onRemove; // ignore: avoid_dynamic_calls
+      expect(cb, isNotNull); // ignore: avoid_dynamic_calls
+      cb(0); // ignore: avoid_dynamic_calls
+      expect(removed, isTrue);
 
-    // Кодирование образца НЕ зависит от глобального флага активной
-    // модели: flag == false, а input_audio всё равно собран.
-    ChatService.activeModelAcceptsAudioInput = false;
-    final content = await AudioVoiceCapabilities
-        .buildUserContentWithAudioSample('Текст голосом с образца', <String>[
-      wav.path,
-    ]);
-    expect(ChatService.activeModelAcceptsAudioInput, isFalse);
-    final list = content as List;
-    final audioParts = list
-        .whereType<Map>()
-        .where((m) => m['type'] == 'input_audio')
-        .toList();
-    expect(audioParts, hasLength(1));
-    final ia = audioParts.first['input_audio'] as Map;
-    expect(ia['data'], base64Encode(sampleBytes));
-    expect(ia['format'], 'wav');
+      // Кодирование образца НЕ зависит от глобального флага активной
+      // модели: flag == false, а input_audio всё равно собран.
+      ChatService.activeModelAcceptsAudioInput = false;
+      final content = await tester.runAsync(
+        () => AudioVoiceCapabilities.buildUserContentWithAudioSample(
+          'Текст голосом с образца',
+          <String>[wav.path],
+        ),
+      );
+      expect(ChatService.activeModelAcceptsAudioInput, isFalse);
+      final list = content as List;
+      final audioParts = list
+          .whereType<Map>()
+          .where((m) => m['type'] == 'input_audio')
+          .toList();
+      expect(audioParts, hasLength(1));
+      final ia = audioParts.first['input_audio'] as Map;
+      expect(ia['data'], base64Encode(sampleBytes));
+      expect(ia['format'], 'wav');
 
-    // Даже если глобально выбран голос, при образце поле voice не
-    // отправляется (RouterAI: voice и input_references вместе -> 400).
-    AudioSelectionStore.voice = 'alpha';
-    final params = caps.requestParameters(
-      voice: AudioSelectionStore.voice,
-      format: 'mp3',
-      samplePaths: <String>[wav.path],
-    );
-    expect(params.containsKey('voice'), isFalse);
+      // Даже если глобально выбран голос, при образце поле voice не
+      // отправляется (RouterAI: voice и input_references вместе -> 400).
+      AudioSelectionStore.voice = 'alpha';
+      final params = caps.requestParameters(
+        voice: AudioSelectionStore.voice,
+        format: 'mp3',
+        samplePaths: <String>[wav.path],
+      );
+      expect(params.containsKey('voice'), isFalse);
 
-    final server = await _VoiceServer.start();
-    addTearDown(server.close);
-    final events = await _generateSpeech(
-      server: server,
-      model: entry.id,
-      apiKey: 'key-clone',
-      content: content,
-      parameters: params,
-    );
+      ArtifactMaterializer.documentsDirOverride = tempDir.path;
+      final events = await _real(
+        tester,
+        () => _generateSpeech(
+          server: server,
+          model: entry.id,
+          apiKey: 'key-clone',
+          content: content,
+          parameters: params,
+        ),
+      );
 
-    expect(events.whereType<GenerationFailure>(), isEmpty);
-    expect(server.postCount, 1);
-    final body = jsonDecode(server.bodies.first) as Map;
-    expect(body.containsKey('voice'), isFalse);
-    final refs = body['input_references'] as List;
-    expect(refs, hasLength(1));
-    final ref = refs.first as Map;
-    expect(ref['type'], 'input_audio');
-    final refAudio = ref['input_audio'] as Map;
-    expect(
-      refAudio['data'],
-      'data:audio/wav;base64,${base64Encode(sampleBytes)}',
-    );
+      expect(events!.whereType<GenerationFailure>(), isEmpty);
+      expect(server.postCount, 1);
+      final body = jsonDecode(server.bodies.first) as Map;
+      expect(body.containsKey('voice'), isFalse);
+      final refs = body['input_references'] as List;
+      expect(refs, hasLength(1));
+      final ref = refs.first as Map;
+      expect(ref['type'], 'input_audio');
+      final refAudio = ref['input_audio'] as Map;
+      expect(
+        refAudio['data'],
+        'data:audio/wav;base64,${base64Encode(sampleBytes)}',
+      );
+    } finally {
+      ArtifactMaterializer.documentsDirOverride = null;
+      await tester.runAsync(() async {
+        await server.close();
+        await tempDir.delete(recursive: true);
+      });
+    }
   });
 
-  test('L10-VOICE-T-GROK: grok и подтверждённый eve — путь сохраняется, '
+  testWidgets('L10-VOICE-T-GROK: grok и подтверждённый eve — путь сохраняется, '
       'повтор использует исходный снимок выбора, а не текущий выбор',
-      () async {
+      (tester) async {
     final entry = _entryFromCatalogJson(<String, dynamic>{
       'id': 'x-ai/grok-voice-tts-1.0',
       'architecture': <String, dynamic>{
@@ -465,40 +529,52 @@ void main() {
     AudioSelectionStore.voice = 'other-model-voice';
     AudioSelectionStore.responseFormat = 'pcm';
 
-    final server = await _VoiceServer.start();
-    addTearDown(server.close);
-    final temp = await Directory.systemTemp.createTemp('l10_voice_grok');
-    addTearDown(() => ArtifactMaterializer.documentsDirOverride = null);
-    addTearDown(() => temp.delete(recursive: true));
-    ArtifactMaterializer.documentsDirOverride = temp.path;
+    final tempDir = (await tester.runAsync(
+      () => Directory.systemTemp.createTemp('l10_voice_grok'),
+    ))!;
+    final server = (await _real(tester, _VoiceServer.start))!;
+    try {
+      ArtifactMaterializer.documentsDirOverride = tempDir.path;
+      final first = await _real(
+        tester,
+        () => _generateSpeech(
+          server: server,
+          model: entry.id,
+          apiKey: 'key-grok',
+          content: 'Привет от grok',
+          parameters: saved,
+        ),
+      );
+      expect(first!.whereType<GenerationFailure>(), isEmpty);
+      expect(server.postCount, 1);
 
-    final first = await _generateSpeech(
-      server: server,
-      model: entry.id,
-      apiKey: 'key-grok',
-      content: 'Привет от grok',
-      parameters: saved,
-    );
-    expect(first.whereType<GenerationFailure>(), isEmpty);
-    expect(server.postCount, 1);
+      // Повтор (явный повтор из снимка) — снова исходные eve и mp3.
+      final retry = await _real(
+        tester,
+        () => _generateSpeech(
+          server: server,
+          model: entry.id,
+          apiKey: 'key-grok',
+          content: 'Привет от grok',
+          parameters: saved,
+        ),
+      );
+      expect(retry!.whereType<GenerationFailure>(), isEmpty);
+      expect(server.postCount, 2);
 
-    // Повтор (явный повтор из снимка) — снова исходные eve и mp3.
-    final retry = await _generateSpeech(
-      server: server,
-      model: entry.id,
-      apiKey: 'key-grok',
-      content: 'Привет от grok',
-      parameters: saved,
-    );
-    expect(retry.whereType<GenerationFailure>(), isEmpty);
-    expect(server.postCount, 2);
-
-    for (final raw in server.bodies) {
-      final body = jsonDecode(raw) as Map;
-      expect(body['voice'], 'eve');
-      expect(body['response_format'], 'mp3');
-      expect(body['voice'], isNot('other-model-voice'));
+      for (final raw in server.bodies) {
+        final body = jsonDecode(raw) as Map;
+        expect(body['voice'], 'eve');
+        expect(body['response_format'], 'mp3');
+        expect(body['voice'], isNot('other-model-voice'));
+      }
+      expect(server.authHeaders, everyElement('Bearer key-grok'));
+    } finally {
+      ArtifactMaterializer.documentsDirOverride = null;
+      await tester.runAsync(() async {
+        await server.close();
+        await tempDir.delete(recursive: true);
+      });
     }
-    expect(server.authHeaders, everyElement('Bearer key-grok'));
   });
 }

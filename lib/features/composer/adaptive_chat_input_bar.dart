@@ -1215,9 +1215,9 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
   Widget _buildTtsComposer(BuildContext context) {
     _normalizeAudioSelection();
     final caps = _audioCaps;
-    final voices = caps.voices;
-    final formats = caps.formats;
-    final clone = caps.supportsVoiceClone;
+    final voices = _ttsVoices();
+    final formats = _ttsFormats();
+    final clone = _supportsVoiceClone;
     final sampleAttached = clone && widget.mediaAttachments.isNotEmpty;
     return ListenableBuilder(
       listenable: settings,
