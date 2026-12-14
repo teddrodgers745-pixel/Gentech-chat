@@ -210,23 +210,45 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Widget _section(Palette p, String title) {
     return Padding(
       padding: const EdgeInsets.only(top: 28, bottom: 12),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.center,
-        children: [
-          Text(
-            title,
-            style: TextStyle(
-              fontSize: 15,
-              fontWeight: FontWeight.w800,
-              letterSpacing: 1.1,
-              color: p.accent,
-            ),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Container(height: 1, color: p.divider),
-          ),
-        ],
+      // L10-settings-cards-heal2 (лог CI run 49285550059, шаг 10 Run tests:
+      // «A RenderFlex overflowed by 111 pixels on the right» у Row
+      // settings_screen.dart:213:14 на экране 360 при textScale 1.6):
+      // заголовок раздела — негибкий ребёнок Row и по главной оси получает
+      // неограниченную ширину, поэтому не переносится; длинное название
+      // («ИНСТРУМЕНТЫ И API») с увеличенным шрифтом перевешивало строку.
+      // Тексту задана верхняя граница ширины (ширина строки минус зазор 12):
+      // длинный заголовок переносится на новую строку, линия-разделитель
+      // (Expanded) занимает остаток. Когда заголовок помещается, геометрия
+      // прежняя: естественная ширина текста, линия примыкает и тянется
+      // до края.
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxWidth: (constraints.maxWidth - 12)
+                      .clamp(0.0, double.infinity)
+                      .toDouble(),
+                ),
+                child: Text(
+                  title,
+                  style: TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: 1.1,
+                    color: p.accent,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Container(height: 1, color: p.divider),
+              ),
+            ],
+          );
+        },
       ),
     );
   }

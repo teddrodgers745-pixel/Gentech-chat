@@ -19,6 +19,30 @@
 // после смены палитры по-прежнему прокачивается следующим
 // `await tester.pump()`, проверяемое поведение тестов не менялось.
 //
+// L10-settings-cards-heal2 (лог CI run 49285550059, шаг 10 Run tests,
+// два падения):
+//  1) T-THEMES, строка 153: «Expected: not Color(#FFECE7DB) /
+//     Actual: Color(#FFECE7DB) — оттенок карточки должен следовать
+//     палитре». Цвет #FFECE7DB — это card светлой палитры: дефолтная
+//     палитра приложения — светлая, поэтому «текущая» база была светлой
+//     ещё до переключения, и пара «текущая база / светлая» сравнивала
+//     светлую карточку с светлой (тест был новым и никогда не исполнялся:
+//     предыдущий запуск падал на Analyze Code). Заявленная пара
+//     «тёмная/светлая» ставится явно той же существующей настройкой
+//     setPalette, что и ChoiceChip в разделе «Внешний вид».
+//  2) T-NARROW, строка 186: «Found 0 widgets with type
+//     "SettingsSectionCard"» — при ленивом ListView в дереве есть только
+//     дети в видимой области + cacheExtent (250px); на самом дне списка
+//     (хвост «Пример ответа» и подпись о щипке) карточек нет. Карточка
+//     раздела проверяется у явно прокрученного раздела «ОЗВУЧКА»,
+//     целиком лежащего внутри карточки (тот же helper scrollToText, что
+//     использует expectInSectionCard ниже). Смысл проверки прежний:
+//     карточки разделов продолжают строиться на узком экране.
+//     Переполнение Row заголовков разделов из того же прогона
+//     («A RenderFlex overflowed by 111 pixels on the right» у
+//     settings_screen.dart:213:14) исправлено в проде: тексту заголовка
+//     задана верхняя граница ширины (см. fix_notes_L10-settings-cards.md).
+//
 // Правка только визуальная: callbacks, состояние и навигация прежние —
 // тесты это фиксируют (те же SwitchListTile и те же обработчики).
 
@@ -138,7 +162,13 @@ void main() {
     expect(palettes.any((x) => x.id == beforeId), isTrue,
         reason: 'выбрана известная палитра приложения');
 
-    final darkCard = await checkCards(tester, 'текущая палитра');
+    // L10-settings-cards-heal2: тёмная база пары «тёмная/светлая»
+    // ставится явно — дефолтная палитра приложения светлая (см. шапку,
+    // п.1). Та же существующая настройка, что использует ChoiceChip.
+    settings.setPalette('dark');
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    final darkCard = await checkCards(tester, 'тёмная');
 
     // Переключаем на светлую палитру существующей настройкой —
     // правка оформления не влияет на выбор темы.
@@ -172,6 +202,20 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 50));
 
+    // L10-settings-cards-heal2: ленивый ListView строит только детей в
+    // окне + cacheExtent (250px) — на дне списка карточек в дереве нет
+    // (см. шапку, п.2). Карточку раздела проверяем у явно прокрученного
+    // раздела «ОЗВУЧКА», целиком лежащего внутри карточки.
+    await scrollToText(tester, 'Автоозвучка ответов');
+    expect(
+      find.ancestor(
+        of: find.text('Автоозвучка ответов'),
+        matching: find.byType(SettingsSectionCard),
+      ),
+      findsOneWidget,
+      reason: 'карточки разделов продолжают строиться на узком экране',
+    );
+
     // Прокрутить все разделы: любое RenderFlex-overflow в любом месте
     // упадёт исключением и завалит тест.
     await scrollToBottom(tester);
@@ -182,8 +226,6 @@ void main() {
           'прямо в чате.'),
       findsOneWidget,
     );
-    // Карточки продолжают строиться на узком экране.
-    expect(find.byType(SettingsSectionCard), findsWidgets);
   });
 
   testWidgets('L10-CARDS-T-KEEP: переключатель сохраняется после '
