@@ -57,6 +57,23 @@
 // tree was disposed»). Мигание курсора таймеров FakeAsync не создаёт —
 // лист с сфокусированным полем остаётся открытым и в зелёных
 // M2-T-RESET/M2-T-LAYOUT (m2_manual_params_layout_test.dart).
+//
+// L10-chip-summary-heal1 (CI run 49293684536, шаг Run tests): L10
+// свернул полный список пресетов панели по умолчанию в постоянную
+// строку сводки «[Видео] [выбранные значения] [▲/▼]» — чипсы видны
+// только после раскрытия стрелочкой (ValueKey('l10_chips_toggle')).
+// Два теста этого файла взаимодействовали с чипсами панели БЕЗ
+// раскрытия: V7-T-DUR-CHIP (тап по чипсу '10с') и V7-T-DUR-SHORTCUTS
+// (проверка чипсов-ярлыков '3с'/'5с'/'15с') — в свёрнутом состоянии
+// этих виджетов в дереве нет, finder пуст. Перед взаимодействием список
+// раскрывается (_expandPanelChips — тот же приём, что в
+// m3_pure_catalog_reset_and_seed_test._expandPanelChips и в
+// l7_composer_chips_icons_test._expandChips). Проверяемый контракт
+// (тап по чипсу → контроллер → тело POST; ярлыки min/дефолт/max) не
+// изменился. Сами тесты V7-T-DUR-KEEP-DEFAULT / DUR-NORMID /
+// DUR-VALIDATION работают с ЛИСТОМ параметров (кнопка «Параметры» в
+// нижнем ряду панели не тронута L10) — они не менялись и остаются
+// зелёными (подтверждено логом: +174..+176).
 
 import 'dart:convert';
 import 'dart:io';
@@ -371,6 +388,14 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  /// L10-chip-summary: полный список пресетов панели по умолчанию
+  /// свёрнут в строку сводки — раскрываем стрелочкой перед тапом по
+  /// чипсу либо проверкой видимых чипсов панели.
+  Future<void> _expandPanelChips(WidgetTester tester) async {
+    await tester.tap(find.byKey(const ValueKey('l10_chips_toggle')));
+    await tester.pumpAndSettle();
+  }
+
   testWidgets(
     'V7-T-DUR-KEEP-DEFAULT: сохранение листа (изменён только Seed) не '
     'сбрасывает длительность диапазона на min — остаётся defaultValue 5',
@@ -503,10 +528,14 @@ void main() {
         tester,
         caps: videoCaps(
           modelId: modelId,
-          durations: DurationRange(discrete: <int>[5, 10], defaultValue: 5),
+          durations: DurationRange(discrete: const <int>[5, 10], defaultValue: 5),
         ),
         onDurationChanged: (d) => lastDuration = d,
       );
+
+      // L10-chip-summary: список пресетов по умолчанию свёрнут в строку
+      // сводки — раскрываем стрелочкой, иначе чипса '10с' в дереве нет.
+      await _expandPanelChips(tester);
 
       // Действие: тап по чипсу '10с'.
       await tester.tap(find.text('10с'));
@@ -548,6 +577,10 @@ void main() {
           durations: DurationRange(min: 3, max: 15, defaultValue: 5),
         ),
       );
+
+      // L10-chip-summary: список пресетов по умолчанию свёрнут —
+      // раскрываем стрелочкой, иначе ярлыки '3с'/'15с' не в дереве.
+      await _expandPanelChips(tester);
 
       // Ровно ярлыки min/дефолт/max.
       expect(find.text('3с'), findsOneWidget);
