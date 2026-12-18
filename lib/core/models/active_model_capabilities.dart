@@ -79,6 +79,13 @@ class ActiveModelCapabilities {
   /// выбрать none/off.
   final bool reasoningNoneAllowed;
 
+  /// L12-routerai-reasoning-toggle: модель RouterAI заявляет reasoning
+  /// в supported_parameters, но каталог уровней не перечисляет —
+  /// вместо чипсов уровней показывается тумблер вкл/выкл
+  /// (вкл -> effort medium, выкл -> effort none). У моделей с
+  /// уровнями каталога и у моделей без reasoning — false.
+  final bool reasoningToggle;
+
   /// Умеет ли модель искать в интернете сама (нативный веб-поиск
   /// провайдера/модели). Определяется [SearchCapabilityResolver]
   /// по каталогу и fallback-префиксу; false — нативного поиска нет.
@@ -102,6 +109,7 @@ class ActiveModelCapabilities {
     this.reasoningLevels = const [],
     this.reasoningDefault = '',
     this.reasoningNoneAllowed = true,
+    this.reasoningToggle = false,
     this.supportsNativeSearch = false,
     this.maxReferenceImages,
   });
@@ -133,6 +141,6 @@ class ActiveModelCapabilities {
       'ActiveModelCapabilities($modelId, ${kind.name}, '
       'vision: $vision, reasoning: $reasoning, '
       'default: ${reasoningDefault.isEmpty ? '-' : reasoningDefault}, '
-      'noneAllowed: $reasoningNoneAllowed, '
+      'noneAllowed: $reasoningNoneAllowed, toggle: $reasoningToggle, '
       'maxRefs: ${maxReferenceImages ?? '-'})';
 }
