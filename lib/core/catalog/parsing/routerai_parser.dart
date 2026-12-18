@@ -26,8 +26,10 @@ import 'reasoning_levels.dart';
 ///    (ModelParameters.sizes -> тело как 'size'), а НЕ в resolutions
 ///    (тиры '720p'/'1080p'/'1K');
 ///  - max_image_references;
-///  - L10-voice-deadend: возможности TTS — голоса и контракт voice
-///    (supported_voices/voices/parameters.voice.values и
+///  - L10-voice-deadend + L12-routerai-voices-catalog: возможности TTS —
+///    голоса и контракт voice (supported_tts_voices — основной список
+///    голосов TTS, массив строк либо null; supported_voices/voices/
+///    parameters.voice.values и
 ///    voice_required/required), клонирование по образцу
 ///    (supports_voice_cloning/input_references). Пишутся в mediaParams:
 ///    'voices', 'voice_required', 'supports_voice_cloning' — их читает
@@ -589,9 +591,13 @@ abstract final class RouterAiParser {
 
   // ---------- L10-voice-deadend: голоса и контракт voice ----------
 
-  /// Голоса TTS из каталога: supported_voices/voices/voice_ids и
-  /// parameters.voice.values / voice.values. Значения только из ответа
-  /// каталога — никаких шаблонов по имени модели.
+  /// Голоса TTS из каталога: supported_tts_voices (основной источник,
+  /// L12-routerai-voices-catalog), supported_voices/voices/voice_ids и
+  /// parameters.voice.values / voice.values. supported_tts_voices: null
+  /// означает, что фиксированного списка у модели нет, — тогда голоса
+  /// не выдумываются, UI уходит в запасной путь (страница модели /
+  /// ручной ввод). Значения только из ответа каталога — никаких
+  /// шаблонов по имени модели, порядок каталога сохраняется.
   static List<String> parseVoices(Map<String, dynamic> m) {
     final out = <String>[];
     void add(Object? raw) {
@@ -600,6 +606,11 @@ abstract final class RouterAiParser {
       }
     }
 
+    // L12-routerai-voices-catalog: supported_tts_voices — официальный
+    // список голосов TTS из каталога RouterAI (добавлен провайдером
+    // 2026-12-18; массив строк либо null, если фиксированного списка
+    // нет). Это основной источник; остальные поля — запасные.
+    add(m['supported_tts_voices']);
     add(m['supported_voices']);
     add(m['voices']);
     add(m['voice_ids']);

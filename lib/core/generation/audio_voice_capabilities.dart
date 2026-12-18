@@ -80,6 +80,9 @@ class AudioVoiceCapabilities {
         media,
         const <String>[
           'voices',
+          // L12-routerai-voices-catalog: официальный список голосов
+          // RouterAI, если запись каталога несёт его сырым полем.
+          'supported_tts_voices',
           'supported_voices',
           'voice_ids',
           'supported_voice_ids',
