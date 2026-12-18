@@ -10,9 +10,12 @@ import '../models/model_id_normalizer.dart';
 
 /// L11-voices-from-page: голоса TTS-моделей RouterAI со страницы модели.
 ///
-/// Каталог RouterAI голоса не перечисляет (`supported_parameters` пуст,
-/// 46 TTS-моделей). Поддержка RouterAI подтвердила: список голосов есть
-/// только на странице модели `https://routerai.ru/models/{modelId}`.
+/// L12-routerai-voices-catalog: с 2026-12-18 каталог RouterAI отдаёт
+/// голоса в `supported_tts_voices` — это основной путь, и композер
+/// дёргает этот сервис только когда список каталога пуст
+/// (`supported_tts_voices: null`, фиксированного списка у модели нет).
+/// Тогда запасной источник — страница модели
+/// `https://routerai.ru/models/{modelId}`.
 /// Страница содержит таблицу параметров, строка `voice`:
 /// «Голос синтеза речи. Доступные значения: Zephyr, Puck, Kore, ... .»
 ///
