@@ -14,14 +14,23 @@ class AudioSelectionStore {
   /// поле voice в POST /audio/speech не отправляется.
   static String? voice;
 
-  /// Формат выходного аудио ('mp3' | 'pcm'); null — 'mp3' по умолчанию.
-  /// Для google/gemini-*-tts и heygen/heygen-voice-1* исполнитель
-  /// фиксирует 'pcm' принудительно (доки RouterAI).
+  /// Формат выходного аудио — только значение из каталога модели
+  /// (Polza: `response_format.values`) либо документированный
+  /// контракт RouterAI (mp3/pcm; google/gemini-*-tts и
+  /// heygen/heygen-voice-1* — только pcm). null — формат не выбран
+  /// либо каталог его не дал: поле в запрос не отправляется,
+  /// приложение формат не изобретает (L12-polza-tts-catalog).
   static String? responseFormat;
+
+  /// Язык озвучки — только значение `language_code` из каталога
+  /// модели (например 'ru' у Eleven/MiniMax); null — каталог язык
+  /// не перечислил либо язык не выбран: поле не отправляется.
+  static String? languageCode;
 
   /// Сброс выбора (смена модели — панель ввода).
   static void reset() {
     voice = null;
     responseFormat = null;
+    languageCode = null;
   }
 }
