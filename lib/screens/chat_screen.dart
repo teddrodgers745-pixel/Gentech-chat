@@ -2792,15 +2792,21 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     if (audioCaps.voices.isNotEmpty && !audioCaps.voices.contains(voice)) {
       voice = '';
     }
+    // L12-polza-tts-catalog: формат и язык — только из каталога
+    // модели. Каталог формат не дал (Polza Gemini/MAI/Deepgram) —
+    // format пустой, поле response_format в запрос не уйдёт.
     final storedFormat =
         (AudioSelectionStore.responseFormat ?? '').trim().toLowerCase();
-    var format = storedFormat.isNotEmpty
+    var format = audioCaps.formats.contains(storedFormat)
         ? storedFormat
-        : (audioCaps.formats.isNotEmpty ? audioCaps.formats.first : 'mp3');
-    if (audioCaps.formats.isNotEmpty &&
-        !audioCaps.formats.contains(format)) {
-      format = audioCaps.formats.first;
-    }
+        : (audioCaps.formatDefault.isNotEmpty
+            ? audioCaps.formatDefault
+            : (audioCaps.formats.isNotEmpty ? audioCaps.formats.first : ''));
+    final storedLanguage =
+        (AudioSelectionStore.languageCode ?? '').trim();
+    final language = audioCaps.languages.contains(storedLanguage)
+        ? storedLanguage
+        : '';
 
     // До отправки объясняем, что делать, — тупика «голос нужен, но
     // выбрать негде» больше нет.
@@ -2833,6 +2839,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     final params = audioCaps.requestParameters(
       voice: voice,
       format: format,
+      language: language,
       samplePaths: samplePaths,
     );
     final typeOverride = await _typeOverrideFor(modelId);
