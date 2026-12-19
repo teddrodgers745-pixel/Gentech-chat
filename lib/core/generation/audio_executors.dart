@@ -199,6 +199,37 @@ abstract final class _AudioCommon {
       return null;
     }
   }
+
+  /// L12-routerai-tts-cost: повторные GET стоимости с нарастающей
+  /// паузой. «Не готово» — null (ошибка/не-200/total_cost отсутствует
+  /// или не число) либо total_cost == 0 (генерация ещё не посчитана;
+  /// настоящий ноль после исчерпания повторов возвращается как есть —
+  /// ноль не выдумывается и не прячется). Положительная сумма
+  /// возвращается сразу. Оценка по символам для RouterAI НЕ
+  /// выдумывается: в его каталоге tts_per_million_characters нет.
+  static Future<MessageCost?> fetchCostWithRetries({
+    required http.Client client,
+    required String base,
+    required String apiKey,
+    required String genId,
+    required List<Duration> delays,
+    bool Function()? isCancelled,
+  }) async {
+    MessageCost? zeroCost;
+    for (var attempt = 0; ; attempt++) {
+      if (isCancelled?.call() ?? false) return zeroCost;
+      final cost = await fetchCost(
+        client: client,
+        base: base,
+        apiKey: apiKey,
+        genId: genId,
+      );
+      if (cost != null && (cost.cost ?? 0) > 0) return cost;
+      if (cost != null) zeroCost = cost;
+      if (attempt >= delays.length) return zeroCost;
+      await Future<void>.delayed(delays[attempt]);
+    }
+  }
 }
 
 /// Исполнитель озвучки (TTS) RouterAI (R-AUDIO-1):
@@ -247,6 +278,22 @@ class AudioSpeechExecutor extends GenerationExecutor {
   /// Сколько ещё ждём позднюю стоимость после уже доставленного аудио,
   /// прежде чем честно оставить её неизвестной (поток закрывается).
   static Duration costLateWait = const Duration(seconds: 5);
+
+  /// L12-routerai-tts-cost: паузы между повторными GET стоимости.
+  /// Живой тест #928: единственный GET сразу после POST возвращался
+  /// быстро с ещё не посчитанной стоимостью (total_cost null/0 или
+  /// ошибка), исполнитель считал это финалом и карточка навсегда
+  /// оставалась «стоимость неизвестна». Теперь GET повторяется с
+  /// нарастающей паузой суммарно ~30 с; аудио при этом уже доставлено,
+  /// факт догоняет отдельным GenCostUpdated. Публичное поле — тестовый
+  /// шов (тест задаёт миллисекундные паузы).
+  static List<Duration> costRetryDelays = const <Duration>[
+    Duration(seconds: 1),
+    Duration(seconds: 2),
+    Duration(seconds: 4),
+    Duration(seconds: 8),
+    Duration(seconds: 15),
+  ];
 
   http.Client? _client;
   bool _cancelled = false;
@@ -459,12 +506,13 @@ class AudioSpeechExecutor extends GenerationExecutor {
       // медленный — догоняет после доставки отдельным GenCostUpdated.
       var costDone = false;
       MessageCost? firstCost;
-      final costFuture =
-          _AudioCommon.fetchCost(
+      final costFuture = _AudioCommon.fetchCostWithRetries(
         client: client,
         base: base,
         apiKey: request.apiKey,
         genId: genId,
+        delays: costRetryDelays,
+        isCancelled: () => _cancelled,
       ).then((c) {
         costDone = true;
         firstCost = c;
@@ -494,12 +542,11 @@ class AudioSpeechExecutor extends GenerationExecutor {
         kind: 'audio',
       );
 
-      MessageCost? lateCost;
-      try {
-        lateCost = await costFuture.timeout(costLateWait);
-      } on TimeoutException {
-        lateCost = null;
-      }
+      // L12-routerai-tts-cost: ждём весь цикл повторов (~30 с), а не
+      // прежние 5 с одного GET; карточка обновится GenCostUpdated,
+      // «стоимость неизвестна» останется только после исчерпания
+      // повторов. costLateWait сохранён как тестовый шов совместимости.
+      final lateCost = await costFuture;
       if (lateCost != null && !_cancelled) {
         yield GenCostUpdated(jobId: genId, cost: lateCost);
       }
