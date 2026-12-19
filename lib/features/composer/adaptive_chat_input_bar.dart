@@ -939,6 +939,21 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
   /// документации модели (Gemini TTS и heygen — только pcm).
   List<String> _ttsFormats() => _audioCaps.formats;
 
+  /// Языки для чипсов: короткий каталожный список — целиком; длинный —
+  /// только ru/auto/дефолт каталога (значения всё равно только из
+  /// каталога, ничего не добавляем).
+  List<String> _ttsLanguages(AudioVoiceCapabilities caps) {
+    final all = caps.languages;
+    if (all.length <= 8) return all;
+    final shown = <String>[];
+    for (final lang in <String>['ru', 'auto', caps.languageDefault]) {
+      if (lang.isNotEmpty && all.contains(lang) && !shown.contains(lang)) {
+        shown.add(lang);
+      }
+    }
+    return shown;
+  }
+
   /// L10-voice-deadend: клонирование по образцу — только по каталогу
   /// или документированной таблице выбранного провайдера.
   bool get _supportsVoiceClone => _audioCaps.supportsVoiceClone;
@@ -952,10 +967,26 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
   void _normalizeAudioSelection() {
     final caps = _audioCaps;
     final formats = caps.formats;
-    if (formats.isNotEmpty &&
-        (AudioSelectionStore.responseFormat == null ||
-            !formats.contains(AudioSelectionStore.responseFormat))) {
-      AudioSelectionStore.responseFormat = formats.first;
+    if (formats.isEmpty) {
+      // L12-polza-tts-catalog: каталог формат не дал — выбора формата
+      // нет, поле в запрос не уйдёт (формат не изобретаем).
+      AudioSelectionStore.responseFormat = null;
+    } else if (AudioSelectionStore.responseFormat == null ||
+        !formats.contains(AudioSelectionStore.responseFormat)) {
+      AudioSelectionStore.responseFormat =
+          caps.formatDefault.isNotEmpty ? caps.formatDefault : formats.first;
+    }
+    // Язык — только из каталога: русский, если каталог его перечислил,
+    // иначе дефолт каталога; языков в каталоге нет — выбора нет.
+    if (caps.languages.isEmpty) {
+      AudioSelectionStore.languageCode = null;
+    } else if (AudioSelectionStore.languageCode == null ||
+        !caps.languages.contains(AudioSelectionStore.languageCode)) {
+      AudioSelectionStore.languageCode = caps.languages.contains('ru')
+          ? 'ru'
+          : (caps.languageDefault.isNotEmpty
+              ? caps.languageDefault
+              : caps.languages.first);
     }
     final voices = _ttsVoices();
     final current = AudioSelectionStore.voice?.trim();
@@ -1608,11 +1639,14 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
                                   : () => _selectVoice(v),
                             ),
                       ],
+                      // Форматы — как перечислил каталог (Polza) либо
+                      // документированный контракт RouterAI. Каталог
+                      // формат не дал — чипсов формата нет.
                       for (final f in formats)
                         _paramChip(
                           p: p,
                           icon: Icons.music_note_rounded,
-                          label: f == 'pcm' ? 'WAV (PCM)' : 'MP3',
+                          label: f == 'pcm' ? 'WAV (PCM)' : f.toUpperCase(),
                           selected:
                               AudioSelectionStore.responseFormat == f,
                           onTap: widget.streaming
@@ -1624,8 +1658,45 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
                                           f);
                                 },
                         ),
+                      // Языки — только из каталога (language_code).
+                      // Длинный список (MiniMax — 37) не разворачиваем
+                      // на весь экран: показываем ru/auto/дефолт
+                      // каталога, если они в списке есть.
+                      for (final lang in _ttsLanguages(caps))
+                        _paramChip(
+                          p: p,
+                          icon: Icons.language_rounded,
+                          label: 'Язык: $lang',
+                          selected: AudioSelectionStore.languageCode == lang,
+                          onTap: widget.streaming
+                              ? null
+                              : () {
+                                  HapticFeedback.selectionClick();
+                                  setState(() =>
+                                      AudioSelectionStore.languageCode =
+                                          lang);
+                                },
+                        ),
                     ],
                   ),
+                  // L12-polza-tts-catalog: честное предупреждение,
+                  // когда каталог/голоса показывают отсутствие
+                  // русского (MAI, Deepgram). Язык каталогом не
+                  // указан (Gemini) — ничего не утверждаем.
+                  if (caps.russianSupport ==
+                      AudioRussianSupport.unsupported)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 6, left: 4),
+                      child: Text(
+                        'Русский язык не поддерживается этой моделью: '
+                        'в каталоге нет русского языка/голоса.',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                          color: p.accent,
+                        ),
+                      ),
+                    ),
                   // L11: пока страница модели RouterAI грузит голоса,
                   // честно сообщаем об этом; ручной ввод уже доступен.
                   if (!sampleAttached &&
