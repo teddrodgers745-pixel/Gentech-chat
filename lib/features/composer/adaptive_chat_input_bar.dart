@@ -1322,6 +1322,149 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
   /// показывается: необязательный voice можно просто не выбирать,
   /// обязательный — выбрать/ввести. При образце поле voice не
   /// отправляется.
+
+  /// L12-voice-sheet: порог, выше которого голоса не рендерятся
+  /// простынёй чипсов на весь экран (Gemini 30, MiniMax English_*,
+  /// Deepgram 239), а выбираются из шторки с поиском. Малые списки
+  /// остаются чипсами. Голоса — только из каталога, все доступны
+  /// через шторку/поиск, ничего не прячется.
+  static const int _voiceChipsLimit = 6;
+
+  void _selectVoice(String? v) {
+    HapticFeedback.selectionClick();
+    _voiceIdController.text = v ?? '';
+    setState(() => AudioSelectionStore.voice = v);
+  }
+
+  /// L12-voice-sheet: шторка всех голосов модели с поиском по имени.
+  /// Выбор закрывает шторку и сохраняется тем же путём, что чипс
+  /// (AudioSelectionStore — пер-модельная персистентность не меняется).
+  Future<void> _openVoiceSheet(List<String> voices) async {
+    final p = settings.palette;
+    final selected = (AudioSelectionStore.voice ?? '').trim();
+    var query = '';
+    final chosen = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: p.bg,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (sheetContext) {
+        return StatefulBuilder(
+          builder: (sheetContext, setSheetState) {
+            final q = query.trim().toLowerCase();
+            final filtered = q.isEmpty
+                ? voices
+                : voices
+                    .where((v) => v.toLowerCase().contains(q))
+                    .toList();
+            return SafeArea(
+              child: Padding(
+                padding: EdgeInsets.only(
+                  left: 16,
+                  right: 16,
+                  top: 14,
+                  bottom: MediaQuery.of(sheetContext).viewInsets.bottom + 14,
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Голос озвучки (${voices.length})',
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w700,
+                        color: p.text,
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      key: const ValueKey('l12_voice_search'),
+                      autofocus: false,
+                      style: TextStyle(fontSize: 14, color: p.text),
+                      decoration: InputDecoration(
+                        isDense: true,
+                        hintText: 'Поиск голоса…',
+                        hintStyle: TextStyle(color: p.muted, fontSize: 13),
+                        prefixIcon: Icon(Icons.search_rounded,
+                            size: 20, color: p.muted),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(12),
+                          borderSide: BorderSide(color: p.border),
+                        ),
+                        enabledBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(12),
+                          borderSide: BorderSide(color: p.border),
+                        ),
+                        focusedBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(12),
+                          borderSide: BorderSide(color: p.accent),
+                        ),
+                        contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 10, vertical: 8),
+                      ),
+                      onChanged: (value) =>
+                          setSheetState(() => query = value),
+                    ),
+                    const SizedBox(height: 8),
+                    Flexible(
+                      child: filtered.isEmpty
+                          ? Padding(
+                              padding: const EdgeInsets.symmetric(
+                                  vertical: 18),
+                              child: Text(
+                                'Голоса по запросу не найдены.',
+                                style: TextStyle(
+                                    fontSize: 13, color: p.muted),
+                              ),
+                            )
+                          : ListView.builder(
+                              shrinkWrap: true,
+                              itemCount: filtered.length,
+                              itemBuilder: (context, i) {
+                                final v = filtered[i];
+                                final isSelected = v == selected;
+                                return ListTile(
+                                  key: ValueKey('l12_voice_option_$v'),
+                                  dense: true,
+                                  leading: Icon(
+                                    Icons.record_voice_over_rounded,
+                                    size: 20,
+                                    color: isSelected ? p.accent : p.muted,
+                                  ),
+                                  title: Text(
+                                    v,
+                                    style: TextStyle(
+                                      fontSize: 14,
+                                      fontWeight: isSelected
+                                          ? FontWeight.w700
+                                          : FontWeight.w500,
+                                      color: isSelected ? p.accent : p.text,
+                                    ),
+                                  ),
+                                  trailing: isSelected
+                                      ? Icon(Icons.check_rounded,
+                                          size: 20, color: p.accent)
+                                      : null,
+                                  onTap: () =>
+                                      Navigator.of(sheetContext).pop(v),
+                                );
+                              },
+                            ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
+        );
+      },
+    );
+    if (chosen != null && mounted) _selectVoice(chosen);
+  }
+
   Widget _buildTtsComposer(BuildContext context) {
     _normalizeAudioSelection();
     final caps = _audioCaps;
@@ -1405,21 +1548,65 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
                                         AudioSelectionStore.voice = null);
                                   },
                           ),
-                        for (final v in voices)
+                        // L12-voice-sheet: большой список — не простыня
+                        // чипсов, а выбранный голос + кнопка шторки со
+                        // всеми голосами и поиском. Малый список (<=6)
+                        // остаётся чипсами как раньше.
+                        if (voices.length > _voiceChipsLimit) ...[
                           _paramChip(
                             p: p,
                             icon: Icons.record_voice_over_rounded,
-                            label: v,
-                            selected: selectedVoice == v,
+                            label: selectedVoice.isEmpty
+                                ? 'Выбрать голос'
+                                : selectedVoice,
+                            selected: selectedVoice.isNotEmpty,
                             onTap: widget.streaming
                                 ? null
-                                : () {
-                                    HapticFeedback.selectionClick();
-                                    _voiceIdController.text = v;
-                                    setState(
-                                        () => AudioSelectionStore.voice = v);
-                                  },
+                                : () => _openVoiceSheet(voices),
                           ),
+                          InkWell(
+                            key: const ValueKey('l12_voice_sheet_button'),
+                            borderRadius: BorderRadius.circular(14),
+                            onTap: widget.streaming
+                                ? null
+                                : () => _openVoiceSheet(voices),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 10, vertical: 5),
+                              decoration: BoxDecoration(
+                                color: p.bg.withValues(alpha: 0.55),
+                                borderRadius: BorderRadius.circular(14),
+                                border: Border.all(color: p.border),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(Icons.list_rounded,
+                                      size: 19, color: p.text),
+                                  const SizedBox(width: 4),
+                                  Text(
+                                    'Все голоса (${voices.length})',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w500,
+                                      color: p.text,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ] else
+                          for (final v in voices)
+                            _paramChip(
+                              p: p,
+                              icon: Icons.record_voice_over_rounded,
+                              label: v,
+                              selected: selectedVoice == v,
+                              onTap: widget.streaming
+                                  ? null
+                                  : () => _selectVoice(v),
+                            ),
                       ],
                       for (final f in formats)
                         _paramChip(
