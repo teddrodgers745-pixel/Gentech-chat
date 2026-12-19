@@ -6,6 +6,7 @@ import 'package:flutter_svg/flutter_svg.dart';
 
 import '../../app_state.dart';
 import '../../core/models/active_model_capabilities.dart';
+import '../../core/models/reasoning_capability.dart';
 import '../../core/search/search_controller.dart';
 import '../../core/search/search_strategy.dart';
 import '../../core/utils/reasoning_mapper.dart';
@@ -145,6 +146,13 @@ class _TextChatInputState extends State<TextChatInput> {
   /// запросам.
   void _cycleLevel() {
     HapticFeedback.lightImpact();
+    // L12-routerai-reasoning-toggle: у RouterAI-модели без уровней
+    // каталога тап переключает тумблер мышления вкл/выкл.
+    if (widget.capabilities.reasoningToggle) {
+      final on = ReasoningToggle.isOn(settings.reasoningLevel);
+      settings.setReasoningLevel(ReasoningToggle.effortFor(!on));
+      return;
+    }
     final allowed = widget.capabilities.reasoningLevels;
     if (allowed.isEmpty) {
       _showNoReasoningNotice();
@@ -209,6 +217,13 @@ class _TextChatInputState extends State<TextChatInput> {
   /// уведомление.
   void _openReasoningSheet() {
     HapticFeedback.lightImpact();
+    if (widget.capabilities.reasoningToggle) {
+      showReasoningToggleSheet(
+        context,
+        currentOn: ReasoningToggle.isOn(settings.reasoningLevel),
+      );
+      return;
+    }
     final levels = widget.capabilities.reasoningLevels;
     if (levels.isEmpty) {
       _showNoReasoningNotice();
@@ -523,7 +538,77 @@ class _TextChatInputState extends State<TextChatInput> {
     );
   }
 
+  /// L12-routerai-reasoning-toggle: капсула-тумблер мышления RouterAI.
+  /// Уровней каталог не даёт, поэтому подпись — «Вкл»/«Выкл», а не
+  /// уровень; тап переключает, удержание открывает шторку тумблера.
+  Widget _reasoningToggleCapsule() {
+    final on = ReasoningToggle.isOn(settings.reasoningLevel);
+    final level = on ? ReasoningLevel.medium : ReasoningLevel.off;
+    final fill = _reasoningFills[level.index];
+    final levelColor = _reasoningLevelColors[level.index];
+    return Tooltip(
+      message: on
+          ? 'Мышление включено (тап — выключить, удержание — подробно)'
+          : 'Мышление выключено (тап — включить, удержание — подробно)',
+      child: InkWell(
+        borderRadius: BorderRadius.circular(_radius),
+        onTap: widget.streaming ? null : _cycleLevel,
+        onLongPress: widget.streaming ? null : _openReasoningSheet,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 180),
+          curve: Curves.easeOutCubic,
+          height: 36,
+          constraints: const BoxConstraints(minWidth: 112),
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          decoration: BoxDecoration(
+            color: on ? fill : fill.withValues(alpha: 0.25),
+            borderRadius: BorderRadius.circular(_radius),
+            border: Border.all(
+              color: levelColor.withValues(alpha: on ? 0.35 : 0.2),
+            ),
+            boxShadow: on
+                ? [
+                    BoxShadow(
+                      color: fill.withValues(alpha: 0.35),
+                      blurRadius: 10,
+                      offset: const Offset(0, 3),
+                    ),
+                  ]
+                : const <BoxShadow>[],
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              Icon(
+                on
+                    ? Icons.psychology_outlined
+                    : Icons.power_settings_new,
+                size: 24,
+                color: levelColor,
+              ),
+              const SizedBox(width: 6),
+              Text(
+                on ? 'Вкл' : 'Выкл',
+                maxLines: 1,
+                style: TextStyle(
+                  fontSize: 13,
+                  height: 1.2,
+                  fontWeight: FontWeight.w700,
+                  color: levelColor,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _reasoningCapsule() {
+    if (widget.capabilities.reasoningToggle) {
+      return _reasoningToggleCapsule();
+    }
     final allowed = widget.capabilities.reasoningLevels;
     if (allowed.isEmpty) {
       // H3-reasoning-catalog: каталог не перечислил уровни размышлений —

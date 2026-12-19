@@ -50,6 +50,7 @@ import '../core/models/param_spec.dart';
 import '../core/search/search_strategy.dart';
 import '../features/composer/modes/image_gen_mode.dart';
 import '../core/utils/reasoning_mapper.dart';
+import '../core/models/reasoning_capability.dart';
 // F4-markdown-root: StreamPacer больше не используется в этом файле —
 // пейсинг целиком живёт внутри ChatService._pacedStream, а слушатель
 // onPaced (перезапись reply.content из pacer.displayed) удалён как корень
@@ -1861,6 +1862,13 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   /// уведомление (капсула в панели ввода остаётся неактивной).
   void _cycleReasoning() {
     final caps = _activeModel.current;
+    // L12-routerai-reasoning-toggle: тумблер RouterAI вкл/выкл.
+    if (caps.reasoningToggle) {
+      HapticFeedback.lightImpact();
+      final on = ReasoningToggle.isOn(settings.reasoningLevel);
+      settings.setReasoningLevel(ReasoningToggle.effortFor(!on));
+      return;
+    }
     if (!caps.reasoning) {
       settings.setReasoningLevel(ReasoningLevel.off.id);
       return;
@@ -1882,9 +1890,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       }
     }
     final next = allowed[(idx + 1) % allowed.length];
-    // 'none' не является сохраняемым идентификатором настроек:
-    // приводим через ReasoningMapper.
-    settings.setReasoningLevel(ReasoningMapper.fromId(next).id);
+    // Значение каталога сохраняется КАК ЕСТЬ: 'none' не превращается
+    // в 'off' (иначе блок reasoning не отправился бы вовсе).
+    settings.setReasoningLevel(next);
   }
 
   // ---------- отправка ----------
@@ -3740,10 +3748,17 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     // блок не отправляется вовсе. Адаптивный reasoning (type/
     // effort_level) каталог не выражает — ничего не выдумываем.
     final caps = _activeModel.current;
-    final supportsReasoning = caps.reasoning && caps.reasoningLevels.isNotEmpty;
-    final String? reasoningEffort = supportsReasoning
-        ? ReasoningMapper.fromId(settings.reasoningLevel).name
-        : null;
+    // L12-routerai-reasoning-toggle: у RouterAI-модели без уровней
+    // каталога effort даёт тумблер (вкл — medium, выкл — none);
+    // 'none' уходит как есть, а не через ReasoningMapper (он
+    // превратил бы его в 'off' и блок reasoning не отправился бы).
+    final String? reasoningEffort = caps.reasoningToggle
+        ? ReasoningToggle.effortForSaved(settings.reasoningLevel)
+        : (caps.reasoning && caps.reasoningLevels.isNotEmpty)
+            ? (settings.reasoningLevel.trim().toLowerCase() == 'none'
+                ? 'none'
+                : ReasoningMapper.fromId(settings.reasoningLevel).name)
+            : null;
     final msgs = _buildHistoryMessages(chat, reply, cfg);
     if (userApiContent != null) {
       for (int i = msgs.length - 1; i >= 0; i--) {
@@ -4119,8 +4134,11 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                   builder: (ctx, _) {
                     final caps = _activeModel.current;
                     final effType = _effectiveModelType;
-                    final effectiveLevel =
-                        (caps.reasoning && caps.reasoningLevels.isNotEmpty)
+                    final effectiveLevel = caps.reasoningToggle
+                        ? (ReasoningToggle.isOn(settings.reasoningLevel)
+                            ? ReasoningLevel.medium
+                            : ReasoningLevel.off)
+                        : (caps.reasoning && caps.reasoningLevels.isNotEmpty)
                             ? ReasoningMapper.fromId(settings.reasoningLevel)
                             : ReasoningLevel.off;
                     // L10-voice-deadend: композер TTS/STT получает

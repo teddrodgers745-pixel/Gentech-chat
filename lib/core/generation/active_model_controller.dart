@@ -13,6 +13,7 @@ import '../models/model_id_normalizer.dart';
 import '../models/model_info.dart';
 import '../models/model_presets.dart';
 import '../models/param_spec.dart';
+import '../models/reasoning_capability.dart';
 import '../providers/heuristic_rules.dart';
 import 'curated_parameter_catalog.dart';
 import 'generation_capability_resolver.dart';
@@ -1255,6 +1256,7 @@ class ActiveModelController extends ChangeNotifier {
     var reasoningLevels = const <String>[];
     var reasoningDefault = '';
     var reasoningNoneAllowed = true;
+    var reasoningToggle = false;
     var reasoningSource = 'каталог уровней не перечислил';
 
     if (isText && entry != null) {
@@ -1288,6 +1290,26 @@ class ActiveModelController extends ChangeNotifier {
         }
       }
     }
+    // L12-routerai-reasoning-toggle: RouterAI уровней не отдаёт
+    // (специалист, 2026-12-18) — модель, заявившая reasoning в
+    // supported_parameters и не имеющая уровней в каталоге, получает
+    // тумблер вкл/выкл (medium/none) вместо disabled-капсулы.
+    // Модели с уровнями (Polza) и без reasoning не затрагиваются.
+    // Провайдер определяется по адресу запроса (effectiveConfig),
+    // а не по cid: у пресета RouterAI cid равен 'preset:<id>'.
+    if (isText && entry != null && !supportsReasoning) {
+      final baseUrl = effectiveConfig().baseUrl.trim().toLowerCase();
+      if (ReasoningToggle.appliesTo(
+        isRouterAi: baseUrl.contains('routerai'),
+        supportedParams: entry.supportedParams,
+        hasCatalogLevels: reasoningLevels.isNotEmpty,
+      )) {
+        supportsReasoning = true;
+        reasoningToggle = true;
+        reasoningNoneAllowed = true;
+        reasoningSource = 'тумблер RouterAI (supported_parameters)';
+      }
+    }
     if (token != _resolveToken) return;
 
     // Vision только из каталога.
@@ -1307,11 +1329,16 @@ class ActiveModelController extends ChangeNotifier {
         kind == ActiveModelKind.tts;
 
     final savedReasoning = settings.reasoningForModel(modelId);
-    final resolvedReasoningLevel = _resolveReasoningLevel(
-      levels: reasoningLevels,
-      saved: savedReasoning,
-      defaultEffort: reasoningDefault,
-    );
+    // Тумблер: сохранённый выбор модели ('none' — выкл), по умолчанию
+    // включён (medium). Уровней каталога у таких моделей нет, поэтому
+    // _resolveReasoningLevel вернул бы '' и блок не ушёл бы вовсе.
+    final resolvedReasoningLevel = reasoningToggle
+        ? ReasoningToggle.effortForSaved(savedReasoning)
+        : _resolveReasoningLevel(
+            levels: reasoningLevels,
+            saved: savedReasoning,
+            defaultEffort: reasoningDefault,
+          );
 
     // Синхронизируем дефолты выбранных медиа-параметров для активной модели.
     // Смена модели (modelChanged) — жёсткий сброс на дефолты новой модели,
@@ -1469,6 +1496,7 @@ class ActiveModelController extends ChangeNotifier {
       reasoningLevels: reasoningLevels,
       reasoningDefault: reasoningDefault,
       reasoningNoneAllowed: reasoningNoneAllowed,
+      reasoningToggle: reasoningToggle,
       supportsNativeSearch: nativeSearch,
       maxReferenceImages: maxRefs,
     );
@@ -1481,7 +1509,7 @@ class ActiveModelController extends ChangeNotifier {
       'maxRefs=${maxRefs ?? '-'} '
       'reasoning=[${reasoningLevels.join(',')}] '
       'default=${reasoningDefault.isEmpty ? '-' : reasoningDefault} '
-      'noneAllowed=$reasoningNoneAllowed '
+      'noneAllowed=$reasoningNoneAllowed toggle=$reasoningToggle '
       'resolved=$resolvedReasoningLevel [$reasoningSource]',
     );
     notifyListeners();

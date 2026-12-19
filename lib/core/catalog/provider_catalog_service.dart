@@ -849,6 +849,10 @@ class ProviderCatalogService extends ChangeNotifier {
       maxCompletionTokens: maxOut,
       reasoning: reasoning,
       reasoningUnknown: reasoningUnknown,
+      // L12-routerai-reasoning-toggle: supported_parameters должны
+      // переживать разбор — по ним определяется тумблер мышления
+      // RouterAI (раньше общий парсер их терял, RouterAiParser — нет).
+      supportedParams: supportedParams,
       supportsTools: supportsTools,
       aspectRatios: aspectRatios,
       resolutions: resolutions,
