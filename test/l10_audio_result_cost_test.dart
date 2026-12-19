@@ -222,6 +222,11 @@ void main() {
         const Duration(milliseconds: 800);
     AudioSpeechExecutor.costLateWait =
         const Duration(seconds: 5);
+    // L12-routerai-tts-cost: повторы стоимости в тестах — миллисекунды.
+    AudioSpeechExecutor.costRetryDelays = const <Duration>[
+      Duration(milliseconds: 1),
+      Duration(milliseconds: 1),
+    ];
     audioPlaybackFactoryOverride = null;
     tempDir = await Directory.systemTemp.createTemp('l10_audio_');
     ArtifactMaterializer.documentsDirOverride = tempDir.path;
@@ -233,6 +238,13 @@ void main() {
         const Duration(milliseconds: 800);
     AudioSpeechExecutor.costLateWait =
         const Duration(seconds: 5);
+    AudioSpeechExecutor.costRetryDelays = const <Duration>[
+      Duration(seconds: 1),
+      Duration(seconds: 2),
+      Duration(seconds: 4),
+      Duration(seconds: 8),
+      Duration(seconds: 15),
+    ];
     audioPlaybackFactoryOverride = null;
     ArtifactMaterializer.documentsDirOverride = null;
     try {
@@ -431,7 +443,9 @@ void main() {
       1,
     );
     final getCountBefore = server.methods.where((m) => m == 'GET').length;
-    expect(getCountBefore, 1);
+    // L12-routerai-tts-cost: GET 500 повторяется (1 + 2 повтора из
+    // тестовых пауз), стоимость после исчерпания — неизвестна.
+    expect(getCountBefore, 3);
 
     // Повтор запроса стоимости — только GET, без нового POST.
     server
