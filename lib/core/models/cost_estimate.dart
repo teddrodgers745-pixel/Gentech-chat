@@ -106,6 +106,12 @@ abstract final class CostEstimator {
       return CostEstimate.unknown;
     }
 
+    // L12-polza-tts-catalog: цена озвучки за миллион символов
+    // (Polza Eleven/MiniMax/MAI/Deepgram) × символы текста. Токенная
+    // цена (Gemini) такой оценки не даёт — честно unknown дальше.
+    final ttsEstimate = _estimateTtsCharacters(media, prompt);
+    if (ttsEstimate != null) return ttsEstimate;
+
     // R-COST-1: медиа-цены RouterAI (image_pricing_raw / video_pricing_raw
     // из mediaParams) — приоритетный источник для медиа-моделей.
     final mediaEstimate = _estimateRouterAiMedia(
@@ -218,6 +224,54 @@ abstract final class CostEstimator {
       isKnown: true,
       formatted: '≈ ${_formatMoney(total, currency)} $label',
       currency: currency,
+    );
+  }
+
+  /// Оценка озвучки по `tts_per_million_characters`: плоский ключ
+  /// mediaParams (парсер Polza) либо сырые блоки цен каталога.
+  /// null — такой цены нет либо текст пуст.
+  static CostEstimate? _estimateTtsCharacters(
+    Map<String, dynamic>? media,
+    String prompt,
+  ) {
+    if (media == null) return null;
+    final chars = prompt.runes.length;
+    if (chars <= 0) return null;
+    double? price;
+    var currency = '';
+    final flat = media['tts_per_million_characters'];
+    if (flat is num) price = flat.toDouble();
+    if (flat is String) price = double.tryParse(flat.trim());
+    if (price != null) {
+      currency = (media['tts_currency'] ?? '').toString().trim();
+    } else {
+      for (final key in const <String>[
+        'top_provider_pricing_raw',
+        'model_pricing_raw',
+        'pricing_raw',
+      ]) {
+        final pricing = media[key];
+        if (pricing is! Map) continue;
+        final raw = pricing['tts_per_million_characters'];
+        price = raw is num
+            ? raw.toDouble()
+            : (raw is String ? double.tryParse(raw.trim()) : null);
+        if (price != null) {
+          currency = (pricing['currency'] ?? '').toString().trim();
+          break;
+        }
+      }
+    }
+    if (price == null || !price.isFinite || price < 0) return null;
+    final total = price * chars / 1000000;
+    if (!total.isFinite) return null;
+    final cur = currency.isEmpty ? 'RUB' : currency.toUpperCase();
+    return CostEstimate(
+      estimatedUsd: total,
+      unitLabel: 'за запрос',
+      isKnown: true,
+      formatted: '≈ ${_formatMoney(total, cur)} за запрос',
+      currency: cur,
     );
   }
 
