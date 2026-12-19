@@ -406,16 +406,36 @@ class AudioSpeechExecutor extends GenerationExecutor {
           return;
         }
       }
-      // google/gemini-*-tts отдают только pcm (mp3 -> ошибка 400),
-      // heygen-voice-1* — только pcm 44.1 кГц: формат фиксируется.
-      final forcedPcm = _pcmOnlyModel(model);
-      final format = forcedPcm
-          ? 'pcm'
-          : _chooseFormat(request.parameters['response_format']);
+      // L12-polza-tts-catalog: формат — только из снимка каталога.
+      // Снимок есть (voice_contract), а response_format в нём нет —
+      // каталог формат не дал (Polza Gemini/MAI/Deepgram): поле в
+      // запрос НЕ отправляется, придуманные MP3/WAV не изобретаем.
+      // Документированный контракт RouterAI сохраняется: его
+      // google/gemini-*-tts и heygen-voice-1* отдают только pcm.
+      // Старые вызовы без снимка — прежнее поведение совместимости.
+      final provider = (params['audio_provider'] ?? '')
+          .toString()
+          .trim()
+          .toLowerCase();
+      final snapshotFormat =
+          (params['response_format'] ?? '').toString().trim().toLowerCase();
+      final String format;
+      if (legacyNoContract) {
+        format = _pcmOnlyModel(model)
+            ? 'pcm'
+            : _chooseFormat(request.parameters['response_format']);
+      } else if (provider == 'routerai' && _pcmOnlyModel(model)) {
+        format = 'pcm';
+      } else {
+        format = snapshotFormat;
+      }
+      final languageCode =
+          (params['language_code'] ?? '').toString().trim();
       final body = <String, dynamic>{
         'model': model,
         'input': input,
-        'response_format': format,
+        if (format.isNotEmpty) 'response_format': format,
+        if (languageCode.isNotEmpty) 'language_code': languageCode,
         if (refs.isEmpty && voice.isNotEmpty) 'voice': voice,
         if (refs.isNotEmpty) 'input_references': refs,
       };
@@ -450,20 +470,87 @@ class AudioSpeechExecutor extends GenerationExecutor {
         return;
       }
 
-      final contentType =
+      var contentType =
           (resp.headers['content-type'] ?? '').toLowerCase();
-      final asPcm = format == 'pcm' || contentType.contains('pcm');
-      // R-AUDIO-1-fix-analyze (CI run 47569970964, Analyze Code):
-      // `var data = bytes;` выводил тип Uint8List (bytes — результат
-      // resp.stream.toBytes()), а присвоение List<int> от
-      // wrapPcmInWav падало с invalid_assignment. Явный тип List<int>:
-      // и Uint8List, и WAV-контейнер — List<int>.
-      List<int> data = bytes;
-      var ext = 'mp3';
-      if (asPcm) {
+      // L12-polza-tts-json: Polza /audio/speech отвечает НЕ сырыми
+      // байтами, а JSON-конвертом {audio: base64, contentType,
+      // usage:{cost_rub}} (доки Polza, POST Audio Speech). Раньше
+      // тело трактовалось как аудио: JSON-текст заворачивался в
+      // WAV-заголовок — отсюда шипение на живом тесте. RouterAI
+      // отдаёт сырые байты, его путь не меняется.
+      List<int> audioBytes = bytes;
+      MessageCost? envelopeCost;
+      final trimmed = utf8.decode(bytes, allowMalformed: true).trimLeft();
+      if (contentType.contains('json') || trimmed.startsWith('{')) {
+        Map<String, dynamic>? envelope;
+        try {
+          final decoded = jsonDecode(trimmed);
+          if (decoded is Map) {
+            envelope = decoded.cast<String, dynamic>();
+          }
+        } on FormatException {
+          envelope = null;
+        }
+        final b64 = (envelope?['audio'] ?? '').toString().trim();
+        if (envelope == null || b64.isEmpty) {
+          yield const GenerationFailure(
+            UnknownGenError(
+              details: 'Провайдер вернул ответ без аудио.',
+            ),
+          );
+          return;
+        }
+        final payload =
+            b64.contains(',') ? b64.substring(b64.indexOf(',') + 1) : b64;
+        try {
+          audioBytes = base64Decode(payload.replaceAll(RegExp(r'\s'), ''));
+        } on FormatException {
+          yield const GenerationFailure(
+            UnknownGenError(
+              details: 'Провайдер вернул повреждённое аудио.',
+            ),
+          );
+          return;
+        }
+        if (audioBytes.isEmpty) {
+          yield const GenerationFailure(
+            UnknownGenError(details: 'Провайдер вернул пустое аудио.'),
+          );
+          return;
+        }
+        final ct = (envelope['contentType'] ?? '')
+            .toString()
+            .trim()
+            .toLowerCase();
+        if (ct.isNotEmpty) contentType = ct;
+        final usage = envelope['usage'];
+        if (usage is Map) {
+          final raw = usage['cost_rub'] ?? usage['cost'];
+          final cost = raw is num
+              ? raw.toDouble()
+              : (raw is String ? double.tryParse(raw.trim()) : null);
+          if (cost != null && cost.isFinite && cost >= 0) {
+            envelopeCost = MessageCost(cost: cost, currency: 'RUB');
+          }
+        }
+      }
+      // L12-polza-tts-catalog: контейнер определяется по ФАКТУ ответа
+      // (magic-байты, затем content-type, затем запрошенный формат
+      // каталога), а не предположением приложения. Готовый WAV/MP3/
+      // FLAC/OGG сохраняется как есть — раньше любой ответ при
+      // «WAV (PCM)» заворачивался в WAV-заголовок поверх контейнера,
+      // отсюда шипение; MP3-запрос модели без формата давал тишину.
+      // Сырой PCM (нет контейнера) оборачивается в WAV: частота —
+      // из content-type (rate=), иначе документированная для
+      // Gemini TTS 24 кГц / heygen 44.1 кГц.
+      // R-AUDIO-1-fix-analyze: явный тип List<int> (Uint8List и
+      // WAV-контейнер — оба List<int>).
+      List<int> data = audioBytes;
+      var ext = _audioExtension(audioBytes, contentType, format);
+      if (ext == 'pcm') {
         data = ArtifactMaterializer.wrapPcmInWav(
-          bytes,
-          sampleRate: _sampleRate(model),
+          audioBytes,
+          sampleRate: _sampleRate(model, contentType),
         );
         ext = 'wav';
       }
@@ -494,10 +581,21 @@ class AudioSpeechExecutor extends GenerationExecutor {
               '')
           .trim();
 
+      // Оценка по каталожной цене за символы (снимок запроса):
+      // применяется ТОЛЬКО когда фактическую стоимость провайдер
+      // не вернул, и помечается isEstimate — факт не подменяется.
+      final estimatedCost = _estimatedCost(params, input);
+
       // L10-audio-result-cost: файл уже сохранён и оплачен. Без ID
-      // стоимости не будет — доставляем сразу с cost null.
+      // фактической стоимости не будет — доставляем с оценкой по
+      // каталогу, если цена за символы есть, иначе cost null.
       if (genId.isEmpty) {
-        yield GenCompleted(jobId: '', localPath: path, kind: 'audio');
+        yield GenCompleted(
+          jobId: '',
+          localPath: path,
+          kind: 'audio',
+          cost: envelopeCost ?? estimatedCost,
+        );
         return;
       }
 
@@ -530,7 +628,9 @@ class AudioSpeechExecutor extends GenerationExecutor {
           jobId: genId,
           localPath: path,
           kind: 'audio',
-          cost: firstCost,
+          // Факт провайдера приоритетен; нет факта — оценка по
+          // каталожной цене за символы (isEstimate), если она есть.
+          cost: firstCost ?? envelopeCost ?? estimatedCost,
         );
         return;
       }
@@ -545,10 +645,12 @@ class AudioSpeechExecutor extends GenerationExecutor {
       // L12-routerai-tts-cost: ждём весь цикл повторов (~30 с), а не
       // прежние 5 с одного GET; карточка обновится GenCostUpdated,
       // «стоимость неизвестна» останется только после исчерпания
-      // повторов. costLateWait сохранён как тестовый шов совместимости.
+      // повторов. Поздний факт приоритетен; факта нет — оценка по
+      // каталогу (Polza). costLateWait — тестовый шов совместимости.
       final lateCost = await costFuture;
-      if (lateCost != null && !_cancelled) {
-        yield GenCostUpdated(jobId: genId, cost: lateCost);
+      final deliveredCost = lateCost ?? envelopeCost ?? estimatedCost;
+      if (deliveredCost != null && !_cancelled) {
+        yield GenCostUpdated(jobId: genId, cost: deliveredCost);
       }
     } on TimeoutException {
       if (!_cancelled) {
@@ -582,10 +684,89 @@ class AudioSpeechExecutor extends GenerationExecutor {
         l.contains('tts');
   }
 
-  /// Частота дискретизации pcm-ответа: heygen — 44.1 кГц, остальные
-  /// (Gemini TTS) — 24 кГц.
-  static int _sampleRate(String model) =>
-      model.toLowerCase().contains('heygen') ? 44100 : 24000;
+  /// Частота дискретизации сырого pcm-ответа: явный `rate=` из
+  /// content-type приоритетен; иначе heygen — 44.1 кГц, остальные
+  /// (Gemini TTS) — 24 кГц (документированные значения).
+  static int _sampleRate(String model, [String contentType = '']) {
+    final m = RegExp(r'rate=(\d+)').firstMatch(contentType);
+    final rate = m == null ? null : int.tryParse(m.group(1)!);
+    if (rate != null && rate > 0) return rate;
+    return model.toLowerCase().contains('heygen') ? 44100 : 24000;
+  }
+
+  /// Расширение фактического контейнера ответа: magic-байты ->
+  /// content-type -> запрошенный формат каталога. 'pcm' означает
+  /// сырой PCM без контейнера (нужна WAV-обёртка).
+  static String _audioExtension(
+    List<int> bytes,
+    String contentType,
+    String requestedFormat,
+  ) {
+    bool startsWith(List<int> magic, [int offset = 0]) {
+      if (bytes.length < offset + magic.length) return false;
+      for (var i = 0; i < magic.length; i++) {
+        if (bytes[offset + i] != magic[i]) return false;
+      }
+      return true;
+    }
+
+    // RIFF....WAVE — готовый WAV, заголовок повторно не добавляем.
+    if (startsWith(const <int>[0x52, 0x49, 0x46, 0x46]) &&
+        startsWith(const <int>[0x57, 0x41, 0x56, 0x45], 8)) {
+      return 'wav';
+    }
+    if (startsWith(const <int>[0x49, 0x44, 0x33]) || // ID3
+        (bytes.length >= 2 &&
+            bytes[0] == 0xFF &&
+            (bytes[1] & 0xE0) == 0xE0)) {
+      return 'mp3';
+    }
+    if (startsWith(const <int>[0x4F, 0x67, 0x67, 0x53])) return 'ogg';
+    if (startsWith(const <int>[0x66, 0x4C, 0x61, 0x43])) return 'flac';
+    if (startsWith(const <int>[0x66, 0x74, 0x79, 0x70], 4)) return 'm4a';
+
+    final ct = contentType;
+    if (ct.contains('pcm') || ct.contains('l16')) return 'pcm';
+    if (ct.contains('mpeg') || ct.contains('mp3')) return 'mp3';
+    if (ct.contains('wav') || ct.contains('wave')) return 'wav';
+    if (ct.contains('ogg') || ct.contains('opus')) return 'ogg';
+    if (ct.contains('flac')) return 'flac';
+    if (ct.contains('aac')) return 'aac';
+    if (ct.contains('mp4') || ct.contains('m4a')) return 'm4a';
+
+    final f = requestedFormat.trim().toLowerCase();
+    if (f == 'pcm') return 'pcm';
+    if (const <String>{'mp3', 'wav', 'flac', 'opus', 'aac', 'ogg', 'm4a'}
+        .contains(f)) {
+      return f == 'opus' ? 'ogg' : f;
+    }
+    // Формат каталог не дал и контейнер не опознан: ответ трактуем
+    // как сырой PCM (Gemini TTS) и оборачиваем в WAV, а не сохраняем
+    // беззаголовочный поток под чужим расширением.
+    return 'pcm';
+  }
+
+  /// Оценка стоимости по снимку каталожной цены за миллион символов;
+  /// null — цены в снимке нет (токенная цена Gemini и т.п.).
+  static MessageCost? _estimatedCost(
+    Map<String, dynamic> params,
+    String input,
+  ) {
+    final raw = params['tts_per_million_characters'];
+    final price = raw is num
+        ? raw.toDouble()
+        : (raw is String ? double.tryParse(raw.trim()) : null);
+    if (price == null || !price.isFinite || price < 0) return null;
+    final chars = input.runes.length;
+    if (chars <= 0) return null;
+    final currency =
+        (params['tts_currency'] ?? '').toString().trim().toUpperCase();
+    return MessageCost(
+      cost: price * chars / 1000000,
+      currency: currency.isEmpty ? 'RUB' : currency,
+      isEstimate: true,
+    );
+  }
 
   /// Формат: снимок запроса (GenerationRequest.parameters) приоритетен;
   /// глобальный AudioSelectionStore — только совместимый фоллбэк, когда
