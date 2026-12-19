@@ -18,6 +18,23 @@ enum AudioVoiceRequirement {
   unknown,
 }
 
+/// Поддержка русского языка озвучкой — ТОЛЬКО по данным каталога.
+///
+/// L12-polza-tts-catalog:
+///  - [supported]: каталог перечислил `language_code` с `ru` (Eleven,
+///    MiniMax) либо среди голосов есть русский;
+///  - [unsupported]: каталог перечислил языки без `ru`, либо все
+///    голоса несут языковые метки и русской среди них нет (MAI:
+///    en-US/es-MX/fr-FR/de-DE; Deepgram: суффиксы -en/-es/...);
+///  - [unknown]: каталог язык не указал и по голосам он не виден
+///    (Gemini: Zephyr/Kore) — ни поддержку, ни её отсутствие
+///    приложение не придумывает.
+enum AudioRussianSupport {
+  supported,
+  unsupported,
+  unknown,
+}
+
 /// Возможности озвучки активной модели: голоса, обязательность voice,
 /// клонирование по образцу, допустимые форматы и ссылка на документацию.
 ///
@@ -38,7 +55,30 @@ class AudioVoiceCapabilities {
   final List<String> voices;
   final AudioVoiceRequirement requirement;
   final bool supportsVoiceClone;
+
+  /// Форматы выходного аудио: у Polza — только `response_format` из
+  /// каталога (пустой список = каталог формат не дал, приложение его
+  /// не изобретает и поле в запрос не отправляет); у RouterAI —
+  /// документированные mp3/pcm (Gemini/heygen — только pcm).
   final List<String> formats;
+
+  /// Дефолтный формат из каталога (`response_format.default`), если
+  /// каталог его назвал и он входит в [formats].
+  final String formatDefault;
+
+  /// Языки из каталога (`parameters.language_code.values`) в исходном
+  /// порядке; пустой список — каталог язык не перечислил.
+  final List<String> languages;
+
+  /// Дефолтный язык из каталога (`language_code.default`), если назван.
+  final String languageDefault;
+
+  /// Цена озвучки за миллион символов из каталога
+  /// (`pricing.tts_per_million_characters`); null — такой цены нет
+  /// (например, токенная цена Gemini): оценку не выдумываем.
+  final double? ttsPricePerMillionChars;
+  final String ttsCurrency;
+
   final String docsUrl;
   final String providerId;
 
@@ -47,13 +87,66 @@ class AudioVoiceCapabilities {
     this.voices = const <String>[],
     this.requirement = AudioVoiceRequirement.unknown,
     this.supportsVoiceClone = false,
-    this.formats = const <String>['mp3', 'pcm'],
+    this.formats = const <String>[],
+    this.formatDefault = '',
+    this.languages = const <String>[],
+    this.languageDefault = '',
+    this.ttsPricePerMillionChars,
+    this.ttsCurrency = '',
     this.docsUrl = '',
     this.providerId = '',
   });
 
   bool get requiresVoice => requirement == AudioVoiceRequirement.required;
   bool get voiceOptional => requirement == AudioVoiceRequirement.optional;
+
+  /// Русский язык по каталогу/голосам (см. [AudioRussianSupport]).
+  AudioRussianSupport get russianSupport {
+    if (languages.isNotEmpty) {
+      final lower = languages.map((e) => e.trim().toLowerCase()).toList();
+      if (lower.any((e) => e == 'ru' || e.startsWith('ru-') ||
+          e.startsWith('ru_'))) {
+        return AudioRussianSupport.supported;
+      }
+      // Только 'auto' — каталог язык не зафиксировал: честно unknown.
+      if (lower.every((e) => e == 'auto')) {
+        return AudioRussianSupport.unknown;
+      }
+      return AudioRussianSupport.unsupported;
+    }
+    final voiceLangs = <String>{};
+    for (final v in voices) {
+      final lang = _voiceLanguage(v);
+      if (lang != null) voiceLangs.add(lang);
+    }
+    if (voiceLangs.contains('ru')) return AudioRussianSupport.supported;
+    if (voiceLangs.isNotEmpty) return AudioRussianSupport.unsupported;
+    return AudioRussianSupport.unknown;
+  }
+
+  /// Языковая метка ID голоса, если она в нём явно записана:
+  /// префикс локали (`en-US-Harper:MAI-Voice-2` -> en) либо суффикс
+  /// (`aura-2-thalia-en` -> en). Имена без метки (Zephyr, Kore,
+  /// Wise_Woman) дают null — язык по ним не угадываем.
+  static String? _voiceLanguage(String voice) {
+    final v = voice.trim();
+    final prefix = RegExp(r'^([a-z]{2})[-_][A-Z]{2}(?:[-_:]|$)')
+        .firstMatch(v);
+    if (prefix != null) return prefix.group(1);
+    final suffix = RegExp(r'[-_]([a-z]{2})$').firstMatch(v);
+    if (suffix != null) return suffix.group(1);
+    return null;
+  }
+
+  /// Оценка стоимости озвучки [text] по каталожной цене за символы;
+  /// null — цены за символы в каталоге нет.
+  double? estimateCostForText(String text) {
+    final price = ttsPricePerMillionChars;
+    if (price == null || !price.isFinite || price < 0) return null;
+    final chars = text.runes.length;
+    if (chars <= 0) return null;
+    return price * chars / 1000000;
+  }
 
   /// Собирает возможности из записи каталога и известных правил
   /// выбранного провайдера. [isTts] — активная модель является озвучкой
@@ -175,12 +268,33 @@ class AudioVoiceCapabilities {
             ? AudioVoiceRequirement.optional
             : AudioVoiceRequirement.unknown;
 
+    final languages = _dedupe(_stringsFrom(
+      _mediaValue(
+        media,
+        const <String>['language_codes', 'language_code', 'languages'],
+      ),
+    ));
+    final languageDefault = _stringFrom(
+      _mediaValue(media, const <String>['language_code_default']),
+    );
+    final formatDefaultRaw = _stringFrom(
+      _mediaValue(media, const <String>['response_format_default']),
+    ).toLowerCase();
+    final formats = _formatsFor(id, media, isRouterAi: isRouterAi);
+    final ttsPrice = _ttsPrice(media);
     return AudioVoiceCapabilities(
       modelId: id,
       voices: voices,
       requirement: req,
       supportsVoiceClone: clone,
-      formats: _formatsFor(id, media),
+      formats: formats,
+      formatDefault:
+          formats.contains(formatDefaultRaw) ? formatDefaultRaw : '',
+      languages: languages,
+      languageDefault:
+          languages.contains(languageDefault) ? languageDefault : '',
+      ttsPricePerMillionChars: ttsPrice.$1,
+      ttsCurrency: ttsPrice.$2,
       docsUrl: isRouterAi
           ? 'https://routerai.ru/docs/guides/overview/multimodal/text-to-speech'
           : isPolza
@@ -200,20 +314,44 @@ class AudioVoiceCapabilities {
   Map<String, dynamic> requestParameters({
     String? voice,
     String? format,
+    String? language,
     List<String> samplePaths = const <String>[],
   }) {
     final v = (voice ?? '').trim();
     final f = (format ?? '').trim().toLowerCase();
-    final effectiveFormat =
-        f.isNotEmpty ? f : (formats.isNotEmpty ? formats.first : 'mp3');
+    // Формат — только из каталога/документации провайдера ([formats]).
+    // Список пуст (Polza-модель без response_format в каталоге) —
+    // поле response_format в запрос НЕ отправляется: придуманные
+    // MP3/WAV давали тишину и шипение.
+    final effectiveFormat = formats.contains(f)
+        ? f
+        : (formatDefault.isNotEmpty
+            ? formatDefault
+            : (formats.isNotEmpty ? formats.first : ''));
+    // Язык — только значение из каталога; выбор вне списка (или
+    // модель без language_code) поле не создаёт.
+    final lang = (language ?? '').trim();
+    final effectiveLanguage = languages.contains(lang)
+        ? lang
+        : (languages.contains('ru')
+            ? 'ru'
+            : (languageDefault.isNotEmpty ? languageDefault : ''));
     final paths = <String>[
       for (final p in samplePaths)
         if (p.trim().isNotEmpty) p.trim(),
     ];
     return <String, dynamic>{
       'voice_contract': requirement.name,
+      if (providerId.isNotEmpty) 'audio_provider': providerId,
       if (v.isNotEmpty && paths.isEmpty) 'voice': v,
       if (effectiveFormat.isNotEmpty) 'response_format': effectiveFormat,
+      if (effectiveLanguage.isNotEmpty) 'language_code': effectiveLanguage,
+      // Цена за символы из каталога — снимок для честной оценки
+      // стоимости после генерации, если провайдер не вернёт факт.
+      if (ttsPricePerMillionChars != null)
+        'tts_per_million_characters': ttsPricePerMillionChars,
+      if (ttsPricePerMillionChars != null && ttsCurrency.isNotEmpty)
+        'tts_currency': ttsCurrency,
       if (supportsVoiceClone) 'supports_voice_clone': true,
       if (paths.isNotEmpty) 'audio_sample_paths': paths,
     };
@@ -274,18 +412,26 @@ class AudioVoiceCapabilities {
     return ext;
   }
 
-  /// Форматы, которые реально поддерживает приложение для этой модели:
-  /// каталог (`response_formats`) приоритетен, затем документация
-  /// провайдера/модели (Gemini TTS и heygen — только pcm).
+  /// Форматы выходного аудио.
+  ///
+  /// L12-polza-tts-catalog: каталог (`response_formats` /
+  /// `parameters.response_format.values`) — единственный источник
+  /// для Polza и прочих провайдеров, значения сохраняются КАК ЕСТЬ
+  /// (mp3/wav/flac/opus/pcm/aac — wav больше не превращается в pcm).
+  /// Каталог формат не дал — список пуст, приложение формат не
+  /// изобретает. Исключение — документированный контракт RouterAI:
+  /// response_format mp3/pcm, Gemini TTS и heygen — только pcm.
   static List<String> _formatsFor(
     String modelId,
-    Map<String, dynamic>? media,
-  ) {
+    Map<String, dynamic>? media, {
+    bool isRouterAi = false,
+  }) {
     final fromCatalog = _stringsFrom(
       _mediaValue(
         media,
         const <String>[
           'response_formats',
+          'response_format',
           'supported_response_formats',
           'audio_formats',
         ],
@@ -295,13 +441,11 @@ class AudioVoiceCapabilities {
       final out = <String>[];
       for (final raw in fromCatalog) {
         final f = raw.trim().toLowerCase();
-        final app = f == 'wav' ? 'pcm' : f;
-        if ((app == 'mp3' || app == 'pcm') && !out.contains(app)) {
-          out.add(app);
-        }
+        if (f.isNotEmpty && !out.contains(f)) out.add(f);
       }
       if (out.isNotEmpty) return out;
     }
+    if (!isRouterAi) return const <String>[];
     final l = modelId.toLowerCase();
     if (l.contains('heygen') ||
         ((l.contains('google') || l.contains('gemini')) &&
@@ -310,6 +454,41 @@ class AudioVoiceCapabilities {
     }
     return const <String>['mp3', 'pcm'];
   }
+
+  /// Цена за миллион символов и валюта: плоские ключи mediaParams
+  /// (парсер Polza) либо сырые блоки цен каталога
+  /// (`top_provider_pricing_raw` / `model_pricing_raw` /
+  /// `pricing_raw`) — старый кэш каталога тоже читается.
+  static (double?, String) _ttsPrice(Map<String, dynamic>? media) {
+    if (media == null) return (null, '');
+    final flat = _asDouble(media['tts_per_million_characters']);
+    if (flat != null) {
+      return (flat, _stringFrom(media['tts_currency']));
+    }
+    for (final key in const <String>[
+      'top_provider_pricing_raw',
+      'model_pricing_raw',
+      'pricing_raw',
+    ]) {
+      final pricing = media[key];
+      if (pricing is Map) {
+        final price = _asDouble(pricing['tts_per_million_characters']);
+        if (price != null) {
+          return (price, _stringFrom(pricing['currency']));
+        }
+      }
+    }
+    return (null, '');
+  }
+
+  static double? _asDouble(Object? v) {
+    if (v is num) return v.toDouble();
+    if (v is String) return double.tryParse(v.trim().replaceAll(',', '.'));
+    return null;
+  }
+
+  static String _stringFrom(Object? v) =>
+      v is String ? v.trim() : (v == null ? '' : v.toString().trim());
 
   /// Документированная таблица клонирования RouterAI (раздел
   /// «Клонирование голоса по образцу»):
