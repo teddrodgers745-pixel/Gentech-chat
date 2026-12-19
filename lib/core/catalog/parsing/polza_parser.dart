@@ -170,12 +170,68 @@ abstract final class PolzaParser {
     final outputFormats = paramsMap == null
         ? const <String>[]
         : constraintValues(paramsMap['output_format']);
+    // L12-polza-tts-catalog: TTS-параметры каталога как есть. Язык,
+    // формат и цена за символы существуют ТОЛЬКО там, где их дал
+    // каталог (Eleven/MiniMax — language_code + response_format;
+    // Gemini/MAI/Deepgram — ни того, ни другого). Отсутствующий
+    // параметр ключ НЕ создаёт: приложение не изобретает MP3/WAV и
+    // не приписывает модели языки.
+    final isTts = type == 'tts';
+    final ttsVoices = isTts && paramsMap != null
+        ? constraintValues(paramsMap['voice'])
+        : const <String>[];
+    final ttsVoiceDefault = isTts && paramsMap != null
+        ? asStr(asMap(paramsMap['voice'])?['default'])
+        : null;
+    final languageCodes = isTts && paramsMap != null
+        ? constraintValues(paramsMap['language_code'])
+        : const <String>[];
+    final languageCodeDefault = isTts && paramsMap != null
+        ? asStr(asMap(paramsMap['language_code'])?['default'])
+        : null;
+    final responseFormats = isTts && paramsMap != null
+        ? constraintValues(paramsMap['response_format'])
+        : const <String>[];
+    final responseFormatDefault = isTts && paramsMap != null
+        ? asStr(asMap(paramsMap['response_format'])?['default'])
+        : null;
+    // Цена озвучки за миллион символов (top_provider.pricing, как в
+    // живом каталоге; фоллбэк — pricing самой записи). Токенная цена
+    // Gemini сюда не попадает: tts-оценку для неё не выдумываем.
+    double? ttsPerMillionChars;
+    String? ttsCurrency;
+    if (isTts) {
+      for (final spot in <Map<String, dynamic>?>[topProvider, m]) {
+        final pricing = asMap(spot?['pricing']);
+        if (pricing == null) continue;
+        ttsPerMillionChars =
+            asDouble(pricing['tts_per_million_characters']);
+        if (ttsPerMillionChars != null) {
+          ttsCurrency = asStr(pricing['currency']);
+          break;
+        }
+      }
+    }
     final mediaParams = <String, dynamic>{
       if (pricingTiers.isNotEmpty) 'pricing_tiers': pricingTiers,
       if (imagesMin != null) 'images_min': imagesMin,
       if (imagesMax != null) 'images_max': imagesMax,
       if (promptMaxLength != null) 'prompt_max_length': promptMaxLength,
       if (outputFormats.isNotEmpty) 'output_formats': outputFormats,
+      if (ttsVoices.isNotEmpty) 'voices': ttsVoices,
+      if (ttsVoiceDefault != null && ttsVoiceDefault.isNotEmpty)
+        'voice_default': ttsVoiceDefault,
+      if (languageCodes.isNotEmpty) 'language_codes': languageCodes,
+      if (languageCodeDefault != null && languageCodeDefault.isNotEmpty)
+        'language_code_default': languageCodeDefault,
+      if (responseFormats.isNotEmpty) 'response_formats': responseFormats,
+      if (responseFormatDefault != null &&
+          responseFormatDefault.isNotEmpty)
+        'response_format_default': responseFormatDefault,
+      if (ttsPerMillionChars != null)
+        'tts_per_million_characters': ttsPerMillionChars,
+      if (ttsPerMillionChars != null && ttsCurrency != null)
+        'tts_currency': ttsCurrency,
     };
 
     return CatalogEntry(
