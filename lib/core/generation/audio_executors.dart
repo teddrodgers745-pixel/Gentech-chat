@@ -423,8 +423,70 @@ class AudioSpeechExecutor extends GenerationExecutor {
         return;
       }
 
-      final contentType =
+      var contentType =
           (resp.headers['content-type'] ?? '').toLowerCase();
+      // L12-polza-tts-json: Polza /audio/speech отвечает НЕ сырыми
+      // байтами, а JSON-конвертом {audio: base64, contentType,
+      // usage:{cost_rub}} (доки Polza, POST Audio Speech). Раньше
+      // тело трактовалось как аудио: JSON-текст заворачивался в
+      // WAV-заголовок — отсюда шипение на живом тесте. RouterAI
+      // отдаёт сырые байты, его путь не меняется.
+      List<int> audioBytes = bytes;
+      MessageCost? envelopeCost;
+      final trimmed = utf8.decode(bytes, allowMalformed: true).trimLeft();
+      if (contentType.contains('json') || trimmed.startsWith('{')) {
+        Map<String, dynamic>? envelope;
+        try {
+          final decoded = jsonDecode(trimmed);
+          if (decoded is Map) {
+            envelope = decoded.cast<String, dynamic>();
+          }
+        } on FormatException {
+          envelope = null;
+        }
+        final b64 = (envelope?['audio'] ?? '').toString().trim();
+        if (envelope == null || b64.isEmpty) {
+          yield const GenerationFailure(
+            UnknownGenError(
+              details: 'Провайдер вернул ответ без аудио.',
+            ),
+          );
+          return;
+        }
+        final payload =
+            b64.contains(',') ? b64.substring(b64.indexOf(',') + 1) : b64;
+        try {
+          audioBytes = base64Decode(payload.replaceAll(RegExp(r'\s'), ''));
+        } on FormatException {
+          yield const GenerationFailure(
+            UnknownGenError(
+              details: 'Провайдер вернул повреждённое аудио.',
+            ),
+          );
+          return;
+        }
+        if (audioBytes.isEmpty) {
+          yield const GenerationFailure(
+            UnknownGenError(details: 'Провайдер вернул пустое аудио.'),
+          );
+          return;
+        }
+        final ct = (envelope['contentType'] ?? '')
+            .toString()
+            .trim()
+            .toLowerCase();
+        if (ct.isNotEmpty) contentType = ct;
+        final usage = envelope['usage'];
+        if (usage is Map) {
+          final raw = usage['cost_rub'] ?? usage['cost'];
+          final cost = raw is num
+              ? raw.toDouble()
+              : (raw is String ? double.tryParse(raw.trim()) : null);
+          if (cost != null && cost.isFinite && cost >= 0) {
+            envelopeCost = MessageCost(cost: cost, currency: 'RUB');
+          }
+        }
+      }
       // L12-polza-tts-catalog: контейнер определяется по ФАКТУ ответа
       // (magic-байты, затем content-type, затем запрошенный формат
       // каталога), а не предположением приложения. Готовый WAV/MP3/
@@ -436,11 +498,11 @@ class AudioSpeechExecutor extends GenerationExecutor {
       // Gemini TTS 24 кГц / heygen 44.1 кГц.
       // R-AUDIO-1-fix-analyze: явный тип List<int> (Uint8List и
       // WAV-контейнер — оба List<int>).
-      List<int> data = bytes;
-      var ext = _audioExtension(bytes, contentType, format);
+      List<int> data = audioBytes;
+      var ext = _audioExtension(audioBytes, contentType, format);
       if (ext == 'pcm') {
         data = ArtifactMaterializer.wrapPcmInWav(
-          bytes,
+          audioBytes,
           sampleRate: _sampleRate(model, contentType),
         );
         ext = 'wav';
@@ -485,7 +547,7 @@ class AudioSpeechExecutor extends GenerationExecutor {
           jobId: '',
           localPath: path,
           kind: 'audio',
-          cost: estimatedCost,
+          cost: envelopeCost ?? estimatedCost,
         );
         return;
       }
@@ -520,7 +582,7 @@ class AudioSpeechExecutor extends GenerationExecutor {
           kind: 'audio',
           // Факт провайдера приоритетен; нет факта — оценка по
           // каталожной цене за символы (isEstimate), если она есть.
-          cost: firstCost ?? estimatedCost,
+          cost: firstCost ?? envelopeCost ?? estimatedCost,
         );
         return;
       }
@@ -539,7 +601,7 @@ class AudioSpeechExecutor extends GenerationExecutor {
         lateCost = null;
       }
       // Поздний факт приоритетен; факта нет — оценка по каталогу.
-      final deliveredCost = lateCost ?? estimatedCost;
+      final deliveredCost = lateCost ?? envelopeCost ?? estimatedCost;
       if (deliveredCost != null && !_cancelled) {
         yield GenCostUpdated(jobId: genId, cost: deliveredCost);
       }
