@@ -421,4 +421,72 @@ void main() {
     expect(done.localPath, endsWith('.mp3'));
     expect(await File(done.localPath).readAsBytes(), server.payload);
   });
+
+  test(
+      'Исполнитель Polza JSON-конверт: base64 PCM распаковывается, '
+      'WAV 24 кГц, стоимость — факт usage.cost_rub', () async {
+    final server = await _FakePolza.start();
+    addTearDown(server.close);
+    final temp = await Directory.systemTemp.createTemp('l12_json');
+    addTearDown(() => ArtifactMaterializer.documentsDirOverride = null);
+    addTearDown(() => temp.delete(recursive: true));
+    ArtifactMaterializer.documentsDirOverride = temp.path;
+    final pcm = <int>[0, 0, 16, 0, 32, 0, 48, 0];
+    server
+      ..payload = utf8.encode(jsonEncode(<String, dynamic>{
+        'audio': base64Encode(pcm),
+        'contentType': 'audio/pcm',
+        'model': 'google/gemini-3.1-flash-tts-preview',
+        'usage': <String, dynamic>{'characters': 7, 'cost_rub': 0.42},
+      }))
+      ..contentType = 'application/json';
+
+    final caps = _caps(_gemini());
+    final events = await _runSpeech(
+      server,
+      caps.modelId,
+      'Привет!',
+      caps.requestParameters(voice: 'Kore'),
+    );
+    expect(events.whereType<GenerationFailure>(), isEmpty);
+    final done = events.whereType<GenCompleted>().single;
+    expect(done.localPath, endsWith('.wav'));
+    final bytes = await File(done.localPath).readAsBytes();
+    // В файле — распакованый PCM, а не JSON-текст конверта.
+    expect(bytes.length, 44 + pcm.length);
+    expect(bytes.sublist(44), pcm);
+    final rate = bytes[24] |
+        (bytes[25] << 8) |
+        (bytes[26] << 16) |
+        (bytes[27] << 24);
+    expect(rate, 24000);
+    // Факт провайдера, не оценка и не «неизвестна».
+    expect(done.cost, isNotNull);
+    expect(done.cost!.isEstimate, isFalse);
+    expect(done.cost!.cost, closeTo(0.42, 0.000001));
+    expect(done.cost!.currency, 'RUB');
+  });
+
+  test('Исполнитель Polza JSON без аудио: честная ошибка, не шипение',
+      () async {
+    final server = await _FakePolza.start();
+    addTearDown(server.close);
+    final temp = await Directory.systemTemp.createTemp('l12_json_empty');
+    addTearDown(() => ArtifactMaterializer.documentsDirOverride = null);
+    addTearDown(() => temp.delete(recursive: true));
+    ArtifactMaterializer.documentsDirOverride = temp.path;
+    server
+      ..payload = utf8.encode('{"model":"google/gemini-3.1-flash-tts-preview"}')
+      ..contentType = 'application/json';
+
+    final caps = _caps(_gemini());
+    final events = await _runSpeech(
+      server,
+      caps.modelId,
+      'Привет!',
+      caps.requestParameters(voice: 'Kore'),
+    );
+    expect(events.whereType<GenCompleted>(), isEmpty);
+    expect(events.whereType<GenerationFailure>(), hasLength(1));
+  });
 }
