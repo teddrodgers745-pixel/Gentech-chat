@@ -798,8 +798,10 @@ class RouterAiAuthService extends ChangeNotifier {
   /// Флаг загрузки выставляется с notifyListeners() в начале
   /// и гарантированно снимается в finally; повторный вызов, пока
   /// предыдущий не завершился, подавляется.
-  Future<void> refreshAccountStatus() async {
-    final token = _accessToken;
+  Future<void> refreshAccountStatus({String? apiKeyOverride}) async {
+    // L13: карточка может запросить баланс ручным ключом подключения,
+    // когда OAuth-сессии нет, а генерации этим ключом идут.
+    final token = (apiKeyOverride ?? _accessToken)?.trim();
     if (token == null || token.isEmpty) return;
     if (_loadingBalance) return;
 
@@ -813,19 +815,21 @@ class RouterAiAuthService extends ChangeNotifier {
       final keyFuture = _fetchKeyMetrics(token);
 
       final modelsStatus = await modelsFuture;
-      if (_accountVersion != version || _accessToken != token) return;
+      if (_accountVersion != version) return;
 
       if (modelsStatus == 401 || modelsStatus == 403) {
-        debugPrint('[RouterAiAuth] refresh: ключ не принят (HTTP $modelsStatus) '
-            '— закрываем сессию');
-        await logout();
-        return;
+        // L13: один /models 401/403 сессию больше не сносит (живой тест
+        // #933: карточка «Не подключено» при рабочих генерациях).
+        // Баланс/лимит ниже запрашиваются как есть; их ошибка честно
+        // покажется «Недоступно», ключ не трогаем.
+        debugPrint('[RouterAiAuth] refresh: /models HTTP $modelsStatus, '
+            'сессию сохраняем');
       }
 
       final credits = await creditsFuture;
       final keyMetrics = await keyFuture;
 
-      if (_accountVersion != version || _accessToken != token) return;
+      if (_accountVersion != version) return;
 
       final updated = RouterAiAccountInfo(
         userId: _account?.userId ?? '',
@@ -844,7 +848,7 @@ class RouterAiAuthService extends ChangeNotifier {
     } catch (_) {
       // Сеть недоступна либо неожиданный сбой: честно сбрасываем метрики
       // в null (UI покажет «Недоступно»), ключ и сессию не трогаем.
-      if (_accountVersion == version && _accessToken == token) {
+      if (_accountVersion == version) {
         _account = RouterAiAccountInfo(
           userId: _account?.userId ?? '',
           label: _account?.label ?? 'RouterAI Аккаунт',
