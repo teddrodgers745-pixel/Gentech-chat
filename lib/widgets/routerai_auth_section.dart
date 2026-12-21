@@ -53,10 +53,33 @@ class _RouterAiAuthSectionState extends State<RouterAiAuthSection> {
     // настроек карточка аутентифицированного аккаунта сразу обновляет
     // данные сессии (баланс, лимит и метку аккаунта).
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (routerAiAuth.isAuthenticated && !routerAiAuth.isLoadingBalance) {
+      if (routerAiAuth.isLoadingBalance) return;
+      if (routerAiAuth.isAuthenticated) {
         unawaited(routerAiAuth.refreshAccountStatus());
+      } else if (_manualRouterKey().isNotEmpty) {
+        // L13: генерации идут ручным ключом — баланс запрашиваем им же.
+        unawaited(routerAiAuth.refreshAccountStatus(
+          apiKeyOverride: _manualRouterKey(),
+        ));
       }
     });
+  }
+
+  /// L13: ручной ключ RouterAI из настроек/активного пресета — тот же
+  /// источник, что у генераций (effectiveConfig/keyForProvider).
+  /// Карточка раньше знала только OAuth-сессию и показывала
+  /// «Не подключено»/«Войдите» при рабочем ключе.
+  static String _manualRouterKey() {
+    bool isRouter(String url) =>
+        url.toLowerCase().contains('routerai.ru');
+    final pr = presets.active;
+    if (pr != null && isRouter(pr.baseUrl) && pr.apiKey.trim().isNotEmpty) {
+      return pr.apiKey.trim();
+    }
+    if (isRouter(settings.baseUrl) && settings.apiKey.trim().isNotEmpty) {
+      return settings.apiKey.trim();
+    }
+    return '';
   }
 
   Future<void> _manualCodeDialog(BuildContext context) async {
@@ -124,7 +147,10 @@ class _RouterAiAuthSectionState extends State<RouterAiAuthSection> {
     setState(() => _refreshing = true);
     try {
       await Future.wait<void>(<Future<void>>[
-        routerAiAuth.refreshAccountStatus(),
+        routerAiAuth.refreshAccountStatus(
+          apiKeyOverride:
+              routerAiAuth.isAuthenticated ? null : _manualRouterKey(),
+        ),
         providerCatalog.sync(
           CatalogConnection(
             id: 'routerai',
@@ -176,6 +202,8 @@ class _RouterAiAuthSectionState extends State<RouterAiAuthSection> {
         builder: (context, _) {
           final p = settings.palette;
           final authed = routerAiAuth.isAuthenticated;
+          final manualKey = authed ? '' : _manualRouterKey();
+          final connected = authed || manualKey.isNotEmpty;
           return Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
@@ -186,22 +214,22 @@ class _RouterAiAuthSectionState extends State<RouterAiAuthSection> {
                   color: p.surface,
                   borderRadius: BorderRadius.circular(20),
                   border: Border.all(
-                    color: authed ? p.accent.withValues(alpha: 0.55) : p.border,
+                    color: connected ? p.accent.withValues(alpha: 0.55) : p.border,
                     width: authed ? 1.4 : 1.0,
                   ),
                 ),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    authed
-                        ? _buildAuthed(context, p)
+                    connected
+                        ? _buildAuthed(context, p, manualKey: manualKey)
                         : _buildUnsigned(context, p),
                   ],
                 ),
               ),
               // Панель «Загрузить модели» рендерится СНАРУЖИ карточки,
               // сразу под ней, и только после успешного OAuth-входа.
-              if (authed) ...[
+              if (connected) ...[
                 const SizedBox(height: 8),
                 ConnectionModelsPanel(
                   key: const ValueKey<String>('routerai_models_panel'),
@@ -460,7 +488,8 @@ class _RouterAiAuthSectionState extends State<RouterAiAuthSection> {
     );
   }
 
-  Widget _buildAuthed(BuildContext context, Palette p) {
+  Widget _buildAuthed(BuildContext context, Palette p,
+      {String manualKey = ''}) {
     // R-AUTH-1-switch: признак «активно в чате» берётся из effectiveConfig()
     // — фактического маршрута запросов. При двух живых сессиях выбор
     // провайдера определяется settings.baseUrl (см. effectiveConfig),
@@ -501,7 +530,13 @@ class _RouterAiAuthSectionState extends State<RouterAiAuthSection> {
                           color: p.text,
                         ),
                       ),
-                      _badge('Подключено', RouterAiAuthSection._ok, p),
+                      _badge(
+                        manualKey.isNotEmpty
+                            ? 'Подключено · ключ вручную'
+                            : 'Подключено',
+                        RouterAiAuthSection._ok,
+                        p,
+                      ),
                       // R-AUTH-1-switch: бейдж показывает, что запросы
                       // фактически уходят через RouterAI.
                       if (isActive)
@@ -555,13 +590,14 @@ class _RouterAiAuthSectionState extends State<RouterAiAuthSection> {
           spacing: 8,
           runSpacing: 8,
           children: [
-            if (!isActive)
+            if (!isActive && manualKey.isEmpty)
               FilledButton.tonalIcon(
                 onPressed: routerAiAuth.applyToSettings,
                 icon: const Icon(Icons.check_circle_outline, size: 18),
                 label: const Text('Использовать в чате'),
               ),
-            OutlinedButton.icon(
+            if (manualKey.isEmpty)
+              OutlinedButton.icon(
               onPressed: () => _confirmLogout(context),
               icon: const Icon(Icons.logout_rounded, size: 18),
               label: const Text('Выйти'),
