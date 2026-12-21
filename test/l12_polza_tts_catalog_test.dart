@@ -255,12 +255,12 @@ void main() {
     expect(params['response_format'], 'mp3');
   });
 
-  test('MAI/Deepgram: русский unsupported, формат не изобретается', () {
+  test('MAI/Deepgram: без language_code русский unknown (L13: локали голосов не доказательство), формат не изобретается', () {
     for (final raw in <Map<String, dynamic>>[_mai(), _deepgram()]) {
       final caps = _caps(raw);
       expect(caps.languages, isEmpty);
       expect(caps.formats, isEmpty);
-      expect(caps.russianSupport, AudioRussianSupport.unsupported);
+      expect(caps.russianSupport, AudioRussianSupport.unknown);
       final params = caps.requestParameters(voice: caps.voices.first);
       expect(params.containsKey('response_format'), isFalse);
       expect(params.containsKey('language_code'), isFalse);
