@@ -2,6 +2,7 @@
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:developer' as developer;
 
 import 'package:http/http.dart' as http;
 
@@ -185,19 +186,76 @@ abstract final class _AudioCommon {
       final resp = await client
           .get(endpoint, headers: authHeaders(apiKey))
           .timeout(const Duration(seconds: 30));
-      if (resp.statusCode < 200 || resp.statusCode >= 300) return null;
+      if (resp.statusCode < 200 || resp.statusCode >= 300) {
+        developer.log(
+          'RouterAI /generation -> HTTP ${resp.statusCode}',
+          name: 'audio_cost',
+        );
+        return null;
+      }
       final j = jsonDecode(resp.body);
-      if (j is! Map) return null;
-      // Документированная форма RouterAI: {"total_cost": <number>, ...}
-      // (в рублях). Другие поля/вложения не угадываем.
-      final raw = j['total_cost'];
-      if (raw is! num) return null;
-      final amount = raw.toDouble();
+      final amount = _findTotalCost(j, 0);
+      if (amount == null) {
+        // Диагностика формы ответа без значений/секретов: живой тест
+        // #933 показал, что плоский {"total_cost": number} — не вся
+        // правда (у /credits и /key RouterAI отвечает конвертом data.*).
+        developer.log(
+          'RouterAI /generation: total_cost не найден, ключи: '
+          '${_shapeKeys(j)}',
+          name: 'audio_cost',
+        );
+        return null;
+      }
       if (!amount.isFinite || amount < 0) return null;
       return MessageCost(cost: amount, currency: 'RUB');
-    } catch (_) {
+    } catch (e) {
+      developer.log(
+        'RouterAI /generation: ${e.runtimeType}',
+        name: 'audio_cost',
+      );
       return null;
     }
+  }
+
+  /// L13: total_cost может лежать плоско, в конверте data.* (как
+  /// /credits и /key того же провайдера) или глубже (data.usage.*),
+  /// числом или строкой ("0.42"/"0,42"). Ищем рекурсивно, как
+  /// чатовый путь стоимости; отрицательные/NaN отбрасывает вызывающий.
+  static double? _findTotalCost(dynamic node, int depth) {
+    if (depth > 6) return null;
+    if (node is Map) {
+      final raw = node['total_cost'];
+      final parsed = _asAmount(raw);
+      if (parsed != null) return parsed;
+      for (final v in node.values) {
+        final found = _findTotalCost(v, depth + 1);
+        if (found != null) return found;
+      }
+    } else if (node is List) {
+      for (final v in node) {
+        final found = _findTotalCost(v, depth + 1);
+        if (found != null) return found;
+      }
+    }
+    return null;
+  }
+
+  static double? _asAmount(dynamic raw) {
+    if (raw is num) return raw.toDouble();
+    if (raw is String) {
+      return double.tryParse(raw.trim().replaceAll(',', '.'));
+    }
+    return null;
+  }
+
+  static String _shapeKeys(dynamic j) {
+    if (j is! Map) return j.runtimeType.toString();
+    final keys = j.keys.map((e) => e.toString()).join(',');
+    final data = j['data'];
+    if (data is Map) {
+      return '$keys; data: ${data.keys.map((e) => e.toString()).join(',')}';
+    }
+    return keys;
   }
 
   /// L12-routerai-tts-cost: повторные GET стоимости с нарастающей
