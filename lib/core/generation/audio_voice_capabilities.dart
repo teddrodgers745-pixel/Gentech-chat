@@ -73,6 +73,11 @@ class AudioVoiceCapabilities {
   /// Дефолтный язык из каталога (`language_code.default`), если назван.
   final String languageDefault;
 
+  /// Дефолтный голос из каталога (`parameters.voice.default`), если
+  /// назван и входит в [voices]. L13: раньше парсился, но не читался —
+  /// панель стартовала с «Выбрать голос» при известном дефолте.
+  final String voiceDefault;
+
   /// Цена озвучки за миллион символов из каталога
   /// (`pricing.tts_per_million_characters`); null — такой цены нет
   /// (например, токенная цена Gemini): оценку не выдумываем.
@@ -91,6 +96,7 @@ class AudioVoiceCapabilities {
     this.formatDefault = '',
     this.languages = const <String>[],
     this.languageDefault = '',
+    this.voiceDefault = '',
     this.ttsPricePerMillionChars,
     this.ttsCurrency = '',
     this.docsUrl = '',
@@ -102,40 +108,21 @@ class AudioVoiceCapabilities {
 
   /// Русский язык по каталогу/голосам (см. [AudioRussianSupport]).
   AudioRussianSupport get russianSupport {
-    if (languages.isNotEmpty) {
-      final lower = languages.map((e) => e.trim().toLowerCase()).toList();
-      if (lower.any((e) => e == 'ru' || e.startsWith('ru-') ||
-          e.startsWith('ru_'))) {
-        return AudioRussianSupport.supported;
-      }
-      // Только 'auto' — каталог язык не зафиксировал: честно unknown.
-      if (lower.every((e) => e == 'auto')) {
-        return AudioRussianSupport.unknown;
-      }
-      return AudioRussianSupport.unsupported;
+    // L13 (решение Tedd по живому тесту #933): предупреждение только
+    // когда каталог ПРЯМО перечислил языки (language_code) и русского
+    // среди них нет. Локали голосов (en-US-Harper...) — не доказательство:
+    // Microsoft MAI без русского голоса по-русски говорит. Каталог языки
+    // не перечислил — молчим (unknown), ничего не утверждаем.
+    if (languages.isEmpty) return AudioRussianSupport.unknown;
+    final lower = languages.map((e) => e.trim().toLowerCase()).toList();
+    if (lower.any(
+        (e) => e == 'ru' || e.startsWith('ru-') || e.startsWith('ru_'))) {
+      return AudioRussianSupport.supported;
     }
-    final voiceLangs = <String>{};
-    for (final v in voices) {
-      final lang = _voiceLanguage(v);
-      if (lang != null) voiceLangs.add(lang);
+    if (lower.every((e) => e == 'auto')) {
+      return AudioRussianSupport.unknown;
     }
-    if (voiceLangs.contains('ru')) return AudioRussianSupport.supported;
-    if (voiceLangs.isNotEmpty) return AudioRussianSupport.unsupported;
-    return AudioRussianSupport.unknown;
-  }
-
-  /// Языковая метка ID голоса, если она в нём явно записана:
-  /// префикс локали (`en-US-Harper:MAI-Voice-2` -> en) либо суффикс
-  /// (`aura-2-thalia-en` -> en). Имена без метки (Zephyr, Kore,
-  /// Wise_Woman) дают null — язык по ним не угадываем.
-  static String? _voiceLanguage(String voice) {
-    final v = voice.trim();
-    final prefix = RegExp(r'^([a-z]{2})[-_][A-Z]{2}(?:[-_:]|$)')
-        .firstMatch(v);
-    if (prefix != null) return prefix.group(1);
-    final suffix = RegExp(r'[-_]([a-z]{2})$').firstMatch(v);
-    if (suffix != null) return suffix.group(1);
-    return null;
+    return AudioRussianSupport.unsupported;
   }
 
   /// Оценка стоимости озвучки [text] по каталожной цене за символы;
@@ -268,6 +255,9 @@ class AudioVoiceCapabilities {
             ? AudioVoiceRequirement.optional
             : AudioVoiceRequirement.unknown;
 
+    final voiceDefaultRaw = _stringFrom(
+      _mediaValue(media, const <String>['voice_default']),
+    );
     final languages = _dedupe(_stringsFrom(
       _mediaValue(
         media,
@@ -290,6 +280,7 @@ class AudioVoiceCapabilities {
       formats: formats,
       formatDefault:
           formats.contains(formatDefaultRaw) ? formatDefaultRaw : '',
+      voiceDefault: voices.contains(voiceDefaultRaw) ? voiceDefaultRaw : '',
       languages: languages,
       languageDefault:
           languages.contains(languageDefault) ? languageDefault : '',
