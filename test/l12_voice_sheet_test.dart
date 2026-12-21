@@ -61,13 +61,12 @@ void main() {
     // Простыни нет: голоса вне выбранного не рендерятся чипсами.
     expect(find.text('Zephyr'), findsNothing);
     expect(find.text('Voice30'), findsNothing);
-    // Выбранный голос и кнопка шторки видны.
-    expect(find.text('Charon'), findsOneWidget);
-    expect(find.byKey(const ValueKey('l12_voice_sheet_button')),
-        findsOneWidget);
-    expect(find.text('Все голоса (30)'), findsOneWidget);
+    // L13: ОДНА кнопка выбора голоса (текущий + счётчик), дубля
+    // «Все голоса» нет.
+    expect(find.text('Charon (30)'), findsOneWidget);
+    expect(find.text('Все голоса (30)'), findsNothing);
 
-    await tester.tap(find.byKey(const ValueKey('l12_voice_sheet_button')));
+    await tester.tap(find.text('Charon (30)'));
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('l12_voice_search')), findsOneWidget);
     expect(find.text('Zephyr'), findsOneWidget);
@@ -84,7 +83,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('l12_voice_search')), findsNothing);
     expect(AudioSelectionStore.voice, 'Fenrir');
-    expect(find.text('Fenrir'), findsOneWidget);
+    expect(find.text('Fenrir (30)'), findsOneWidget);
   });
 
   testWidgets('L12-VOICE-SHEET-T-SMALL: малый список остаётся чипсами',
@@ -93,8 +92,7 @@ void main() {
     await tester.pump();
     expect(find.text('eve'), findsOneWidget);
     expect(find.text('ara'), findsOneWidget);
-    expect(find.byKey(const ValueKey('l12_voice_sheet_button')),
-        findsNothing);
+    expect(find.textContaining('Выбрать голос'), findsNothing);
     await tester.tap(find.text('ara'));
     await tester.pump();
     expect(AudioSelectionStore.voice, 'ara');
