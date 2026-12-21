@@ -992,7 +992,10 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
     final current = AudioSelectionStore.voice?.trim();
     if (voices.isNotEmpty) {
       if (current == null || current.isEmpty || !voices.contains(current)) {
-        AudioSelectionStore.voice = null;
+        // L13: каталог назвал дефолтный голос — подставляем его, а не
+        // пустой «Выбрать голос» (MiniMax Wise_Woman, Gemini Zephyr).
+        AudioSelectionStore.voice =
+            caps.voiceDefault.isNotEmpty ? caps.voiceDefault : null;
       }
     } else if (current != null && current.isEmpty) {
       AudioSelectionStore.voice = null;
@@ -1377,6 +1380,11 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
     final chosen = await showModalBottomSheet<String>(
       context: context,
       isScrollControlled: true,
+      // L13: заголовок шторки уезжал под статус-бар при длинном списке.
+      useSafeArea: true,
+      constraints: BoxConstraints(
+        maxHeight: MediaQuery.of(context).size.height * 0.88,
+      ),
       backgroundColor: p.bg,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
@@ -1587,45 +1595,15 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
                           _paramChip(
                             p: p,
                             icon: Icons.record_voice_over_rounded,
+                            // L13: ОДНА кнопка выбора голоса (текущий
+                            // голос + счётчик), открывает шторку.
                             label: selectedVoice.isEmpty
-                                ? 'Выбрать голос'
-                                : selectedVoice,
+                                ? 'Выбрать голос (${voices.length})'
+                                : '$selectedVoice (${voices.length})',
                             selected: selectedVoice.isNotEmpty,
                             onTap: widget.streaming
                                 ? null
                                 : () => _openVoiceSheet(voices),
-                          ),
-                          InkWell(
-                            key: const ValueKey('l12_voice_sheet_button'),
-                            borderRadius: BorderRadius.circular(14),
-                            onTap: widget.streaming
-                                ? null
-                                : () => _openVoiceSheet(voices),
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                  horizontal: 10, vertical: 5),
-                              decoration: BoxDecoration(
-                                color: p.bg.withValues(alpha: 0.55),
-                                borderRadius: BorderRadius.circular(14),
-                                border: Border.all(color: p.border),
-                              ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Icon(Icons.list_rounded,
-                                      size: 19, color: p.text),
-                                  const SizedBox(width: 4),
-                                  Text(
-                                    'Все голоса (${voices.length})',
-                                    style: TextStyle(
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.w500,
-                                      color: p.text,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
                           ),
                         ] else
                           for (final v in voices)
