@@ -159,8 +159,14 @@ abstract final class PolzaParser {
     // Stage 2c-1: images.min/max и prompt.max_length из
     // top_provider.parameters (фоллбэк — parameters самой записи, как
     // читает parseMediaParams). Значение null — ключ не добавляется.
-    final paramsMap =
-        asMap(topProvider?['parameters']) ?? asMap(m['parameters']);
+    // L13: parameters могут лежать в корне и в top_provider по-разному
+    // (voice только в одном из них) — сливаем, top_provider приоритетнее,
+    // а не берём первый не-null блок целиком.
+    final rootParams = asMap(m['parameters']);
+    final topParams = asMap(topProvider?['parameters']);
+    final paramsMap = (rootParams == null && topParams == null)
+        ? null
+        : <String, dynamic>{...?rootParams, ...?topParams};
     final imagesMap = paramsMap == null ? null : asMap(paramsMap['images']);
     final promptMap = paramsMap == null ? null : asMap(paramsMap['prompt']);
     final imagesMin = imagesMap == null ? null : asInt(imagesMap['min']);
