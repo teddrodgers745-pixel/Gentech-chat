@@ -5,12 +5,16 @@
 Runs in CI after `flutter create`. Performs:
   1. INTERNET permission + app label in AndroidManifest.xml;
   2. applicationId -> com.minkail.gentech_lab;
-  3. full rewrite of res/values/styles.xml and res/values-night/styles.xml
+  3. release signing from android/key.properties in app/build.gradle.kts
+     (without this the generated template signs release with a fresh
+     debug key on every CI runner and Android refuses in-place updates);
+  4. full rewrite of res/values/styles.xml and res/values-night/styles.xml
      so windowBackground and windowSplashScreenBackground are #1B1A19
      (warm charcoal, matches the in-app splash).
 
-Every step is safe to run repeatedly and never fails the build:
-missing files are skipped with a notice.
+Cosmetic steps are safe to run repeatedly and never fail the build.
+The signing step is NOT cosmetic: if it cannot wire the release key
+it fails the build instead of silently shipping a debug-signed APK.
 """
 
 import re
@@ -110,16 +114,78 @@ def patch_styles() -> None:
         print(f"android_patch: {folder}/styles.xml rewritten (bg {SPLASH_BG})")
 
 
+SIGNING_LOADER = """import java.io.FileInputStream
+import java.util.Properties
+
+// Patched by tools/android_patch.py: release signing from key.properties.
+// No silent debug fallback: a missing key.properties fails the build.
+val keystoreProperties = Properties()
+val keystorePropertiesFile = rootProject.file("key.properties")
+if (!keystorePropertiesFile.exists()) {
+    error("android/key.properties not found: release signing is required, refusing debug fallback")
+}
+keystoreProperties.load(FileInputStream(keystorePropertiesFile))
+
+"""
+
+SIGNING_CONFIG = """    signingConfigs {
+        create("release") {
+            keyAlias = keystoreProperties["keyAlias"] as String
+            keyPassword = keystoreProperties["keyPassword"] as String
+            storeFile = file(keystoreProperties["storeFile"] as String)
+            storePassword = keystoreProperties["storePassword"] as String
+        }
+    }
+"""
+
+
+def patch_signing() -> None:
+    """Wire android/key.properties into the release build type.
+
+    Raises on any problem: shipping a debug-signed release APK breaks
+    in-place updates, so failing the build is the correct outcome.
+    """
+    path = ROOT / "android" / "app" / "build.gradle.kts"
+    if not path.exists():
+        raise FileNotFoundError(f"android_patch: {path} not found, cannot wire release signing")
+    text = path.read_text(encoding="utf-8")
+    if "key.properties" in text and 'signingConfigs.getByName("release")' in text:
+        print("android_patch: release signing already wired, skip")
+        return
+    if "key.properties" not in text:
+        text = SIGNING_LOADER + text
+    if 'create("release")' not in text:
+        marker = "    buildTypes {"
+        if marker not in text:
+            raise ValueError("android_patch: buildTypes block not found in build.gradle.kts")
+        text = text.replace(marker, SIGNING_CONFIG + marker, 1)
+    text, n = re.subn(
+        r'signingConfig\s*=\s*signingConfigs\.getByName\("debug"\)',
+        'signingConfig = signingConfigs.getByName("release")',
+        text,
+        count=1,
+    )
+    if n == 0 and 'signingConfigs.getByName("release")' not in text:
+        raise ValueError(
+            "android_patch: release signingConfig line not found in build.gradle.kts"
+        )
+    path.write_text(text, encoding="utf-8")
+    print("android_patch: release signing wired from key.properties")
+
+
 def main() -> None:
-    patch_manifest()
-    patch_application_id()
-    patch_styles()
+    patch_signing()  # not cosmetic: failure must fail the build
+    for step in (patch_manifest, patch_application_id, patch_styles):
+        try:
+            step()
+        except Exception as exc:  # cosmetics never fail the build
+            print(f"android_patch: {step.__name__} skipped: {exc}", file=sys.stderr)
     print("android_patch: done")
 
 
 if __name__ == "__main__":
     try:
         main()
-    except Exception as exc:  # never fail the build because of cosmetics
-        print(f"android_patch: unexpected error: {exc}", file=sys.stderr)
-        sys.exit(0)
+    except Exception as exc:
+        print(f"android_patch: error: {exc}", file=sys.stderr)
+        sys.exit(1)
