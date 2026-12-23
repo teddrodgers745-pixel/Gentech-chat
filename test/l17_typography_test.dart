@@ -53,11 +53,16 @@ void main() {
     expect(text.style?.height, 1.4);
   });
 
-  test('L17-T-WARM-SCALE: Medium не зелёный, XHigh не красный', () {
-    expect(ReasoningLevel.medium.color, const Color(0xFFF0B27A));
+  test('L18-T-COLOR-SCALE: меняющиеся цвета, Medium не зелёный', () {
+    // Решение Tedd после L17: у уровней свои различимые цвета,
+    // Minimal нейтральный (он задан в капсуле, не в enum),
+    // Medium золотой вместо прежнего зелёного.
+    expect(ReasoningLevel.low.color, const Color(0xFF38BDF8));
+    expect(ReasoningLevel.medium.color, const Color(0xFFFFCA28));
     expect(ReasoningLevel.medium.color, isNot(Colors.green));
-    expect(ReasoningLevel.xhigh.color, const Color(0xFFFFD0A0));
-    expect(ReasoningLevel.xhigh.color, isNot(Colors.redAccent));
+    expect(ReasoningLevel.high.color, const Color(0xFFFF8A3D));
+    expect(ReasoningLevel.xhigh.color, const Color(0xFFFF6B6B));
+    expect(ReasoningLevel.max.color, const Color(0xFFC084FC));
     // Уровни различимы: все цвета шкалы разные.
     final colors = ReasoningLevel.values.map((l) => l.color).toSet();
     expect(colors.length, ReasoningLevel.values.length);
