@@ -315,15 +315,15 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
   String? _selectedResolution;
   String? _selectedQuality;
 
-  /// L10-chip-summary: полный список пресетов раскрыт?
-  /// false (по умолчанию) — показывается строка сводки
-  /// [тип][выбранные значения][▲/▼], поле ввода свободно.
-  /// Переключение НЕ меняет выбор и не трогает фокус поля.
-  bool _chipsExpanded = false;
+  /// L15: какой параметр медиа открыт (ratio/duration/resolution/
+  /// quality); null — все свёрнуты в компактный ряд чипсов с текущими
+  /// значениями. Тап по чипсу открывает варианты только этого
+  /// параметра, выбор сворачивает обратно.
+  String? _openParam;
 
-  /// L14: параметры озвучки (голос/форматы/язык) раскрыты?
-  /// false — компактная строка «Озвучка · голос · формат».
-  bool _ttsParamsExpanded = false;
+  /// L15: какой параметр озвучки открыт (voice/format/language);
+  /// null — компактная строка «Озвучка · голос · формат · язык».
+  String? _openTtsParam;
 
   /// Локальная копия сохранённого override параметров: чипсы обновляются
   /// сразу после сохранения, не дожидаясь пересборки контроллера модели.
@@ -1569,45 +1569,54 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
                           ],
                         ),
                       ),
-                      if (!_ttsParamsExpanded && selectedVoice.isNotEmpty)
+                      // L15: компактный ряд чипсов текущих значений;
+                      // тап по чипсу открывает варианты только этого
+                      // параметра (голос/формат/язык), выбор сворачивает.
+                      if (!sampleAttached && voices.isNotEmpty)
                         _paramChip(
                           p: p,
                           icon: Icons.record_voice_over_rounded,
-                          label: selectedVoice,
-                          selected: true,
-                          onTap: () =>
-                              setState(() => _ttsParamsExpanded = true),
+                          label: _openTtsParam == 'voice'
+                              ? 'Голос'
+                              : selectedVoice.isEmpty
+                                  ? 'Выбрать голос'
+                                  : selectedVoice,
+                          selected: _openTtsParam == 'voice',
+                          onTap: () => setState(() => _openTtsParam =
+                              _openTtsParam == 'voice' ? null : 'voice'),
                         ),
-                      if (!_ttsParamsExpanded &&
-                          (AudioSelectionStore.responseFormat ?? '')
-                              .isNotEmpty)
+                      if (formats.isNotEmpty)
                         _paramChip(
                           p: p,
                           icon: Icons.music_note_rounded,
-                          label: AudioSelectionStore.responseFormat == 'pcm'
-                              ? 'PCM'
+                          label: _openTtsParam == 'format' ||
+                                  (AudioSelectionStore.responseFormat ?? '')
+                                      .isEmpty
+                              ? 'Формат'
                               : AudioSelectionStore.responseFormat!
                                   .toUpperCase(),
-                          selected: true,
-                          onTap: () =>
-                              setState(() => _ttsParamsExpanded = true),
+                          selected: _openTtsParam == 'format',
+                          onTap: () => setState(() => _openTtsParam =
+                              _openTtsParam == 'format' ? null : 'format'),
                         ),
-                      _paramChip(
-                        p: p,
-                        icon: _ttsParamsExpanded
-                            ? Icons.expand_less_rounded
-                            : Icons.expand_more_rounded,
-                        label: _ttsParamsExpanded ? 'Скрыть' : 'Параметры',
-                        selected: false,
-                        onTap: () => setState(
-                            () => _ttsParamsExpanded = !_ttsParamsExpanded),
-                      ),
+                      if (_ttsLanguages(caps).isNotEmpty)
+                        _paramChip(
+                          p: p,
+                          icon: Icons.language_rounded,
+                          label: _openTtsParam == 'language' ||
+                                  (AudioSelectionStore.languageCode ?? '')
+                                      .isEmpty
+                              ? 'Язык'
+                              : 'Язык: ${AudioSelectionStore.languageCode}',
+                          selected: _openTtsParam == 'language',
+                          onTap: () => setState(() => _openTtsParam =
+                              _openTtsParam == 'language'
+                                  ? null
+                                  : 'language'),
+                        ),
                       // Голоса — ТОЛЬКО из каталога/документации либо
-                      // со страницы модели RouterAI (L11). «Голос: авто»
-                      // удалён: обязательный voice без списка получает
-                      // ручной ввод, необязательный — просто не
-                      // отправляет voice.
-                      if (_ttsParamsExpanded &&
+                      // со страницы модели RouterAI (L11).
+                      if (_openTtsParam == 'voice' &&
                           !sampleAttached &&
                           voices.isNotEmpty) ...[
                         if (caps.requirement ==
@@ -1622,20 +1631,19 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
                                 : () {
                                     HapticFeedback.selectionClick();
                                     _voiceIdController.clear();
-                                    setState(() =>
-                                        AudioSelectionStore.voice = null);
+                                    setState(() {
+                                      AudioSelectionStore.voice = null;
+                                      _openTtsParam = null;
+                                    });
                                   },
                           ),
-                        // L12-voice-sheet: большой список — не простыня
-                        // чипсов, а выбранный голос + кнопка шторки со
-                        // всеми голосами и поиском. Малый список (<=6)
-                        // остаётся чипсами как раньше.
+                        // L12-voice-sheet: большой список — выбранный
+                        // голос + шторка со всеми голосами и поиском.
+                        // Малый список (<=6) остаётся чипсами.
                         if (voices.length > _voiceChipsLimit) ...[
                           _paramChip(
                             p: p,
                             icon: Icons.record_voice_over_rounded,
-                            // L13: ОДНА кнопка выбора голоса (текущий
-                            // голос + счётчик), открывает шторку.
                             label: selectedVoice.isEmpty
                                 ? 'Выбрать голос (${voices.length})'
                                 : '$selectedVoice (${voices.length})',
@@ -1653,49 +1661,52 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
                               selected: selectedVoice == v,
                               onTap: widget.streaming
                                   ? null
-                                  : () => _selectVoice(v),
+                                  : () {
+                                      _selectVoice(v);
+                                      setState(() => _openTtsParam = null);
+                                    },
                             ),
                       ],
                       // Форматы — как перечислил каталог (Polza) либо
-                      // документированный контракт RouterAI. Каталог
-                      // формат не дал — чипсов формата нет.
-                      if (_ttsParamsExpanded)
+                      // документированный контракт RouterAI.
+                      if (_openTtsParam == 'format')
                         for (final f in formats)
-                        _paramChip(
-                          p: p,
-                          icon: Icons.music_note_rounded,
-                          label: f.toUpperCase(),
-                          selected:
-                              AudioSelectionStore.responseFormat == f,
-                          onTap: widget.streaming
-                              ? null
-                              : () {
-                                  HapticFeedback.selectionClick();
-                                  setState(() =>
-                                      AudioSelectionStore.responseFormat =
-                                          f);
-                                },
-                        ),
+                          _paramChip(
+                            p: p,
+                            icon: Icons.music_note_rounded,
+                            label: f.toUpperCase(),
+                            selected:
+                                AudioSelectionStore.responseFormat == f,
+                            onTap: widget.streaming
+                                ? null
+                                : () {
+                                    HapticFeedback.selectionClick();
+                                    setState(() {
+                                      AudioSelectionStore.responseFormat = f;
+                                      _openTtsParam = null;
+                                    });
+                                  },
+                          ),
                       // Языки — только из каталога (language_code).
-                      // Длинный список (MiniMax — 37) не разворачиваем
-                      // на весь экран: показываем ru/auto/дефолт
-                      // каталога, если они в списке есть.
-                      if (_ttsParamsExpanded)
+                      if (_openTtsParam == 'language')
                         for (final lang in _ttsLanguages(caps))
-                        _paramChip(
-                          p: p,
-                          icon: Icons.language_rounded,
-                          label: 'Язык: $lang',
-                          selected: AudioSelectionStore.languageCode == lang,
-                          onTap: widget.streaming
-                              ? null
-                              : () {
-                                  HapticFeedback.selectionClick();
-                                  setState(() =>
+                          _paramChip(
+                            p: p,
+                            icon: Icons.language_rounded,
+                            label: 'Язык: $lang',
+                            selected:
+                                AudioSelectionStore.languageCode == lang,
+                            onTap: widget.streaming
+                                ? null
+                                : () {
+                                    HapticFeedback.selectionClick();
+                                    setState(() {
                                       AudioSelectionStore.languageCode =
-                                          lang);
-                                },
-                        ),
+                                          lang;
+                                      _openTtsParam = null;
+                                    });
+                                  },
+                          ),
                     ],
                   ),
                   // L11: пока страница модели RouterAI грузит голоса,
@@ -2024,6 +2035,8 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
 
   /// Композитор медиа-генерации (изображение/видео).
   ///
+  /// Композитор медиа-генерации (изображение/видео).
+  ///
   /// L10-chip-summary: постоянная строка сводки
   /// «[Видео/Изображение] [выбранные значения] [▲/▼]»
   /// ([_summaryRow]); полный список пресетов — только по стрелочке
@@ -2099,7 +2112,7 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
                   // (L7: внутри капа высоты с вертикальной прокруткой;
                   // при наборе текста область сильнее сворачивается,
                   // прокрутка НЕ снимает фокус).
-                  if (hasSelectableChips && _chipsExpanded)
+                  if (hasSelectableChips && _openParam != null)
                     _cappedChips(
                       _expandedChipsWrap(
                         p,
@@ -2275,14 +2288,9 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
     );
   }
 
-  /// L10-chip-summary: постоянная строка сводки — сначала заголовок
-  /// типа («Видео»/«Изображение»), затем фактические выбранные значения
-  /// (показываются только в свёрнутом состоянии: в раскрытом полный
-  /// список пресетов сам показывает все значения) и в конце
-  /// кнопка-стрелочка раскрытия/сворачивания.
-  ///
-  /// Строка строится на [Wrap] (а не на Row): на узких экранах
-  /// сводка переносится на второй ряд без overflow (L10-CHIPS-T-NARROW).
+  /// L15: компактный ряд чипсов с текущими значениями. Тап по чипсу
+  /// открывает варианты только этого параметра (повторный тап
+  /// сворачивает), остальные параметры не вываливаются.
   Widget _summaryRow(
     Palette p, {
     required bool isVideo,
@@ -2300,8 +2308,6 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
           children: [
             Icon(
               isVideo ? Icons.videocam_rounded : Icons.image_rounded,
-              // L10: иконка заголовка «Видео»/«Изображение»
-              // увеличена 18 -> 20.
               size: 20,
               color: p.accent,
             ),
@@ -2318,69 +2324,41 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
         ),
       ),
     ];
-    if (!_chipsExpanded) {
-      // Сводка отражает ФАКТИЧЕСКИЕ выбранные значения; они же уходят
-      // в запрос (ActiveModelController.selected*) и не меняются при
-      // toggle.
-      if (_selectedRatio.trim().isNotEmpty) {
-        items.add(_summaryValueChip(
-          p,
-          icon: Icons.aspect_ratio,
-          label: _selectedRatio.trim(),
-        ));
-      }
-      if (isVideo && _selectedDuration != null) {
-        items.add(_summaryValueChip(
-          p,
-          // Иконка длительности (будильник) — сохранена как есть.
-          icon: Icons.timer_outlined,
-          label: '${_selectedDuration}с',
-        ));
-      }
-      if (_selectedResolution != null && _selectedResolution!.trim().isNotEmpty) {
-        items.add(_summaryValueChip(
-          p,
-          icon: Icons.hd,
-          label: _selectedResolution!.trim(),
-        ));
-      }
-      if (_selectedQuality != null && _selectedQuality!.trim().isNotEmpty) {
-        items.add(_summaryValueChip(
-          p,
-          icon: Icons.star_outline,
-          label: _selectedQuality!.trim(),
-        ));
-      }
+    if (_selectedRatio.trim().isNotEmpty) {
+      items.add(_summaryValueChip(
+        p,
+        param: 'ratio',
+        name: 'Пропорции',
+        icon: Icons.aspect_ratio,
+        label: _selectedRatio.trim(),
+      ));
     }
-    if (hasSelectableChips) {
-      items.add(
-        Semantics(
-          button: true,
-          label: _chipsExpanded
-              ? 'Свернуть список параметров'
-              : 'Показать все параметры',
-          child: IconButton(
-            key: const ValueKey('l10_chips_toggle'),
-            tooltip: _chipsExpanded
-                ? 'Свернуть параметры'
-                : 'Показать все параметры',
-            visualDensity: VisualDensity.compact,
-            padding: EdgeInsets.zero,
-            constraints:
-                const BoxConstraints(minWidth: 34, minHeight: 34),
-            iconSize: 24,
-            icon: Icon(
-              _chipsExpanded
-                  ? Icons.keyboard_arrow_up
-                  : Icons.keyboard_arrow_down,
-              size: 24,
-              color: p.muted,
-            ),
-            onPressed: () =>
-                setState(() => _chipsExpanded = !_chipsExpanded),
-          ),
-        ),
-      );
+    if (isVideo && _selectedDuration != null) {
+      items.add(_summaryValueChip(
+        p,
+        param: 'duration',
+        name: 'Длительность',
+        icon: Icons.timer_outlined,
+        label: '${_selectedDuration}с',
+      ));
+    }
+    if (_selectedResolution != null && _selectedResolution!.trim().isNotEmpty) {
+      items.add(_summaryValueChip(
+        p,
+        param: 'resolution',
+        name: 'Разрешение',
+        icon: Icons.hd,
+        label: _selectedResolution!.trim(),
+      ));
+    }
+    if (_selectedQuality != null && _selectedQuality!.trim().isNotEmpty) {
+      items.add(_summaryValueChip(
+        p,
+        param: 'quality',
+        name: 'Качество',
+        icon: Icons.star_outline,
+        label: _selectedQuality!.trim(),
+      ));
     }
     return Wrap(
       key: const ValueKey('l10_summary_row'),
@@ -2391,43 +2369,60 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
     );
   }
 
-  /// L10: значение в строке сводки. Тап раскрывает полный список
-  /// пресетов (пользователи привыкли, что параметры «в самом чипе»).
-  Widget _summaryValueChip(Palette p, {required IconData icon, required String label}) {
-    return InkWell(
-      borderRadius: BorderRadius.circular(14),
-      onTap: _chipsExpanded
-          ? null
-          : () => setState(() => _chipsExpanded = true),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-        decoration: BoxDecoration(
-          color: p.accent.withValues(alpha: 0.10),
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(color: p.accent.withValues(alpha: 0.35)),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(icon, size: 19, color: p.accent),
-            const SizedBox(width: 4),
-            Text(
-              label,
-              style: TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.w700,
+  /// L15: чипс текущего значения параметра; тап открывает/закрывает
+  /// варианты именно этого параметра.
+  Widget _summaryValueChip(
+    Palette p, {
+    required String param,
+    required String name,
+    required IconData icon,
+    required String label,
+  }) {
+    final open = _openParam == param;
+    return Semantics(
+      button: true,
+      label: open ? 'Свернуть варианты параметра' : 'Показать варианты параметра',
+      child: InkWell(
+        key: ValueKey('l15_param_$param'),
+        borderRadius: BorderRadius.circular(14),
+        onTap: () =>
+            setState(() => _openParam = open ? null : param),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+          decoration: BoxDecoration(
+            color: p.accent.withValues(alpha: open ? 0.20 : 0.10),
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: p.accent.withValues(alpha: 0.35)),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 19, color: p.accent),
+              const SizedBox(width: 4),
+              Text(
+                open ? name : label,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                  color: p.accent,
+                ),
+              ),
+              Icon(
+                open
+                    ? Icons.keyboard_arrow_up
+                    : Icons.keyboard_arrow_down,
+                size: 16,
                 color: p.accent,
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
   }
 
-  /// L10: полный список пресетов в раскрытом состоянии (заголовок типа
-  /// теперь в строке сводки — без дублей). Все значения ТОЛЬКО из
-  /// каталога: что дал каталог, то и показываем.
+  /// L15: варианты только открытого параметра. Все значения ТОЛЬКО из
+  /// каталога; выбор сворачивает ряд обратно.
   Widget _expandedChipsWrap(
     Palette p, {
     required bool isVideo,
@@ -2442,25 +2437,28 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
       runSpacing: 6,
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
-        for (final ratio in ratios)
-          _paramChip(
-            p: p,
-            icon: Icons.aspect_ratio,
-            label: ratio,
-            selected: _selectedRatio == ratio,
-            onTap: widget.streaming
-                ? null
-                : () {
-                    HapticFeedback.selectionClick();
-                    setState(() => _selectedRatio = ratio);
-                    ActiveModelController
-                        .updateSelectedMediaParams(
-                      aspectRatio: ratio,
-                    );
-                    widget.onAspectRatioChanged?.call(ratio);
-                  },
-          ),
-        if (isVideo && durations.isNotEmpty)
+        if (_openParam == 'ratio')
+          for (final ratio in ratios)
+            _paramChip(
+              p: p,
+              icon: Icons.aspect_ratio,
+              label: ratio,
+              selected: _selectedRatio == ratio,
+              onTap: widget.streaming
+                  ? null
+                  : () {
+                      HapticFeedback.selectionClick();
+                      setState(() {
+                        _selectedRatio = ratio;
+                        _openParam = null;
+                      });
+                      ActiveModelController.updateSelectedMediaParams(
+                        aspectRatio: ratio,
+                      );
+                      widget.onAspectRatioChanged?.call(ratio);
+                    },
+            ),
+        if (_openParam == 'duration' && isVideo)
           for (final sec in durations)
             _paramChip(
               p: p,
@@ -2471,16 +2469,17 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
                   ? null
                   : () {
                       HapticFeedback.selectionClick();
-                      setState(() =>
-                          _selectedDuration = sec);
-                      ActiveModelController
-                          .updateSelectedMediaParams(
+                      setState(() {
+                        _selectedDuration = sec;
+                        _openParam = null;
+                      });
+                      ActiveModelController.updateSelectedMediaParams(
                         duration: sec,
                       );
                       widget.onDurationChanged?.call(sec);
                     },
             ),
-        if (resolutions.isNotEmpty)
+        if (_openParam == 'resolution')
           for (final res in resolutions)
             _paramChip(
               p: p,
@@ -2491,16 +2490,17 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
                   ? null
                   : () {
                       HapticFeedback.selectionClick();
-                      setState(
-                          () => _selectedResolution = res);
-                      ActiveModelController
-                          .updateSelectedMediaParams(
+                      setState(() {
+                        _selectedResolution = res;
+                        _openParam = null;
+                      });
+                      ActiveModelController.updateSelectedMediaParams(
                         resolution: res,
                       );
                       widget.onResolutionChanged?.call(res);
                     },
             ),
-        if (qualities.isNotEmpty)
+        if (_openParam == 'quality')
           for (final q in qualities)
             _paramChip(
               p: p,
@@ -2511,9 +2511,11 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
                   ? null
                   : () {
                       HapticFeedback.selectionClick();
-                      setState(() => _selectedQuality = q);
-                      ActiveModelController
-                          .updateSelectedMediaParams(
+                      setState(() {
+                        _selectedQuality = q;
+                        _openParam = null;
+                      });
+                      ActiveModelController.updateSelectedMediaParams(
                         quality: q,
                       );
                       widget.onQualityChanged?.call(q);

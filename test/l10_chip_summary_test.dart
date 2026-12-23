@@ -44,7 +44,8 @@ import '../lib/features/composer/adaptive_chat_input_bar.dart';
 import '../lib/models/attachment_draft.dart';
 import '../lib/models/model_config.dart';
 
-final Key _toggleKey = const ValueKey('l10_chips_toggle');
+final Key _toggleKey = const ValueKey('l15_param_ratio');
+final Key _durationKey = const ValueKey('l15_param_duration');
 final Key _areaKey = const ValueKey('l7_chips_area');
 final Key _summaryKey = const ValueKey('l10_summary_row');
 
@@ -146,16 +147,17 @@ void main() {
     await tester.pumpWidget(_host(_videoCaps()));
     await tester.pumpAndSettle();
 
-    // Выбрать 9:16 и 10 — список раскрывается стрелочкой.
+    // L15: тап по чипсу пропорций открывает только пропорции,
+    // выбор сворачивает; затем так же длительность.
     await tester.tap(find.byKey(_toggleKey));
     await tester.pumpAndSettle();
+    expect(find.text('9:16'), findsOneWidget);
+    expect(find.text('10с'), findsNothing);
     await tester.tap(find.text('9:16'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('10с'));
+    await tester.tap(find.byKey(_durationKey));
     await tester.pumpAndSettle();
-
-    // Свернуть.
-    await tester.tap(find.byKey(_toggleKey));
+    await tester.tap(find.text('10с'));
     await tester.pumpAndSettle();
 
     // Видна сводка с фактическими выбранными значениями.
@@ -265,8 +267,9 @@ void main() {
     // Нет overflow.
     expect(tester.takeException(), isNull);
 
-    // Все параметры доступны прокруткой.
-    expect(_chipsScrollPosition(tester).maxScrollExtent, greaterThan(0));
+    // L15: открыты только пропорции, остальные параметры свёрнуты.
+    expect(find.text('21:9'), findsOneWidget);
+    expect(find.text('1080p'), findsNothing);
 
     // Поле ввода остаётся доступным.
     expect(find.byType(TextField), findsOneWidget);

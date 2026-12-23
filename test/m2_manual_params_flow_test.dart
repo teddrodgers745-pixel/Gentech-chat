@@ -64,7 +64,7 @@ const String _modelReset = 'm2-reset-model';
 /// L10-chip-summary: ключи панели медиа-композера — область раскрытого
 /// списка пресетов и стрелочка раскрытия/сворачивания сводки.
 final Key _chipsAreaKey = const ValueKey('l7_chips_area');
-final Key _chipsToggleKey = const ValueKey('l10_chips_toggle');
+Key _paramKey(String param) => ValueKey('l15_param_$param');
 
 ActiveModelCapabilities _caps(
   String id,
@@ -172,9 +172,10 @@ Future<void> _saveSheet(WidgetTester tester) async {
 ///
 /// Раскрытие НЕ меняет выбранные значения и НЕ трогает поле ввода —
 /// поведение продакшна L10-chip-summary.
-Future<void> _expandPanelChips(WidgetTester tester) async {
+Future<void> _expandPanelChips(WidgetTester tester,
+    {String param = 'duration'}) async {
   if (find.byKey(_chipsAreaKey).evaluate().isNotEmpty) return;
-  await tester.tap(find.byKey(_chipsToggleKey));
+  await tester.tap(find.byKey(_paramKey(param)));
   await tester.pumpAndSettle();
   expect(
     find.byKey(_chipsAreaKey),
@@ -308,7 +309,7 @@ void main() {
       // Выбираем '9:16' на панели.
       // L10-chip-summary-fix: чипсы панели скрыты в свёрнутой сводке
       // (там виден только выбранный '16:9') — раскрываем стрелочкой.
-      await _expandPanelChips(tester);
+      await _expandPanelChips(tester, param: 'ratio');
       await tester.tap(find.text('9:16'));
       await tester.pumpAndSettle();
       expect(ActiveModelController.selectedAspectRatio, '9:16');
@@ -471,7 +472,7 @@ void main() {
       // L10-chip-summary-fix: чипсы панели скрыты в свёрнутой сводке
       // (в ней виден только выбранный '360p') — раскрываем стрелочкой,
       // чтобы проверить ВСЕ чипсы каталога.
-      await _expandPanelChips(tester);
+      await _expandPanelChips(tester, param: 'resolution');
       expect(find.text('360p'), findsOneWidget);
       expect(find.text('720p'), findsOneWidget);
       expect(find.text('1080p'), findsOneWidget);

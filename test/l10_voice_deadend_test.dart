@@ -241,7 +241,7 @@ void main() {
     await tester.pump();
     expect(find.text('Голос: авто'), findsNothing);
     // L14: параметры озвучки раскрываются нажатием.
-    await tester.tap(find.text('Параметры'));
+    await tester.tap(find.text('Выбрать голос'));
     await tester.pumpAndSettle();
     expect(find.text('alpha'), findsOneWidget);
     expect(find.text('beta'), findsOneWidget);
@@ -537,7 +537,7 @@ void main() {
     await tester.pump();
     expect(find.text('Голос: авто'), findsNothing);
     // L14: параметры озвучки раскрываются нажатием.
-    await tester.tap(find.text('Параметры'));
+    await tester.tap(find.text('Выбрать голос'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('eve'));
     await tester.pump(const Duration(milliseconds: 200));

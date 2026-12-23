@@ -4313,66 +4313,54 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     );
   }
 
-  /// Шторка промптов-пресетов.
-  void _showPresetsSheet(BuildContext context, Palette p, List<String> prompts) {
-    showModalBottomSheet<void>(
-      context: context,
-      showDragHandle: true,
-      backgroundColor: p.surface,
-      builder: (ctx) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'Параметры и пресеты',
-                style: TextStyle(
-                  fontSize: 16,
-                  fontWeight: FontWeight.w600,
-                  color: p.text,
-                ),
-              ),
-              const SizedBox(height: 12),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
+  Widget _empty(Palette p) {
+    // L15: простые стартеры сеткой 2x2 — только подставляют начало
+    // запроса в поле ввода, режимы не переключают.
+    const starters = <(IconData, String, String)>[
+      (Icons.lightbulb_outline_rounded, 'Объясни простыми словами', 'Объясни простыми словами '),
+      (Icons.mail_outline_rounded, 'Напиши письмо', 'Напиши письмо '),
+      (Icons.checklist_rounded, 'Составь план', 'Составь план '),
+      (Icons.auto_awesome_outlined, 'Придумай идеи', 'Придумай идеи '),
+    ];
+    Widget starterCard((IconData, String, String) item) {
+      return Expanded(
+        child: Material(
+          color: p.surface,
+          borderRadius: BorderRadius.circular(16),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(16),
+            onTap: () {
+              _input.text = item.$3;
+              _input.selection =
+                  TextSelection.collapsed(offset: _input.text.length);
+            },
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
                 children: [
-                  for (final prompt in prompts)
-                    ActionChip(
-                      label: Text(
-                        prompt.trim(),
-                        style: TextStyle(fontSize: 12, color: p.text),
-                      ),
-                      backgroundColor: p.card,
-                      side: BorderSide(color: p.border),
-                      onPressed: () {
-                        Navigator.pop(ctx);
-                        _input.text = prompt;
-                        _input.selection = TextSelection.collapsed(
-                          offset: _input.text.length,
-                        );
-                      },
+                  Icon(item.$1, size: 20, color: p.accent),
+                  const SizedBox(height: 10),
+                  Text(
+                    item.$2,
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w600,
+                      color: p.text,
                     ),
+                  ),
                 ],
               ),
-            ],
+            ),
           ),
         ),
-      ),
-    );
-  }
+      );
+    }
 
-  Widget _empty(Palette p) {
-    const prompts = <String>[
-      'Объясни простыми словами ',
-      'Напиши чистый код для ',
-      'Составь краткий план ',
-    ];
     return Center(
       child: Padding(
-        padding: const EdgeInsets.all(32),
+        padding: const EdgeInsets.all(24),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
@@ -4386,12 +4374,6 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                 weight: FontWeight.w600,
                 color: p.text,
               ),
-            ),
-            const SizedBox(height: 12),
-            Text(
-              'Сведите или разведите два пальца в чате, чтобы изменить размер текста.',
-              textAlign: TextAlign.center,
-              style: TextStyle(color: p.muted, fontSize: 13),
             ),
             ListenableBuilder(
               listenable: polzaAuth,
@@ -4420,38 +4402,22 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                 );
               },
             ),
-            const SizedBox(height: 20),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              alignment: WrapAlignment.center,
+            const SizedBox(height: 28),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                for (final prompt in prompts.take(4))
-                  ActionChip(
-                    label: Text(
-                      prompt.trim(),
-                      style: TextStyle(fontSize: 12, color: p.text),
-                    ),
-                    backgroundColor: p.surface,
-                    side: BorderSide(color: p.border),
-                    onPressed: () {
-                      _input.text = prompt;
-                      _input.selection = TextSelection.collapsed(
-                        offset: _input.text.length,
-                      );
-                    },
-                  ),
-                if (prompts.length > 4)
-                  ActionChip(
-                    avatar: Icon(Icons.tune, size: 16, color: p.accent),
-                    label: Text(
-                      'Параметры',
-                      style: TextStyle(fontSize: 16, color: p.accent),
-                    ),
-                    backgroundColor: p.surface,
-                    side: BorderSide(color: p.accent.withValues(alpha: 0.4)),
-                    onPressed: () => _showPresetsSheet(context, p, prompts),
-                  ),
+                starterCard(starters[0]),
+                const SizedBox(width: 10),
+                starterCard(starters[1]),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                starterCard(starters[2]),
+                const SizedBox(width: 10),
+                starterCard(starters[3]),
               ],
             ),
           ],

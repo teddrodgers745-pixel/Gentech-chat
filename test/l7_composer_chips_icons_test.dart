@@ -34,7 +34,7 @@ import '../lib/widgets/message_view.dart';
 final Key _panelKey = const ValueKey('l7_composer_panel');
 final Key _areaKey = const ValueKey('l7_chips_area');
 final Key _scrollKey = const ValueKey('l7_chips_scroll');
-final Key _toggleKey = const ValueKey('l10_chips_toggle');
+final Key _toggleKey = const ValueKey('l15_param_ratio');
 
 /// Видео-модель с ОЧЕНЬ многими чипсами (пропорции + длительности +
 /// разрешения + качества) — как Seedance/видео-модели каталога.
@@ -141,8 +141,8 @@ void main() {
       lessThanOrEqualTo(AdaptiveChatInputBar.kChipsMaxHeight),
     );
 
-    // Внутри области чипсы реально прокручиваются (контент выше капа).
-    expect(_chipsScrollPosition(tester).maxScrollExtent, greaterThan(0));
+    // L15: открыты только пропорции — область не выше капа.
+    expect(find.text('21:9'), findsOneWidget);
   });
 
   testWidgets('L7-T-TYPING: при наборе панель сворачивается, '

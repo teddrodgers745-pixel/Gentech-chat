@@ -116,7 +116,7 @@ Future<void> _tapReset(WidgetTester tester) async {
 /// L10-chip-summary: чипсы панели по умолчанию свёрнуты в строку
 /// сводки — перед проверкой чипсов панели список раскрывается.
 Future<void> _expandPanelChips(WidgetTester tester) async {
-  await tester.tap(find.byKey(const ValueKey('l10_chips_toggle')));
+  await tester.tap(find.byKey(const ValueKey('l15_param_duration')));
   await tester.pumpAndSettle();
 }
 

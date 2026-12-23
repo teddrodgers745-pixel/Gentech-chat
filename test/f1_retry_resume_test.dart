@@ -473,7 +473,7 @@ void main() {
   Future<void> _expandPanelChips(WidgetTester tester) async {
     const areaKey = ValueKey<String>('l7_chips_area');
     if (find.byKey(areaKey).evaluate().isNotEmpty) return;
-    final toggle = find.byKey(const ValueKey<String>('l10_chips_toggle'));
+    final toggle = find.byKey(const ValueKey<String>('l15_param_duration'));
     await tester.ensureVisible(toggle);
     await tester.tap(toggle);
     // Ограниченный цикл pump: чипсы появляются сразу после кадра

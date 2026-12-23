@@ -62,8 +62,8 @@ void main() {
     // параметры раскрываются нажатием «Параметры».
     expect(find.text('Charon'), findsOneWidget);
     expect(find.text('Charon (30)'), findsNothing);
-    expect(find.text('Параметры'), findsOneWidget);
-    await tester.tap(find.text('Параметры'));
+    expect(find.text('Параметры'), findsNothing);
+    await tester.tap(find.text('Charon'));
     await tester.pumpAndSettle();
     // Простыни нет: голоса вне выбранного не рендерятся чипсами.
     expect(find.text('Zephyr'), findsNothing);
@@ -99,7 +99,7 @@ void main() {
     await tester.pump();
     // L14: сначала свёрнуто, чипсы голосов — после «Параметры».
     expect(find.text('eve'), findsNothing);
-    await tester.tap(find.text('Параметры'));
+    await tester.tap(find.text('Выбрать голос'));
     await tester.pumpAndSettle();
     expect(find.text('eve'), findsOneWidget);
     expect(find.text('ara'), findsOneWidget);

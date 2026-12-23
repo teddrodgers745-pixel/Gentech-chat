@@ -74,7 +74,7 @@ void main() {
     expect(find.textContaining('Русский язык'), findsNothing);
     expect(find.textContaining('не поддерживается'), findsNothing);
 
-    await tester.tap(find.text('Параметры'));
+    await tester.tap(find.text('MP3'));
     await tester.pumpAndSettle();
     // Раскрыто: все каталожные форматы, wav и pcm — разные чипсы.
     expect(find.text('OPUS'), findsOneWidget);
