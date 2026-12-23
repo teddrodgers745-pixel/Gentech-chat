@@ -299,6 +299,11 @@ class ChatService {
   }
 
   static const Duration _apiTimeout = Duration(seconds: 60);
+
+  /// L19-search-timeout: серверный поиск выполняется внутри запроса,
+  /// заголовки ответа могут прийти позже обычных 60 секунд (до 10
+  /// поисков Polza). Для запросов с поисковым инструментом ждём дольше.
+  static const Duration _searchApiTimeout = Duration(seconds: 180);
   static const Duration _toolTimeout = Duration(seconds: 30);
 
   http.Client? _client;
@@ -1558,11 +1563,14 @@ class ChatService {
       final firstReq = http.Request('POST', uri)
         ..headers.addAll(requestHeaders);
       firstReq.body = jsonEncode(bodyMap);
-      final resp = await client.send(firstReq).timeout(_apiTimeout);
+      final hasSearchTool = bodyMap.toString().contains('web_search');
+      final resp = await client
+          .send(firstReq)
+          .timeout(hasSearchTool ? _searchApiTimeout : _apiTimeout);
       // L2-routerai-cost-reasoning: идентификатор генерации для
       // документированного запроса стоимости RouterAI
       // (GET /api/v1/generation?id=<X-Generation-Id> -> total_cost).
-      final generationId = _headerValue(resp.headers, 'x-generation-id');
+      var generationId = _headerValue(resp.headers, 'x-generation-id');
       if (resp.statusCode != 200) {
         // L10-friendly-errors: тело ответа разбирается в человеческое
         // сообщение; сырой дамп и токен в UI/исключение не попадают.
@@ -1639,6 +1647,14 @@ class ChatService {
                 'Ответ модели неполный: провайдер не вернул выбор (choices).';
           }
           usage = _usageOf(j['usage']);
+          // L19-routerai-chat-cost: id генерации из тела как запасной
+          // источник, если заголовка X-Generation-Id не было.
+          final bodyId = j['id'];
+          if ((generationId ?? '').isEmpty &&
+              bodyId is String &&
+              bodyId.trim().isNotEmpty) {
+            generationId = bodyId.trim();
+          }
         } catch (_) {}
         if (incompleteReason.isEmpty) {
           incompleteReason = incompleteReasonOf(
@@ -1715,6 +1731,14 @@ class ChatService {
               prefix: 'Ошибка провайдера',
             ).userMessage;
             break;
+          }
+          // L19-routerai-chat-cost: id генерации из чанков стрима как
+          // запасной источник, если заголовка X-Generation-Id не было.
+          final chunkId = json['id'];
+          if ((generationId ?? '').isEmpty &&
+              chunkId is String &&
+              chunkId.trim().isNotEmpty) {
+            generationId = chunkId.trim();
           }
           final rawUsage = json['usage'];
           if (rawUsage is Map) {
@@ -2096,6 +2120,34 @@ class ChatService {
     required String apiKey,
     required String generationId,
   }) async {
+    // L19-routerai-chat-cost: total_cost может быть ещё не посчитан
+    // сразу после ответа (тот же эффект, что у TTS в #931) — повторяем
+    // с паузами, а не сдаёмся после первого пустого ответа.
+    const delays = <Duration>[
+      Duration.zero,
+      Duration(seconds: 1),
+      Duration(seconds: 2),
+      Duration(seconds: 4),
+      Duration(seconds: 8),
+    ];
+    for (final delay in delays) {
+      if (delay > Duration.zero) await Future<void>.delayed(delay);
+      final total = await _fetchRouterAiTotalCostOnce(
+        baseUrl: baseUrl,
+        apiKey: apiKey,
+        generationId: generationId,
+      );
+      if (total != null) return total;
+    }
+    debugPrint('[routerai-cost] total_cost не получен после повторов');
+    return null;
+  }
+
+  static Future<double?> _fetchRouterAiTotalCostOnce({
+    required String baseUrl,
+    required String apiKey,
+    required String generationId,
+  }) async {
     final client = http.Client();
     try {
       final baseUri = Uri.parse(
@@ -2112,10 +2164,14 @@ class ChatService {
             },
           )
           .timeout(_toolTimeout);
-      if (resp.statusCode < 200 || resp.statusCode >= 300) return null;
+      if (resp.statusCode < 200 || resp.statusCode >= 300) {
+        debugPrint('[routerai-cost] /generation HTTP ${resp.statusCode}');
+        return null;
+      }
       final j = jsonDecode(resp.body);
       return _findTotalCost(j);
-    } catch (_) {
+    } catch (e) {
+      debugPrint('[routerai-cost] /generation ошибка: ${e.runtimeType}');
       return null;
     } finally {
       client.close();
