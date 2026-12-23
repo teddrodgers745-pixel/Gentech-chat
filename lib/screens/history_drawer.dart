@@ -78,7 +78,11 @@ class HistoryActionTile extends StatelessWidget {
         border: Border.all(color: accent.withOpacity(0.35)),
       ),
       child: ListTile(
-        leading: Icon(icon, color: accent),
+        // Иконка того же размера, что у чатов в списке (typeIcon: 24),
+        // и на той же оси: контейнер сдвинут margin-ом на 8, поэтому
+        // левый отступ плитки уменьшен на те же 8.
+        contentPadding: const EdgeInsets.only(left: 8, right: 16),
+        leading: Icon(icon, color: accent, size: 24),
         title: Text(
           title,
           style: TextStyle(fontWeight: FontWeight.w600, color: accent),
