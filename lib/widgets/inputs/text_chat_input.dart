@@ -83,32 +83,31 @@ class _TextChatInputState extends State<TextChatInput> {
 
   static const double _radius = 24;
 
-  /// L17-typography: тёплая шкала уровней мышления в гамме
-  /// приложения (терракота/янтарь на тёмно-коричневом), вместо
-  /// радужной (зелёный Medium, бордовый XHigh выбивались из палитры
-  /// и читались как успех/ошибка). Интенсивность растёт с уровнем,
-  /// различимость сохраняется подписью и иконкой. Ключ — значение
-  /// каталога как есть, включая none/minimal.
+  /// L18-reasoning-colors: у каждого уровня свой различимый цвет
+  /// (решение Tedd после L17: меняющиеся цвета вернуть), кроме
+  /// Minimal — он остаётся нейтральным тёплым как в L17. Medium
+  /// золотой, не зелёный (просьба Tedd поменять цвет иконки).
+  /// Ключ — значение каталога как есть, включая none/minimal.
   static const Map<String, Color> _reasoningFills = <String, Color>{
     'off': Color(0xFF3A3733),
     'none': Color(0xFF3A3733),
     'minimal': Color(0xFF4A3A2C),
-    'low': Color(0xFF5A3D24),
-    'medium': Color(0xFF6E4423),
-    'high': Color(0xFF7E4A22),
-    'xhigh': Color(0xFF8F4A20),
-    'max': Color(0xFFA0441F),
+    'low': Color(0xFF1A3A54),
+    'medium': Color(0xFF4A3A12),
+    'high': Color(0xFF5A2E12),
+    'xhigh': Color(0xFF5C1922),
+    'max': Color(0xFF3F1D6B),
   };
 
   static const Map<String, Color> _reasoningLevelColors = <String, Color>{
     'off': Color(0xFFB8AFA4),
     'none': Color(0xFFB8AFA4),
     'minimal': Color(0xFFD8B98A),
-    'low': Color(0xFFE3AC6B),
-    'medium': Color(0xFFF0B27A),
-    'high': Color(0xFFFFC38A),
-    'xhigh': Color(0xFFFFD0A0),
-    'max': Color(0xFFFFE0B8),
+    'low': Color(0xFF38BDF8),
+    'medium': Color(0xFFFFCA28),
+    'high': Color(0xFFFF8A3D),
+    'xhigh': Color(0xFFFF6B6B),
+    'max': Color(0xFFC084FC),
   };
 
   static Color _fillFor(String id) =>
