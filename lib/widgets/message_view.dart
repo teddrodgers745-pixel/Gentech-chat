@@ -107,11 +107,15 @@ class MessageView extends StatelessWidget {
                 ),
                 child: Text(
                   message.content,
+                  // L17-typography: реплика пользователя — гротеск и
+                  // чуть мельче ответа модели (книжная антиква), чтобы
+                  // вопрос и ответ не уравнивались по весу. Inter уже
+                  // в списке шрифтов приложения (bodyFonts).
                   style: fontStyle(
-                    settings.bodyFont,
-                    size: size,
+                    'Inter',
+                    size: (size * 0.94).clamp(12.0, 28.0).toDouble(),
                     color: p.text,
-                    height: settings.lineHeight,
+                    height: 1.4,
                   ),
                 ),
               ),

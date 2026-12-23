@@ -4248,7 +4248,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                   physics: _pinching
                       ? const NeverScrollableScrollPhysics()
                       : const ClampingScrollPhysics(),
-                  padding: const EdgeInsets.only(top: 4, bottom: 20),
+                  padding: const EdgeInsets.only(top: 4, bottom: 88),
                   itemCount: msgs.length,
                   itemBuilder: (context, i) {
                     final m = msgs[i];
@@ -4292,7 +4292,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         if (_userScrolledUp)
           Positioned(
             right: 16,
-            bottom: 16,
+            bottom: 20,
             child: FloatingActionButton(
               tooltip: 'Вниз',
               heroTag: 'chat_scroll_to_bottom',

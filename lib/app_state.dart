@@ -474,7 +474,7 @@ class AppSettings extends ChangeNotifier {
   String paletteId = 'light';
   String bodyFont = 'Literata';
   String codeFont = 'JetBrains Mono';
-  double lineHeight = 1.55;
+  double lineHeight = 1.5;
 
   /// Экономика: показывать ли стоимость ответов (по умолчанию включено).
   bool showCost = true;
@@ -546,7 +546,7 @@ class AppSettings extends ChangeNotifier {
   bool mcpEnabled = true;
 
   /// Размер шрифта вынесен отдельно, чтобы щипок не перестраивал всё приложение.
-  final ValueNotifier<double> fontSizeN = ValueNotifier<double>(17);
+  final ValueNotifier<double> fontSizeN = ValueNotifier<double>(16);
 
   Palette get palette =>
       palettes.firstWhere((x) => x.id == paletteId, orElse: () => palettes.first);
@@ -569,7 +569,7 @@ class AppSettings extends ChangeNotifier {
     bodyFont = p.getString('bodyFont') ?? bodyFont;
     codeFont = p.getString('codeFont') ?? codeFont;
     lineHeight = p.getDouble('lineHeight') ?? lineHeight;
-    fontSizeN.value = p.getDouble('fontSize') ?? 17;
+    fontSizeN.value = p.getDouble('fontSize') ?? 16;
     autoTts = p.getBool('autoTts') ?? false;
     showCost = p.getBool('showCost') ?? true;
     currency = p.getString('currency') ?? 'RUB';

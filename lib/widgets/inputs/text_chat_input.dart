@@ -83,26 +83,41 @@ class _TextChatInputState extends State<TextChatInput> {
 
   static const double _radius = 24;
 
-  /// Фоны и цвета иконок/текста капсулы для каждого из шести уровней
-  /// ([ReasoningLevel]): off — серый, low — голубой, medium — зелёный,
-  /// high — красно-жёлтый (огонь), xhigh — красный, max — фиолетовый.
-  static const List<Color> _reasoningFills = <Color>[
-    Color(0xFF3A3733), // off — серый
-    Color(0xFF1A3A54), // low — голубой
-    Color(0xFF1B4332), // medium — зелёный
-    Color(0xFF5A2612), // high — красно-жёлтый (огонь)
-    Color(0xFF5C1922), // xhigh — красный
-    Color(0xFF3F1D6B), // max — фиолетовый
-  ];
+  /// L17-typography: тёплая шкала уровней мышления в гамме
+  /// приложения (терракота/янтарь на тёмно-коричневом), вместо
+  /// радужной (зелёный Medium, бордовый XHigh выбивались из палитры
+  /// и читались как успех/ошибка). Интенсивность растёт с уровнем,
+  /// различимость сохраняется подписью и иконкой. Ключ — значение
+  /// каталога как есть, включая none/minimal.
+  static const Map<String, Color> _reasoningFills = <String, Color>{
+    'off': Color(0xFF3A3733),
+    'none': Color(0xFF3A3733),
+    'minimal': Color(0xFF4A3A2C),
+    'low': Color(0xFF5A3D24),
+    'medium': Color(0xFF6E4423),
+    'high': Color(0xFF7E4A22),
+    'xhigh': Color(0xFF8F4A20),
+    'max': Color(0xFFA0441F),
+  };
 
-  static const List<Color> _reasoningLevelColors = <Color>[
-    Color(0xFF9E9E9E), // off — серый
-    Color(0xFF38BDF8), // low — голубой
-    Color(0xFF4ADE80), // medium — зелёный
-    Color(0xFFFFAB40), // high — красно-жёлтый (огонь)
-    Color(0xFFFF5252), // xhigh — красный
-    Color(0xFFC084FC), // max — фиолетовый
-  ];
+  static const Map<String, Color> _reasoningLevelColors = <String, Color>{
+    'off': Color(0xFFB8AFA4),
+    'none': Color(0xFFB8AFA4),
+    'minimal': Color(0xFFD8B98A),
+    'low': Color(0xFFE3AC6B),
+    'medium': Color(0xFFF0B27A),
+    'high': Color(0xFFFFC38A),
+    'xhigh': Color(0xFFFFD0A0),
+    'max': Color(0xFFFFE0B8),
+  };
+
+  static Color _fillFor(String id) =>
+      _reasoningFills[id.trim().toLowerCase()] ??
+      _reasoningFills['medium']!;
+
+  static Color _colorFor(String id) =>
+      _reasoningLevelColors[id.trim().toLowerCase()] ??
+      _reasoningLevelColors['medium']!;
 
   static const Color _searchFill = Color(0xFF3B82F6);
   static const Color _searchTextOn = Color(0xFFF3F7FF);
@@ -440,50 +455,26 @@ class _TextChatInputState extends State<TextChatInput> {
     );
   }
 
-  Widget _buildReasoningIcon(ReasoningLevel level, Color levelColor) {
-    final raw = level.iconWidget;
-    Widget icon;
-    if (level == ReasoningLevel.high) {
-      final baseChild = raw is Icon
-          ? Icon(
-              Icons.local_fire_department_rounded,
-              size: 24,
-              color: levelColor,
-            )
-          : SizedBox(
-              width: 24,
-              height: 24,
-              child: FittedBox(fit: BoxFit.contain, child: raw),
-            );
-      icon = ShaderMask(
-        shaderCallback: (bounds) => const LinearGradient(
-          begin: Alignment.bottomCenter,
-          end: Alignment.topCenter,
-          colors: <Color>[Color(0xFFFF3D00), Color(0xFFFFEA00)],
-        ).createShader(bounds),
-        blendMode: BlendMode.srcIn,
-        child: baseChild,
-      );
-    } else if (raw is Icon) {
-      icon = Icon(
-        raw.icon ?? Icons.psychology_outlined,
-        size: 24,
-        color: levelColor,
-      );
-    } else {
-      icon = ColorFiltered(
-        colorFilter: ColorFilter.mode(levelColor, BlendMode.srcIn),
-        child: SizedBox(
-          width: 24,
-          height: 24,
-          child: FittedBox(fit: BoxFit.contain, child: raw),
-        ),
-      );
-    }
+  Widget _buildReasoningIcon(
+      ReasoningLevel level, Color levelColor, String effectiveId) {
+    // L17-typography: иконка одним тёплым цветом уровня, без
+    // красно-жёлтого градиента; none/minimal — свои иконки, а не
+    // «выключено» из fromId.
+    final id = effectiveId.trim().toLowerCase();
+    final icon = switch (id) {
+      'none' || 'off' => Icons.power_settings_new,
+      'minimal' => Icons.eco_outlined,
+      'low' => Icons.bolt,
+      'medium' => Icons.balance,
+      'high' => Icons.local_fire_department_rounded,
+      'xhigh' => Icons.whatshot,
+      'max' => Icons.all_inclusive,
+      _ => level.icon,
+    };
     return SizedBox(
       width: 24,
       height: 24,
-      child: Center(child: icon),
+      child: Center(child: Icon(icon, size: 24, color: levelColor)),
     );
   }
 
@@ -543,9 +534,8 @@ class _TextChatInputState extends State<TextChatInput> {
   /// уровень; тап переключает, удержание открывает шторку тумблера.
   Widget _reasoningToggleCapsule() {
     final on = ReasoningToggle.isOn(settings.reasoningLevel);
-    final level = on ? ReasoningLevel.medium : ReasoningLevel.off;
-    final fill = _reasoningFills[level.index];
-    final levelColor = _reasoningLevelColors[level.index];
+    final fill = _fillFor(on ? 'medium' : 'off');
+    final levelColor = _colorFor(on ? 'medium' : 'off');
     return Tooltip(
       message: on
           ? 'Мышление включено (тап — выключить, удержание — подробно)'
@@ -619,9 +609,10 @@ class _TextChatInputState extends State<TextChatInput> {
     final effectiveId = _effectiveReasoningId(allowed);
     final label = formatReasoningLabel(effectiveId);
     final level = ReasoningMapper.fromId(effectiveId);
-    final fill = _reasoningFills[level.index];
-    final levelColor = _reasoningLevelColors[level.index];
-    final Widget leading = _buildReasoningIcon(level, levelColor);
+    final fill = _fillFor(effectiveId);
+    final levelColor = _colorFor(effectiveId);
+    final Widget leading =
+        _buildReasoningIcon(level, levelColor, effectiveId);
     return Tooltip(
       message:
           'Уровень размышлений: $label (тап — сменить, удержание — подробно)',
