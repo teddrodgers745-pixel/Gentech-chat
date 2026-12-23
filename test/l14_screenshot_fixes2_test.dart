@@ -127,7 +127,7 @@ void main() {
     expect(tools.single['type'], 'polza:web_search');
     expect(
       (tools.single['parameters'] as Map)['max_uses'],
-      3,
+      10,
     );
   });
 }
