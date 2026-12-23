@@ -914,13 +914,15 @@ void main() {
         chunks.add(c);
       }
 
-      // Запрос стоимости выполнялся, но провайдер ответил 500.
-      expect(_requests.length, 2);
+      // Запрос стоимости выполнялся, провайдер ответил 500 дважды
+      // (L22: один повтор при 5xx, дальше не висим).
+      expect(_requests.length, 3);
 
       // Usage не изменён: сумму нельзя выдумать, валюту — тоже.
       final usage = chunks.last.usage!;
       expect(usage.containsKey('total_cost'), isFalse);
       expect(usage['currency'], isNull);
+      expect(usage['_cost_diag'], contains('HTTP 500'));
       final cost = MessageCost.fromUsage(usage, providerCurrency: 'RUB');
       expect(cost, isNotNull);
       expect(cost!.cost, isNull);
