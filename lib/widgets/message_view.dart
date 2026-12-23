@@ -146,7 +146,7 @@ class MessageView extends StatelessWidget {
                   ),
                 ..._partsWidgets(p),
                 ..._contentWidgets(message.content),
-                ..._costWidgets(p),
+                ..._costWidgets(p, context),
                 ..._sourcesWidgets(p),
                 if (thinking) ThinkingIndicator(p: p),
                 if (!streaming && message.content.isNotEmpty)
@@ -251,7 +251,7 @@ class MessageView extends StatelessWidget {
   /// показывает честную строку «Стоимость неизвестна» — без нуля и без
   /// падения. «Стоимость неизвестна» — не денежная сумма, тумблером
   /// showCost не гейтится.
-  List<Widget> _costWidgets(Palette p) {
+  List<Widget> _costWidgets(Palette p, BuildContext context) {
     if (streaming) return const <Widget>[];
 
     // 1) Фактическая стоимость текстовых раундов (как раньше).
@@ -326,9 +326,31 @@ class MessageView extends StatelessWidget {
     return <Widget>[
       Padding(
         padding: const EdgeInsets.only(top: 4),
-        child: Text(
-          text,
-          style: TextStyle(fontSize: 12, color: p.muted),
+        // L22: долгое нажатие на строку стоимости — диагностика
+        // происхождения суммы (что ответил провайдер), без секретов.
+        child: GestureDetector(
+          onLongPress: () => showDialog<void>(
+            context: context,
+            builder: (ctx) => AlertDialog(
+              title: const Text('Диагностика стоимости'),
+              content: SelectableText(
+                c.diagnostic.isNotEmpty
+                    ? c.diagnostic
+                    : 'Диагностика для этого ответа не записана '
+                        '(ответ получен до обновления приложения).',
+              ),
+              actions: <Widget>[
+                TextButton(
+                  onPressed: () => Navigator.of(ctx).pop(),
+                  child: const Text('Закрыть'),
+                ),
+              ],
+            ),
+          ),
+          child: Text(
+            text,
+            style: TextStyle(fontSize: 12, color: p.muted),
+          ),
         ),
       ),
     ];
