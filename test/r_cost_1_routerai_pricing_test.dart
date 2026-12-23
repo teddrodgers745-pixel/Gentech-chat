@@ -267,8 +267,8 @@ void main() {
 
   group('R-COST-1-T-HINT: подсказки ErrorBubble (детализированная причина)',
       () {
-    testWidgets('402 — причина провайдера и подсказка про лимит '
-        'OAuth-ключа RouterAI', (tester) async {
+    testWidgets('402 — причина провайдера, чужой провайдер в '
+        'подсказке не упоминается', (tester) async {
       await tester.pumpWidget(const MaterialApp(
         home: Scaffold(
           body: ErrorBubble(
@@ -281,8 +281,27 @@ void main() {
         find.textContaining('Лимит запросов ключа исчерпан'),
         findsOneWidget,
       );
-      // Детализированная подсказка.
-      expect(find.textContaining('OAuth'), findsOneWidget);
+      // L14: RouterAI в причине не назван — подсказка нейтральная,
+      // без OAuth-ключа RouterAI.
+      expect(find.textContaining('OAuth'), findsNothing);
+      expect(
+        find.textContaining('кабинете провайдера'),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('402 RouterAI — подсказка про лимит OAuth-ключа',
+        (tester) async {
+      await tester.pumpWidget(const MaterialApp(
+        home: Scaffold(
+          body: ErrorBubble(
+            error: InsufficientFunds(
+              details: 'RouterAI: лимит OAuth-ключа исчерпан',
+            ),
+          ),
+        ),
+      ));
+      expect(find.textContaining('OAuth-ключа RouterAI'), findsWidgets);
     });
 
     testWidgets('404 — подсказка про фильтры only/ignore', (tester) async {
