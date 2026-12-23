@@ -374,16 +374,16 @@ class _TextChatInputState extends State<TextChatInput> {
                       _searchCapsule(p),
                       // Распорка: раздвигает группы по краям.
                       const Spacer(),
-                      // ПРАВАЯ ГРУППА: [Скрепка] -> [Микрофон] -> [Отправить]
+                      // ПРАВАЯ ГРУППА: [Скрепка] -> [Отправить].
+                      // Микрофона нет: он есть на клавиатурах (решение
+                      // Tedd 2026-12-23).
                       Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           if (widget.config.supportsAttachments) ...[
                             _attachButton(p),
-                            const SizedBox(width: 2),
+                            const SizedBox(width: 8),
                           ],
-                          _micButton(p),
-                          const SizedBox(width: 8),
                           Padding(
                             padding: const EdgeInsets.only(right: 4),
                             child: _sendButton(p),
@@ -416,20 +416,6 @@ class _TextChatInputState extends State<TextChatInput> {
     );
   }
 
-  Widget _micButton(Palette p) {
-    return IconButton(
-      tooltip: 'Голосовой ввод',
-      padding: EdgeInsets.zero,
-      constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
-      style: IconButton.styleFrom(
-        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-      ),
-      visualDensity: VisualDensity.compact,
-      iconSize: 24,
-      icon: Icon(Icons.mic, size: 24, color: p.muted),
-      onPressed: widget.streaming ? null : widget.onToggleMic,
-    );
-  }
 
   Widget _sendButton(Palette p) {
     // Отправка недоступна, пока хоть одно вложение обрабатывается.
