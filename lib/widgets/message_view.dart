@@ -330,10 +330,10 @@ class MessageView extends StatelessWidget {
     ];
   }
 
-  /// Блок «Источники» под текстом ответа: ссылки из TextPart.sources
-  /// (citations/annotations провайдера) чипами с хостом ссылки;
-  /// тап открывает ссылку во внешнем браузере. Во время стриминга
-  /// блок не показывается — источники приходят в конце генерации.
+  /// Блок «Источники» под текстом ответа: компактный чип
+  /// «Источники · N», нажатие раскрывает ссылки чипами с хостом;
+  /// тап по ссылке открывает её во внешнем браузере. Во время
+  /// стриминга блок не показывается — источники приходят в конце.
   List<Widget> _sourcesWidgets(Palette p) {
     if (streaming) return const <Widget>[];
     final sources = <String>[];
@@ -346,46 +346,14 @@ class MessageView extends StatelessWidget {
       }
     }
     if (sources.isEmpty) return const <Widget>[];
-    return <Widget>[
-      Padding(
-        padding: const EdgeInsets.only(top: 8),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'Источники:',
-              style: TextStyle(fontSize: 12, color: p.muted),
-            ),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                for (final url in sources)
-                  ActionChip(
-                    avatar: Icon(Icons.public, size: 16, color: p.accent),
-                    label: Text(
-                      Uri.tryParse(url)?.host ?? url,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: 12, color: p.text),
-                    ),
-                    onPressed: () => _openSourceUrl(url),
-                  ),
-              ],
-            ),
-          ],
-        ),
-      ),
-    ];
+    return <Widget>[_SourcesBlock(sources: sources, p: p)];
   }
 
-  /// Открывает ссылку-источник во внешнем браузере. Ошибки (нет браузера,
-  /// битая ссылка) молча игнорируются — чат не должен падать.
+  /// Открывает ссылку-источник во внешнем браузере. Ошибки (нет
+  /// браузера, битая ссылка) молча игнорируются.
   static Future<void> _openSourceUrl(String url) async {
     final uri = Uri.tryParse(url.trim());
-    if (uri == null ||
-        (uri.scheme != 'http' && uri.scheme != 'https')) {
+    if (uri == null || (uri.scheme != 'http' && uri.scheme != 'https')) {
       return;
     }
     try {
@@ -428,6 +396,64 @@ class MessageView extends StatelessWidget {
       }
     }
     return out;
+  }
+}
+
+/// L14: свёрнутые источники поиска под ответом.
+class _SourcesBlock extends StatefulWidget {
+  final List<String> sources;
+  final Palette p;
+  const _SourcesBlock({required this.sources, required this.p});
+
+  @override
+  State<_SourcesBlock> createState() => _SourcesBlockState();
+}
+
+class _SourcesBlockState extends State<_SourcesBlock> {
+  bool _expanded = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = widget.p;
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          ActionChip(
+            key: const ValueKey('l14_sources_toggle'),
+            visualDensity: VisualDensity.compact,
+            avatar: Icon(Icons.public, size: 15, color: p.accent),
+            label: Text(
+              'Источники · ${widget.sources.length}',
+              style: TextStyle(fontSize: 12, color: p.text),
+            ),
+            onPressed: () => setState(() => _expanded = !_expanded),
+          ),
+          if (_expanded) ...[
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (final url in widget.sources)
+                  ActionChip(
+                    visualDensity: VisualDensity.compact,
+                    avatar: Icon(Icons.public, size: 14, color: p.accent),
+                    label: Text(
+                      Uri.tryParse(url)?.host ?? url,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 12, color: p.text),
+                    ),
+                    onPressed: () => MessageView._openSourceUrl(url),
+                  ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
   }
 }
 
