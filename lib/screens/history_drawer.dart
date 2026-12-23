@@ -80,8 +80,8 @@ class HistoryActionTile extends StatelessWidget {
       child: ListTile(
         // Иконка того же размера, что у чатов в списке (typeIcon: 24),
         // и на той же оси: контейнер сдвинут margin-ом на 8, поэтому
-        // левый отступ плитки уменьшен на те же 8.
-        contentPadding: const EdgeInsets.only(left: 8, right: 16),
+        // левый отступ плитки уменьшен на 8+1 (margin и рамка).
+        contentPadding: const EdgeInsets.only(left: 7, right: 16),
         leading: Icon(icon, color: accent, size: 24),
         title: Text(
           title,
