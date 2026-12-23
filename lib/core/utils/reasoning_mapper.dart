@@ -60,16 +60,17 @@ extension ReasoningLevelX on ReasoningLevel {
   /// подпись «Medium» гарантированно влезает в капсулу (minWidth 112).
   Widget get iconWidget => Icon(icon, size: 20, color: color);
 
-  /// Цвет уровня для иконки капсулы. L17-typography: тёплая
-  /// терракотово-янтарная шкала в гамме приложения вместо радужной
-  /// (зелёный Medium и красный XHigh читались как успех/ошибка).
+  /// Цвет уровня для иконки капсулы. L18-reasoning-colors: у
+  /// каждого уровня свой различимый цвет (решение Tedd: меняющиеся
+  /// цвета вернуть), Medium золотой вместо зелёного. Minimal в
+  /// enum нет, его нейтральный цвет задан в капсуле композера.
   Color get color => switch (this) {
         ReasoningLevel.off => Color(0xFFB8AFA4),
-        ReasoningLevel.low => Color(0xFFE3AC6B),
-        ReasoningLevel.medium => Color(0xFFF0B27A),
-        ReasoningLevel.high => Color(0xFFFFC38A),
-        ReasoningLevel.xhigh => Color(0xFFFFD0A0),
-        ReasoningLevel.max => Color(0xFFFFE0B8),
+        ReasoningLevel.low => Color(0xFF38BDF8),
+        ReasoningLevel.medium => Color(0xFFFFCA28),
+        ReasoningLevel.high => Color(0xFFFF8A3D),
+        ReasoningLevel.xhigh => Color(0xFFFF6B6B),
+        ReasoningLevel.max => Color(0xFFC084FC),
       };
 }
 
