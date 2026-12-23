@@ -8,7 +8,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:gentech_chat/app_state.dart';
 import 'package:gentech_chat/core/utils/reasoning_mapper.dart';
 import 'package:gentech_chat/models/chat_message.dart';
+import 'package:gentech_chat/theme.dart';
 import 'package:gentech_chat/widgets/message_view.dart';
+import 'package:gentech_chat/widgets/thinking_indicator.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -66,5 +68,19 @@ void main() {
     // Уровни различимы: все цвета шкалы разные.
     final colors = ReasoningLevel.values.map((l) => l.color).toSet();
     expect(colors.length, ReasoningLevel.values.length);
+  });
+
+  testWidgets('L18-T-THINKING-DOTS: точки вместо мозга', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: ThinkingIndicator(p: palettes.first)),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.byKey(const ValueKey('thinking_dots')), findsOneWidget);
+    expect(find.text('🧠'), findsNothing);
+    expect(find.textContaining('Думает...'), findsOneWidget);
+    // Остановить таймер/анимацию, чтобы тест не висел на pending timers.
+    await tester.pumpWidget(const SizedBox());
   });
 }
