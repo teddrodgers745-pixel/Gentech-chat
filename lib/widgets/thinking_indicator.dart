@@ -6,7 +6,9 @@ import 'package:flutter/material.dart';
 
 import '../theme.dart';
 
-/// Анимированная плашка «🧠 Думает... Nс» для reasoning-моделей.
+/// Анимированная плашка «Думает... Nс» для reasoning-моделей:
+/// три мягко пульсирующие точки в акценте темы (без мозга,
+/// решение Tedd 2026-12-23).
 ///
 /// Показывается, пока идёт стриминг, а текст ответа ещё не пришёл
 /// (модели o1/o3/gemini-thinking думают 10-20 секунд до первого токена).
@@ -56,7 +58,7 @@ class _ThinkingIndicatorState extends State<ThinkingIndicator> {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const _PulsingBrain(),
+            _ThinkingDots(color: p.accent),
             const SizedBox(width: 10),
             Text(
               'Думает... ${_seconds}с',
@@ -73,20 +75,22 @@ class _ThinkingIndicatorState extends State<ThinkingIndicator> {
   }
 }
 
-/// Пульсирующая иконка 🧠: плавное изменение масштаба и прозрачности.
-class _PulsingBrain extends StatefulWidget {
-  const _PulsingBrain();
+/// Три мягко пульсирующие точки в акценте темы, волна слева направо.
+class _ThinkingDots extends StatefulWidget {
+  final Color color;
+
+  const _ThinkingDots({required this.color});
 
   @override
-  State<_PulsingBrain> createState() => _PulsingBrainState();
+  State<_ThinkingDots> createState() => _ThinkingDotsState();
 }
 
-class _PulsingBrainState extends State<_PulsingBrain>
+class _ThinkingDotsState extends State<_ThinkingDots>
     with SingleTickerProviderStateMixin {
   late final AnimationController _c = AnimationController(
     vsync: this,
-    duration: const Duration(milliseconds: 900),
-  )..repeat(reverse: true);
+    duration: const Duration(milliseconds: 1200),
+  )..repeat();
 
   @override
   void dispose() {
@@ -98,17 +102,40 @@ class _PulsingBrainState extends State<_PulsingBrain>
   Widget build(BuildContext context) {
     return AnimatedBuilder(
       animation: _c,
-      builder: (context, child) {
-        final t = Curves.easeInOut.transform(_c.value);
-        return Opacity(
-          opacity: 0.55 + 0.45 * t,
-          child: Transform.scale(
-            scale: 1.0 + 0.15 * t,
-            child: child,
-          ),
+      builder: (context, _) {
+        return Row(
+          key: const ValueKey('thinking_dots'),
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            for (var i = 0; i < 3; i++) ...[
+              if (i > 0) const SizedBox(width: 4),
+              _dot(i),
+            ],
+          ],
         );
       },
-      child: const Text('🧠', style: TextStyle(fontSize: 20)),
+    );
+  }
+
+  Widget _dot(int i) {
+    // Фаза каждой точки сдвинута, волна идёт слева направо.
+    final phase = (_c.value - i * 0.18) % 1.0;
+    final t = Curves.easeInOut.transform(
+      phase < 0.5 ? phase * 2 : (1 - phase) * 2,
+    );
+    return Opacity(
+      opacity: 0.35 + 0.65 * t,
+      child: Transform.scale(
+        scale: 0.8 + 0.35 * t,
+        child: Container(
+          width: 7,
+          height: 7,
+          decoration: BoxDecoration(
+            color: widget.color,
+            shape: BoxShape.circle,
+          ),
+        ),
+      ),
     );
   }
 }
