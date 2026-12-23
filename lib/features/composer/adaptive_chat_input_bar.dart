@@ -321,6 +321,10 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
   /// Переключение НЕ меняет выбор и не трогает фокус поля.
   bool _chipsExpanded = false;
 
+  /// L14: параметры озвучки (голос/форматы/язык) раскрыты?
+  /// false — компактная строка «Озвучка · голос · формат».
+  bool _ttsParamsExpanded = false;
+
   /// Локальная копия сохранённого override параметров: чипсы обновляются
   /// сразу после сохранения, не дожидаясь пересборки контроллера модели.
   ModelParameters? _override;
@@ -1565,12 +1569,47 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
                           ],
                         ),
                       ),
+                      if (!_ttsParamsExpanded && selectedVoice.isNotEmpty)
+                        _paramChip(
+                          p: p,
+                          icon: Icons.record_voice_over_rounded,
+                          label: selectedVoice,
+                          selected: true,
+                          onTap: () =>
+                              setState(() => _ttsParamsExpanded = true),
+                        ),
+                      if (!_ttsParamsExpanded &&
+                          (AudioSelectionStore.responseFormat ?? '')
+                              .isNotEmpty)
+                        _paramChip(
+                          p: p,
+                          icon: Icons.music_note_rounded,
+                          label: AudioSelectionStore.responseFormat == 'pcm'
+                              ? 'PCM'
+                              : AudioSelectionStore.responseFormat!
+                                  .toUpperCase(),
+                          selected: true,
+                          onTap: () =>
+                              setState(() => _ttsParamsExpanded = true),
+                        ),
+                      _paramChip(
+                        p: p,
+                        icon: _ttsParamsExpanded
+                            ? Icons.expand_less_rounded
+                            : Icons.expand_more_rounded,
+                        label: _ttsParamsExpanded ? 'Скрыть' : 'Параметры',
+                        selected: false,
+                        onTap: () => setState(
+                            () => _ttsParamsExpanded = !_ttsParamsExpanded),
+                      ),
                       // Голоса — ТОЛЬКО из каталога/документации либо
                       // со страницы модели RouterAI (L11). «Голос: авто»
                       // удалён: обязательный voice без списка получает
                       // ручной ввод, необязательный — просто не
                       // отправляет voice.
-                      if (!sampleAttached && voices.isNotEmpty) ...[
+                      if (_ttsParamsExpanded &&
+                          !sampleAttached &&
+                          voices.isNotEmpty) ...[
                         if (caps.requirement ==
                             AudioVoiceRequirement.optional)
                           _paramChip(
@@ -1620,11 +1659,12 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
                       // Форматы — как перечислил каталог (Polza) либо
                       // документированный контракт RouterAI. Каталог
                       // формат не дал — чипсов формата нет.
-                      for (final f in formats)
+                      if (_ttsParamsExpanded)
+                        for (final f in formats)
                         _paramChip(
                           p: p,
                           icon: Icons.music_note_rounded,
-                          label: f == 'pcm' ? 'WAV (PCM)' : f.toUpperCase(),
+                          label: f.toUpperCase(),
                           selected:
                               AudioSelectionStore.responseFormat == f,
                           onTap: widget.streaming
@@ -1640,7 +1680,8 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
                       // Длинный список (MiniMax — 37) не разворачиваем
                       // на весь экран: показываем ru/auto/дефолт
                       // каталога, если они в списке есть.
-                      for (final lang in _ttsLanguages(caps))
+                      if (_ttsParamsExpanded)
+                        for (final lang in _ttsLanguages(caps))
                         _paramChip(
                           p: p,
                           icon: Icons.language_rounded,
@@ -1657,24 +1698,6 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
                         ),
                     ],
                   ),
-                  // L12-polza-tts-catalog: честное предупреждение,
-                  // когда каталог/голоса показывают отсутствие
-                  // русского (MAI, Deepgram). Язык каталогом не
-                  // указан (Gemini) — ничего не утверждаем.
-                  if (caps.russianSupport ==
-                      AudioRussianSupport.unsupported)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 6, left: 4),
-                      child: Text(
-                        'Русский язык не поддерживается этой моделью: '
-                        'в каталоге нет русского языка/голоса.',
-                        style: TextStyle(
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w600,
-                          color: p.accent,
-                        ),
-                      ),
-                    ),
                   // L11: пока страница модели RouterAI грузит голоса,
                   // честно сообщаем об этом; ручной ввод уже доступен.
                   if (!sampleAttached &&
