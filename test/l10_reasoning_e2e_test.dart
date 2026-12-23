@@ -383,4 +383,34 @@ void main() {
       isEmpty,
     );
   });
+
+  test('L16-REASON-ERGO: minimal/xhigh из каталога Polza уходят как есть',
+      () {
+    // amazon/ergo-1.0 на Polza: capabilities.reasoning_effort.values =
+    // [minimal, low, medium, high, xhigh, max] (+ none у части
+    // провайдеров). 'minimal' вне enum ReasoningLevel — раньше
+    // chat_screen пропускал уровень через ReasoningMapper.fromId и
+    // получал 'off', блок reasoning не отправлялся.
+    const levels = <String>[
+      'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'none',
+    ];
+    for (final saved in <String>['minimal', 'xhigh']) {
+      final effort = ChatService.resolveReasoningEffort(
+        supported: true,
+        levels: levels,
+        savedLevel: saved,
+      );
+      expect(effort, saved);
+      expect(
+        ChatService.reasoningPayloadForTest(
+          baseUrl: 'https://polza.ai/api/v1',
+          model: 'amazon/ergo-1.0',
+          reasoningEffort: effort,
+        ),
+        <String, dynamic>{
+          'reasoning': <String, dynamic>{'effort': saved},
+        },
+      );
+    }
+  });
 }
