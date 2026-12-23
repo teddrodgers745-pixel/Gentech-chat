@@ -58,6 +58,13 @@ void main() {
     await tester.pumpWidget(_host(voices));
     await tester.pump();
 
+    // L14: панель свёрнута — компактная строка с текущим голосом,
+    // параметры раскрываются нажатием «Параметры».
+    expect(find.text('Charon'), findsOneWidget);
+    expect(find.text('Charon (30)'), findsNothing);
+    expect(find.text('Параметры'), findsOneWidget);
+    await tester.tap(find.text('Параметры'));
+    await tester.pumpAndSettle();
     // Простыни нет: голоса вне выбранного не рендерятся чипсами.
     expect(find.text('Zephyr'), findsNothing);
     expect(find.text('Voice30'), findsNothing);
@@ -90,6 +97,10 @@ void main() {
       (tester) async {
     await tester.pumpWidget(_host(const <String>['eve', 'ara', 'rex']));
     await tester.pump();
+    // L14: сначала свёрнуто, чипсы голосов — после «Параметры».
+    expect(find.text('eve'), findsNothing);
+    await tester.tap(find.text('Параметры'));
+    await tester.pumpAndSettle();
     expect(find.text('eve'), findsOneWidget);
     expect(find.text('ara'), findsOneWidget);
     expect(find.textContaining('Выбрать голос'), findsNothing);
