@@ -2008,11 +2008,22 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       chat.title = shown.length > 40 ? '${shown.substring(0, 40)}…' : shown;
     }
     _input.clear();
-    selectedChatTool.value = null;
+    // L23-tools-multiturn: экзамен и план/смета остаются активными
+    // на следующие ходы, остальные инструменты — один запрос.
+    if (shouldResetChatToolAfterSend(tool)) {
+      selectedChatTool.value = null;
+    }
     setState(() => _attachments.clear());
     _atBottom = true;
     _userScrolledUp = false;
-    await _runCompletion(chat, userApiContent: apiContent);
+    await _runCompletion(
+      chat,
+      userApiContent: apiContent,
+      toolNeedsFetch: tool?.needsFetch ?? false,
+      toolSuppressSearch: tool?.suppressSearch ?? false,
+      toolFetchUrls:
+          (tool?.needsFetch ?? false) ? extractChatToolUrls(txt) : const [],
+    );
   }
 
   /// Текущий тип-переопределение модели (null — «Авто»); пишется в снимок.
@@ -3725,7 +3736,13 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _runCompletion(Chat chat, {dynamic userApiContent}) async {
+  Future<void> _runCompletion(
+    Chat chat, {
+    dynamic userApiContent,
+    bool toolNeedsFetch = false,
+    bool toolSuppressSearch = false,
+    List<String> toolFetchUrls = const <String>[],
+  }) async {
     final reply = ChatMessage(id: newId(), role: 'assistant');
     chat.messages.add(reply);
     setState(() => _streaming = true);
@@ -3825,6 +3842,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         temperature: cfg.temperature,
         reasoningEffort: reasoningEffort,
         tools: tools,
+        toolNeedsFetch: toolNeedsFetch,
+        toolSuppressSearch: toolSuppressSearch,
+        toolFetchUrls: toolFetchUrls,
       )) {
         if (ch.toolName != null) {
           final jobId = (ch.toolJobId ?? '').trim();

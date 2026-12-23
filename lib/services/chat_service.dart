@@ -279,6 +279,12 @@ class ChatService {
         } else if (textExt.contains(ext)) {
           final content = await file.readAsString();
           extra.add('Содержимое файла ${f.name}:\n$content');
+        } else {
+          // L23-unread-files: неподдерживаемый формат (PDF/DOCX/XLSX
+          // и др.) НЕ пропускается молча — модель явно знает, что
+          // файла не видела, и не притворяется, что разобрала его.
+          extra.add('(файл ${f.name} не прочитан: формат пока не '
+              'поддерживается, содержимое файла тебе недоступно)');
         }
       } catch (_) {
         extra.add('(файл ${f.name} не удалось прочитать)');
@@ -331,6 +337,9 @@ class ChatService {
     double? temperature,
     String? reasoningEffort,
     List<Tool> tools = const <Tool>[],
+    bool toolNeedsFetch = false,
+    bool toolSuppressSearch = false,
+    List<String> toolFetchUrls = const <String>[],
   }) async* {
     _wasCancelled = false;
     _searchPending = true;
@@ -355,6 +364,9 @@ class ChatService {
         temperature: temperature,
         reasoningEffort: reasoningEffort,
         tools: tools,
+        toolNeedsFetch: toolNeedsFetch,
+        toolSuppressSearch: toolSuppressSearch,
+        toolFetchUrls: toolFetchUrls,
         holder: holder,
       );
       final res = holder.result;
@@ -537,6 +549,9 @@ class ChatService {
     double? temperature,
     String? reasoningEffort,
     required List<Tool> tools,
+    bool toolNeedsFetch = false,
+    bool toolSuppressSearch = false,
+    List<String> toolFetchUrls = const <String>[],
     required _RoundHolder holder,
   }) {
     final src = _round(
@@ -548,6 +563,9 @@ class ChatService {
       temperature: temperature,
       reasoningEffort: reasoningEffort,
       tools: tools,
+      toolNeedsFetch: toolNeedsFetch,
+      toolSuppressSearch: toolSuppressSearch,
+      toolFetchUrls: toolFetchUrls,
       holder: holder,
     );
     final p = pacer;
@@ -1047,14 +1065,31 @@ class ChatService {
     return <String, dynamic>{'web_search_options': <String, dynamic>{}};
   }
 
+  /// L23-tools-fetch: дополнительные поля тела запроса для серверных
+  /// инструментов Polza. Общий лимит вызовов `max_tool_calls` живёт
+  /// в теле запроса (документация gaidy/server-tools: по умолчанию
+  /// 10, максимум 30), а `max_uses` — в parameters инструмента.
+  /// Исследованию (поиск + чтение) задаём 20 явно, чтобы чтения
+  /// страниц не съедали поиски из общего десятка.
+  @visibleForTesting
+  static Map<String, dynamic> serverToolBodyExtras({
+    required String baseUrl,
+    bool needsFetch = false,
+    bool suppressSearch = false,
+  }) {
+    if (_isPolza(baseUrl) && needsFetch && !suppressSearch) {
+      return <String, dynamic>{'max_tool_calls': 20};
+    }
+    return const <String, dynamic>{};
+  }
+
   /// Серверные инструменты поиска для тела запроса:
   ///  - native — поиск выполняет сама модель: документированный параметр
   ///    тела `web_search_options` (добавляется в _roundOnce). У модели
   ///    БЕЗ нативного поиска режим заранее переводится в provider
   ///    (effectiveSearchMode) — здесь инструменты добавятся от provider.
-  ///    Серверный инструмент polza:web_fetch сюда НЕ добавляется:
-  ///    «нативный поиск означает нативный фетчинг» — недоказанное
-  ///    предположение, ни один режим поиска фетчинг не подразумевает;
+  ///    Обычный поиск web_fetch не подразумевает: чтение страниц
+  ///    добавляется только инструментами плюсика (L23, needsFetch);
   ///  - provider — серверный поиск: для Polza polza:web_search
   ///    (НЕ зависит от нативного поиска модели и НЕ блокируется его
   ///    отсутствием), для RouterAI — routerai:web_search (имя сверено
@@ -1077,8 +1112,43 @@ class ChatService {
     required SearchMode mode,
     required bool webSearchSupported,
     bool toolsSupported = true,
+    bool needsFetch = false,
+    bool suppressSearch = false,
+    List<String> fetchUrls = const <String>[],
   }) {
     final out = <Map<String, dynamic>>[];
+    if (!searchEnabled && !needsFetch) return out;
+
+    // L23-tools-fetch: выжимка по ссылке — ТОЛЬКО чтение страницы,
+    // без веб-поиска. Polza: модель сама открывает URL из задания
+    // бесплатным polza:web_fetch. RouterAI: routerai:web_fetch
+    // принудительный, URL передаём явно из текста пользователя;
+    // ссылки нет — инструмент не прикрепляем и не выдумываем,
+    // скрипт попросит ссылку или текст.
+    if (suppressSearch) {
+      if (!needsFetch || !toolsSupported) return out;
+      if (_isPolza(baseUrl)) {
+        out.add(<String, dynamic>{
+          'type': 'polza:web_fetch',
+          'parameters': <String, dynamic>{
+            'max_uses': fetchUrls.isEmpty
+                ? 3
+                : fetchUrls.length.clamp(1, 10),
+            'max_characters': 20000,
+          },
+        });
+      } else if (_isRouterAi(baseUrl) && fetchUrls.isNotEmpty) {
+        out.add(<String, dynamic>{
+          'type': 'routerai:web_fetch',
+          'parameters': <String, dynamic>{
+            'urls': fetchUrls,
+            'max_uses': fetchUrls.length.clamp(1, 20),
+          },
+        });
+      }
+      return out;
+    }
+
     if (!searchEnabled) return out;
     if (_isPolza(baseUrl)) {
       if (!toolsSupported) {
@@ -1088,10 +1158,15 @@ class ChatService {
         return out;
       }
       var effective = mode;
-      if (effective == SearchMode.native && !_nativeSearchSupported(model)) {
+      if (needsFetch) {
+        // L23-tools-fetch: исследование — поиск + чтение страниц
+        // серверными инструментами, независимо от режима капсулы.
+        effective = SearchMode.provider;
+      } else if (effective == SearchMode.native &&
+          !_nativeSearchSupported(model)) {
         // F2-search-provider: «нативный» только у моделей с нативным
-        // поиском; у остальных реальный поиск провайдера вместо
-        // выдуманных ссылок.
+        // поиском; у остальных — «провайдер» (серверный polza:web_search):
+        // реальные источники вместо выдуманных ссылок.
         effective = SearchMode.provider;
       }
       switch (effective) {
@@ -1106,6 +1181,18 @@ class ChatService {
             'type': 'polza:web_search',
             'parameters': <String, dynamic>{'max_uses': 10},
           });
+          if (needsFetch) {
+            // Чтение первоисточников бесплатным polza:web_fetch;
+            // общий потолок — max_tool_calls: 20 в теле запроса
+            // (serverToolBodyExtras).
+            out.add(<String, dynamic>{
+              'type': 'polza:web_fetch',
+              'parameters': <String, dynamic>{
+                'max_uses': 10,
+                'max_characters': 20000,
+              },
+            });
+          }
         case SearchMode.off:
         case SearchMode.modelAsTool:
         case SearchMode.customApi:
@@ -1128,7 +1215,13 @@ class ChatService {
         return out;
       }
       var effective = mode;
-      if (effective == SearchMode.native && !_nativeSearchSupported(model)) {
+      if (needsFetch) {
+        // L23-tools-fetch: исследование на RouterAI — поиск один раз
+        // перед ответом (engine exa); принудительный fetch без
+        // известных URL не выдумываем.
+        effective = SearchMode.provider;
+      } else if (effective == SearchMode.native &&
+          !_nativeSearchSupported(model)) {
         // L5-routerai-search-modes: то же правило, что в фиксе Polza —
         // «нативный» только у моделей с нативным поиском; у остальных —
         // «провайдер» (серверный routerai:web_search): реальные источники
@@ -1186,6 +1279,9 @@ class ChatService {
     double? temperature,
     String? reasoningEffort,
     required List<Tool> tools,
+    bool toolNeedsFetch = false,
+    bool toolSuppressSearch = false,
+    List<String> toolFetchUrls = const <String>[],
     required _RoundHolder holder,
   }) async* {
     // Автоматических повторов после 400 больше нет: распознанный
@@ -1222,6 +1318,9 @@ class ChatService {
         temperature: temperature,
         reasoningEffort: reasoningEffort,
         tools: tools,
+        toolNeedsFetch: toolNeedsFetch,
+        toolSuppressSearch: toolSuppressSearch,
+        toolFetchUrls: toolFetchUrls,
         holder: holder,
       )) {
         yield chunk;
@@ -1299,6 +1398,9 @@ class ChatService {
     double? temperature,
     String? reasoningEffort,
     required List<Tool> tools,
+    bool toolNeedsFetch = false,
+    bool toolSuppressSearch = false,
+    List<String> toolFetchUrls = const <String>[],
     required _RoundHolder holder,
   }) async* {
     final client = http.Client();
@@ -1324,7 +1426,9 @@ class ChatService {
       final uri = Uri.parse('$base/chat/completions');
       final isPolza = _isPolza(base);
       final isRouterAiConn = _isRouterAi(base);
-      final searchEnabled = chatSearch.enabled;
+      // L23-tools-fetch: выжимка по ссылке — только чтение страницы,
+      // веб-поиск в этом запросе запрещён, даже если капсула включена.
+      final searchEnabled = chatSearch.enabled && !toolSuppressSearch;
       var searchMode = SearchModes.fromId(settings.searchMode);
       final firstRound = _searchPending;
       _searchPending = false;
@@ -1439,6 +1543,9 @@ class ChatService {
         mode: searchMode,
         webSearchSupported: settings.webSearchSupported,
         toolsSupported: modelAcceptsTools,
+        needsFetch: toolNeedsFetch,
+        suppressSearch: toolSuppressSearch,
+        fetchUrls: toolFetchUrls,
       );
       // L14: служебные детали поиска (лимиты/остатки вызовов из
       // описания серверного инструмента провайдера) не должны
@@ -1499,6 +1606,16 @@ class ChatService {
         ...providerSelectionPayload(base),
         if (searchEnabled && searchMode == SearchMode.native)
           ...nativeSearchBodyPayload(base),
+        // L23-tools-fetch: общий лимит серверных инструментов Polza
+        // живёт в теле запроса (документация gaidy/server-tools:
+        // max_tool_calls, по умолчанию 10, максимум 30). Исследованию
+        // задаём 20 явно: 10 поисков + чтения страниц, чтобы fetch
+        // не съедал поиски из общего десятка.
+        ...serverToolBodyExtras(
+          baseUrl: base,
+          needsFetch: toolNeedsFetch,
+          suppressSearch: toolSuppressSearch,
+        ),
         if (tools.isNotEmpty || builtin.isNotEmpty)
           'tools': <Map<String, dynamic>>[
             ...builtin,
@@ -1563,7 +1680,8 @@ class ChatService {
       final firstReq = http.Request('POST', uri)
         ..headers.addAll(requestHeaders);
       firstReq.body = jsonEncode(bodyMap);
-      final hasSearchTool = bodyMap.toString().contains('web_search');
+      final hasSearchTool = bodyMap.toString().contains('web_search') ||
+          bodyMap.toString().contains('web_fetch');
       final resp = await client
           .send(firstReq)
           .timeout(hasSearchTool ? _searchApiTimeout : _apiTimeout);

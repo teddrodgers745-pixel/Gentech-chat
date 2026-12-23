@@ -86,6 +86,20 @@ class _AttachmentStripState extends State<AttachmentStrip> {
   bool _isImage(AttachmentDraft a) =>
       _imageExt.contains(attachmentExtension(a.file.path));
 
+  /// L23-unread-files: форматы, которые чат реально читает
+  /// (ChatService.buildUserContent): изображения, текст и аудио
+  /// для аудио-моделей. Всё остальное (PDF/DOCX/XLSX и др.) модель
+  /// не увидит — плитка честно помечается «не читается» до отправки.
+  static const Set<String> _chatReadableExt = <String>{
+    'jpg', 'jpeg', 'png', 'webp', 'gif',
+    'txt', 'md', 'json', 'dart', 'csv', 'log',
+    'wav', 'mp3', 'm4a', 'ogg', 'flac', 'aac', 'webm',
+  };
+
+  bool _unreadableInChat(AttachmentDraft a) =>
+      a.status == AttachmentStatus.ready &&
+      !_chatReadableExt.contains(attachmentExtension(a.file.path));
+
   @override
   Widget build(BuildContext context) {
     if (widget.attachments.isEmpty) return const SizedBox.shrink();
@@ -152,7 +166,29 @@ class _AttachmentStripState extends State<AttachmentStrip> {
                   ),
                 ),
               ),
-            if (showCheck) _badge(Icons.check_rounded, _green),
+            if (_unreadableInChat(a)) ...[
+              _badge(Icons.warning_amber_rounded, const Color(0xFFB26A00)),
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                child: Container(
+                  key: const ValueKey('attachment_unreadable'),
+                  color: const Color(0xE6B26A00),
+                  padding: const EdgeInsets.symmetric(vertical: 2),
+                  child: const Text(
+                    'не читается',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 9,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ),
+            ] else if (showCheck)
+              _badge(Icons.check_rounded, _green),
             _deleteButton(index, failed, p),
           ],
         ),

@@ -342,7 +342,9 @@ class _TextChatInputState extends State<TextChatInput> {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   _toolChip(p),
-                  TextField(
+                  ValueListenableBuilder<ChatTool?>(
+                    valueListenable: selectedChatTool,
+                    builder: (context, tool, _) => TextField(
                     controller: _effectiveController,
                     focusNode: _focus,
                     keyboardType: TextInputType.multiline,
@@ -356,7 +358,7 @@ class _TextChatInputState extends State<TextChatInput> {
                     decoration: InputDecoration(
                       isDense: true,
                       filled: false,
-                      hintText: 'Сообщение',
+                      hintText: tool?.placeholder ?? 'Сообщение',
                       hintStyle: TextStyle(color: p.muted),
                       border: InputBorder.none,
                       enabledBorder: InputBorder.none,
@@ -365,6 +367,7 @@ class _TextChatInputState extends State<TextChatInput> {
                     ),
                     minLines: 1,
                     maxLines: 6,
+                  ),
                   ),
                   const SizedBox(height: 13.3),
                   Row(
@@ -481,15 +484,13 @@ class _TextChatInputState extends State<TextChatInput> {
   }
 
   void _selectTool(ChatTool tool) {
+    // L23-tools-capsule: выбор инструмента НЕ подставляет текст в
+    // поле ввода и не портит набранное — меняется только placeholder
+    // и чип над полем. Выжимка по ссылке честно гасит капсулу
+    // поиска: в её запросе только чтение страницы.
     selectedChatTool.value = tool;
     if (tool.needsSearch) chatSearch.setEnabled(true);
-    final controller = _effectiveController;
-    if (controller.text.trim().isEmpty) {
-      controller.text = tool.template;
-      controller.selection = TextSelection.collapsed(
-        offset: controller.text.length,
-      );
-    }
+    if (tool.suppressSearch) chatSearch.setEnabled(false);
     _focus.requestFocus();
   }
 
