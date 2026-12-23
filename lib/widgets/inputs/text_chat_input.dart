@@ -10,6 +10,7 @@ import '../../core/models/reasoning_capability.dart';
 import '../../core/search/search_controller.dart';
 import '../../core/search/search_strategy.dart';
 import '../../core/utils/reasoning_mapper.dart';
+import '../../features/composer/chat_tools.dart';
 import '../../features/composer/widgets/reasoning_sheet.dart';
 import '../../models/model_config.dart';
 import '../../screens/settings_screen.dart';
@@ -340,6 +341,7 @@ class _TextChatInputState extends State<TextChatInput> {
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
+                  _toolChip(p),
                   TextField(
                     controller: _effectiveController,
                     focusNode: _focus,
@@ -367,8 +369,11 @@ class _TextChatInputState extends State<TextChatInput> {
                   const SizedBox(height: 13.3),
                   Row(
                     children: [
-                      // ЛЕВАЯ ГРУППА: «Мышление», затем «Поиск» — обычный
-                      // Row без скролла и обёрток: капсулы не обрезаются.
+                      // ЛЕВАЯ ГРУППА: плюсик инструментов, «Мышление»,
+                      // затем «Поиск» — обычный Row без скролла и
+                      // обёрток: капсулы не обрезаются.
+                      _toolsButton(p),
+                      const SizedBox(width: 4),
                       _reasoningCapsule(),
                       const SizedBox(width: 8),
                       _searchCapsule(p),
@@ -400,6 +405,94 @@ class _TextChatInputState extends State<TextChatInput> {
       },
     );
   }
+
+  /// Плюсик инструментов-скриптов (L21): шторка со списком.
+  Widget _toolsButton(Palette p) {
+    return IconButton(
+      key: const ValueKey('chat_tools_plus'),
+      tooltip: 'Инструменты',
+      padding: EdgeInsets.zero,
+      constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+      style: IconButton.styleFrom(
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      ),
+      visualDensity: VisualDensity.compact,
+      iconSize: 24,
+      icon: Icon(Icons.add_rounded, size: 24, color: p.muted),
+      onPressed: widget.streaming ? null : _showToolsSheet,
+    );
+  }
+
+  /// Чип выбранного инструмента над полем ввода, крестик отменяет.
+  Widget _toolChip(Palette p) {
+    return ValueListenableBuilder<ChatTool?>(
+      valueListenable: selectedChatTool,
+      builder: (context, tool, _) {
+        if (tool == null) return const SizedBox.shrink();
+        return Align(
+          alignment: Alignment.centerLeft,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(8, 0, 8, 4),
+            child: InputChip(
+              key: const ValueKey('chat_tool_chip'),
+              avatar: Icon(tool.icon, size: 16, color: p.accent),
+              label: Text(tool.title),
+              onDeleted: () => selectedChatTool.value = null,
+              deleteIcon: const Icon(Icons.close_rounded, size: 16),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  void _showToolsSheet() {
+    showModalBottomSheet<void>(
+      context: context,
+      useSafeArea: true,
+      builder: (sheetContext) {
+        return SafeArea(
+          child: ListView(
+            shrinkWrap: true,
+            children: [
+              const ListTile(
+                title: Text('Инструменты'),
+                subtitle: Text(
+                  'Готовые скрипты: выбранная модель выполнит '
+                  'работу по шагам, поиск и источники — как обычно.',
+                ),
+              ),
+              for (final tool in kChatTools)
+                ListTile(
+                  key: ValueKey('chat_tool_${tool.id}'),
+                  leading: Icon(tool.icon),
+                  title: Text(tool.title),
+                  subtitle: Text(tool.subtitle),
+                  onTap: () {
+                    Navigator.of(sheetContext).pop();
+                    _selectTool(tool);
+                  },
+                ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  void _selectTool(ChatTool tool) {
+    selectedChatTool.value = tool;
+    if (tool.needsSearch) chatSearch.setEnabled(true);
+    final controller = _effectiveController;
+    if (controller.text.trim().isEmpty) {
+      controller.text = tool.template;
+      controller.selection = TextSelection.collapsed(
+        offset: controller.text.length,
+      );
+    }
+    _focus.requestFocus();
+  }
+
 
   Widget _attachButton(Palette p) {
     return IconButton(
