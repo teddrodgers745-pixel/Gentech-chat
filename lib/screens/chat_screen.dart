@@ -63,6 +63,7 @@ import '../services/speech_service.dart';
 import '../services/tts_service.dart';
 import '../theme.dart';
 import '../features/composer/adaptive_chat_input_bar.dart';
+import '../features/composer/chat_tools.dart';
 import '../widgets/attachment_strip.dart';
 import '../widgets/message_view.dart';
 import '../widgets/theme_toggle_action.dart';
@@ -1984,11 +1985,15 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         if (a.status == AttachmentStatus.ready)
           PickedFileRef(attachmentName(a.file.path), a.file.path),
     ];
+    // L21-инструменты: скрипт плюсика добавляется к заданию для
+    // модели, в видимом сообщении остаётся текст пользователя.
+    final tool = selectedChatTool.value;
+    final apiTxt = tool == null ? txt : tool.applyTo(txt);
     dynamic apiContent;
     try {
-      apiContent = await ChatService.buildUserContent(txt, picked);
+      apiContent = await ChatService.buildUserContent(apiTxt, picked);
     } catch (_) {
-      apiContent = txt;
+      apiContent = apiTxt;
     }
     if (!mounted) return;
 
@@ -2003,6 +2008,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       chat.title = shown.length > 40 ? '${shown.substring(0, 40)}…' : shown;
     }
     _input.clear();
+    selectedChatTool.value = null;
     setState(() => _attachments.clear());
     _atBottom = true;
     _userScrolledUp = false;
