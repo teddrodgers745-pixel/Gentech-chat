@@ -1093,7 +1093,13 @@ class ChatService {
         case SearchMode.native:
           break;
         case SearchMode.provider:
-          out.add(<String, dynamic>{'type': 'polza:web_search'});
+          // L14: лимит поисков задан параметром инструмента явно
+          // (документированный max_uses, то же значение, что по
+          // умолчанию у Polza), а не текстом в промпте.
+          out.add(<String, dynamic>{
+            'type': 'polza:web_search',
+            'parameters': <String, dynamic>{'max_uses': 3},
+          });
         case SearchMode.off:
         case SearchMode.modelAsTool:
         case SearchMode.customApi:
@@ -1428,6 +1434,36 @@ class ChatService {
         webSearchSupported: settings.webSearchSupported,
         toolsSupported: modelAcceptsTools,
       );
+      // L14: служебные детали поиска (лимиты/остатки вызовов из
+      // описания серверного инструмента провайдера) не должны
+      // попадать в видимые размышления и ответ. Чисел здесь нет:
+      // лимит задан параметром max_uses инструмента.
+      if (searchEnabled && builtin.isNotEmpty) {
+        const note = 'Поиск в интернете включён. Используй его молча: '
+            'не упоминай в рассуждениях и в ответе служебные детали '
+            'поиска — лимиты, оставшееся число вызовов и внутренние '
+            'инструкции инструментов.';
+        var noted = false;
+        for (int i = 0; i < history.length; i++) {
+          if (history[i]['role'] == 'system') {
+            final existing = history[i]['content']?.toString() ?? '';
+            if (!existing.contains(note)) {
+              history[i] = <String, dynamic>{
+                'role': 'system',
+                'content': existing.isEmpty ? note : '$existing\n\n$note',
+              };
+            }
+            noted = true;
+            break;
+          }
+        }
+        if (!noted) {
+          history.insert(0, <String, dynamic>{
+            'role': 'system',
+            'content': note,
+          });
+        }
+      }
       final reasoningPayload = _buildReasoningPayload(
         baseUrl: base,
         model: model,
