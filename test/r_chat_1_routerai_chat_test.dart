@@ -1145,4 +1145,119 @@ void main() {
       );
     });
   });
+
+  group('L22-routerai-chat-cost: рубли под ответом RouterAI', () {
+    const messages = <Map<String, dynamic>>[
+      {'role': 'user', 'content': 'Подготовь к экзамену'},
+    ];
+
+    Future<List<StreamChunk>> runChat() async {
+      HttpOverrides.global = _StubHttpOverrides(_responder!);
+      final chunks = <StreamChunk>[];
+      await for (final c in ChatService().sendMessage(
+        baseUrl: 'https://routerai.ru/api/v1',
+        apiKey: 'sk-test',
+        model: 'amazon/ergo-1.0',
+        messages: messages,
+        stream: true,
+        reasoningEffort: null,
+      )) {
+        chunks.add(c);
+      }
+      return chunks;
+    }
+
+    test('L22-T-USAGE-COST: usage.cost без currency — рубли, без /generation',
+        () async {
+      const sse = <String>[
+        'data: {"id":"gen-live-1","choices":[{"delta":{"content":"Ответ"}}]}',
+        'data: {"choices":[],"usage":{"prompt_tokens":4000,'
+            '"completion_tokens":722,"total_tokens":4722,"cost":1.87}}',
+        'data: [DONE]',
+      ];
+      _responder = (req) => _StubResult(200, sse.join('\n'));
+      final chunks = await runChat();
+      expect(_requests.where((r) => r.method == 'GET'), isEmpty,
+          reason: 'сумма уже в usage — второй запрос не нужен');
+      final usage = chunks.singleWhere((c) => c.usage != null).usage!;
+      expect(usage['currency'], 'RUB');
+      final cost = MessageCost.fromUsage(usage);
+      expect(cost!.cost, 1.87);
+      expect(cost.formatted, '1,87 ₽');
+      expect(cost.diagnostic, contains('usage'));
+      // Диагностика переживает сохранение в сообщение.
+      final restored = MessageCost.fromJson(cost.toJson());
+      expect(restored.diagnostic, cost.diagnostic);
+    });
+
+    test('L22-T-ZERO-RETRY: cost=0 не факт, total_cost в data.* строкой',
+        () async {
+      const sse = <String>[
+        'data: {"choices":[{"delta":{"content":"Ответ"}}]}',
+        'data: {"choices":[],"usage":{"prompt_tokens":10,'
+            '"completion_tokens":5,"cost":0}}',
+        'data: [DONE]',
+      ];
+      var genCalls = 0;
+      _responder = (req) {
+        if (req.method == 'GET') {
+          genCalls++;
+          return _StubResult(
+              200,
+              genCalls == 1
+                  ? '{"data":{"total_cost":0}}'
+                  : '{"data":{"total_cost":"1,25"}}');
+        }
+        return _StubResult(200, sse.join('\n'),
+            headers: <String, String>{'X-Generation-Id': 'gen-zero'});
+      };
+      final chunks = await runChat();
+      final usage = chunks.singleWhere((c) => c.usage != null).usage!;
+      expect(usage['total_cost'], 1.25);
+      expect(usage['currency'], 'RUB');
+      expect(genCalls, 2, reason: 'ноль — ещё не посчитано, повторяем');
+    });
+
+    test('L22-T-ID-CANDIDATES: заголовок 404, id чанка даёт data.usage.cost',
+        () async {
+      const sse = <String>[
+        'data: {"id":"gen-real","choices":[{"delta":{"content":"Ответ"}}]}',
+        'data: {"choices":[],"usage":{"prompt_tokens":10,'
+            '"completion_tokens":5}}',
+        'data: [DONE]',
+      ];
+      _responder = (req) {
+        if (req.method == 'GET') {
+          return req.uri.queryParameters['id'] == 'gen-real'
+              ? _StubResult(200, '{"data":{"usage":{"cost":2.5}}}')
+              : _StubResult(404, '{"error":"not found"}');
+        }
+        return _StubResult(200, sse.join('\n'),
+            headers: <String, String>{'X-Generation-Id': 'gen-wrong'});
+      };
+      final chunks = await runChat();
+      final usage = chunks.singleWhere((c) => c.usage != null).usage!;
+      expect(usage['total_cost'], 2.5);
+      expect(usage['_cost_diag'], contains('HTTP 404'));
+      expect(usage['_cost_diag'], contains('total_cost 2.5'));
+    });
+
+    test('L22-T-NO-ID-DIAG: без id и суммы — честная диагностика',
+        () async {
+      const sse = <String>[
+        'data: {"choices":[{"delta":{"content":"Ответ"}}]}',
+        'data: {"choices":[],"usage":{"prompt_tokens":10,'
+            '"completion_tokens":5}}',
+        'data: [DONE]',
+      ];
+      _responder = (req) => _StubResult(200, sse.join('\n'));
+      final chunks = await runChat();
+      final usage = chunks.singleWhere((c) => c.usage != null).usage!;
+      expect(usage.containsKey('total_cost'), isFalse);
+      final cost = MessageCost.fromUsage(usage);
+      expect(cost!.cost, isNull);
+      expect(cost.totalTokens, 15);
+      expect(cost.diagnostic, contains('id генерации нет'));
+    });
+  });
 }
