@@ -2215,22 +2215,6 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
                         ),
                         const SizedBox(width: 4),
                       ],
-                      IconButton(
-                        tooltip: 'Голосовой ввод',
-                        padding: EdgeInsets.zero,
-                        constraints: const BoxConstraints(
-                          minWidth: 34,
-                          minHeight: 34,
-                        ),
-                        style: IconButton.styleFrom(
-                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                        ),
-                        visualDensity: VisualDensity.compact,
-                        iconSize: 24,
-                        icon: Icon(Icons.mic, size: 24, color: p.muted),
-                        onPressed:
-                            widget.streaming ? null : widget.onToggleMic,
-                      ),
                       const SizedBox(width: 8),
                       IconButton.filled(
                         tooltip: widget.streaming
