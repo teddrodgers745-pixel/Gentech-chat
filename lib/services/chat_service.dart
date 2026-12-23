@@ -2132,18 +2132,21 @@ class ChatService {
     ];
     for (final delay in delays) {
       if (delay > Duration.zero) await Future<void>.delayed(delay);
-      final total = await _fetchRouterAiTotalCostOnce(
+      final (total, retryable) = await _fetchRouterAiTotalCostOnce(
         baseUrl: baseUrl,
         apiKey: apiKey,
         generationId: generationId,
       );
       if (total != null) return total;
+      // Повторяем только «ещё не посчитано» (200 без total_cost,
+      // 404), а не твёрдые ошибки провайдера.
+      if (!retryable) return null;
     }
     debugPrint('[routerai-cost] total_cost не получен после повторов');
     return null;
   }
 
-  static Future<double?> _fetchRouterAiTotalCostOnce({
+  static Future<(double?, bool)> _fetchRouterAiTotalCostOnce({
     required String baseUrl,
     required String apiKey,
     required String generationId,
@@ -2166,13 +2169,13 @@ class ChatService {
           .timeout(_toolTimeout);
       if (resp.statusCode < 200 || resp.statusCode >= 300) {
         debugPrint('[routerai-cost] /generation HTTP ${resp.statusCode}');
-        return null;
+        return (null, resp.statusCode == 404);
       }
       final j = jsonDecode(resp.body);
-      return _findTotalCost(j);
+      return (_findTotalCost(j), true);
     } catch (e) {
       debugPrint('[routerai-cost] /generation ошибка: ${e.runtimeType}');
-      return null;
+      return (null, true);
     } finally {
       client.close();
     }
