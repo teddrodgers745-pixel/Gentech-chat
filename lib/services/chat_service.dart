@@ -1571,6 +1571,10 @@ class ChatService {
       // документированного запроса стоимости RouterAI
       // (GET /api/v1/generation?id=<X-Generation-Id> -> total_cost).
       var generationId = _headerValue(resp.headers, 'x-generation-id');
+      // L22-routerai-chat-cost: id из тела/чанкoв — второй кандидат:
+      // заголовок у чата RouterAI документацией не обещан (он описан
+      // для аудио), а id ответа может оказаться настоящим id генерации.
+      String? bodyGenerationId;
       if (resp.statusCode != 200) {
         // L10-friendly-errors: тело ответа разбирается в человеческое
         // сообщение; сырой дамп и токен в UI/исключение не попадают.
@@ -1650,10 +1654,8 @@ class ChatService {
           // L19-routerai-chat-cost: id генерации из тела как запасной
           // источник, если заголовка X-Generation-Id не было.
           final bodyId = j['id'];
-          if ((generationId ?? '').isEmpty &&
-              bodyId is String &&
-              bodyId.trim().isNotEmpty) {
-            generationId = bodyId.trim();
+          if (bodyId is String && bodyId.trim().isNotEmpty) {
+            bodyGenerationId = bodyId.trim();
           }
         } catch (_) {}
         if (incompleteReason.isEmpty) {
@@ -1678,7 +1680,7 @@ class ChatService {
           usage = await _routerAiCostAugmentedUsage(
             baseUrl: base,
             apiKey: cleanKey,
-            generationId: generationId,
+            generationIds: <String?>[generationId, bodyGenerationId],
             usage: usage,
           );
         }
@@ -1735,10 +1737,8 @@ class ChatService {
           // L19-routerai-chat-cost: id генерации из чанков стрима как
           // запасной источник, если заголовка X-Generation-Id не было.
           final chunkId = json['id'];
-          if ((generationId ?? '').isEmpty &&
-              chunkId is String &&
-              chunkId.trim().isNotEmpty) {
-            generationId = chunkId.trim();
+          if (chunkId is String && chunkId.trim().isNotEmpty) {
+            bodyGenerationId = chunkId.trim();
           }
           final rawUsage = json['usage'];
           if (rawUsage is Map) {
@@ -1841,7 +1841,7 @@ class ChatService {
         usage = await _routerAiCostAugmentedUsage(
           baseUrl: base,
           apiKey: cleanKey,
-          generationId: generationId,
+          generationIds: <String?>[generationId, bodyGenerationId],
           usage: usage,
         );
         if (usage != null) yield StreamChunk('', '', usage: usage);
@@ -2007,7 +2007,10 @@ class ChatService {
           ? await _routerAiCostAugmentedUsage(
               baseUrl: normalized,
               apiKey: cleanKey,
-              generationId: _headerValue(resp.headers, 'x-generation-id'),
+              generationIds: <String?>[
+                _headerValue(resp.headers, 'x-generation-id'),
+                if (j['id'] is String) j['id'] as String,
+              ],
               usage: usage,
             )
           : usage;
@@ -2086,72 +2089,104 @@ class ChatService {
   static Future<Map<String, dynamic>?> _routerAiCostAugmentedUsage({
     required String baseUrl,
     required String apiKey,
-    required String? generationId,
+    required List<String?> generationIds,
     required Map<String, dynamic>? usage,
   }) async {
-    final id = (generationId ?? '').trim();
-    if (usage != null &&
-        (usage['cost'] != null ||
-            usage['total_cost'] != null ||
-            usage['cost_rub'] != null)) {
-      // Провайдер сам сообщил сумму — ничего не дооборудуем.
-      return usage;
+    final out = usage ?? <String, dynamic>{};
+    // L22-routerai-chat-cost: живой тест #951 — рублей под ответом нет,
+    // только токены. Причина: RouterAI отдаёт usage.cost прямо в ответе
+    // чата (рубли, без поля currency), старый код видел cost и выходил
+    // рано, не проставив валюту, а суммирование раундов сумму с пустой
+    // валютой отбрасывало. Теперь: положительная сумма из usage —
+    // факт в рублях, валюта проставляется; ноль/мусор в cost — не факт,
+    // идём за total_cost в /generation.
+    final existing = _usageNumber(out['cost_rub']) ??
+        _usageNumber(out['cost']) ??
+        _usageNumber(out['total_cost']);
+    if (existing != null && existing > 0) {
+      final cur = out['currency'];
+      if (cur is! String || cur.trim().isEmpty) out['currency'] = 'RUB';
+      out['_cost_diag'] =
+          'RouterAI: сумма из usage ответа чата ($existing), валюта RUB';
+      return out;
     }
-    if (id.isEmpty) return usage;
+    final candidates = <String>[];
+    for (final raw in generationIds) {
+      final id = (raw ?? '').trim();
+      if (id.isNotEmpty && !candidates.contains(id)) candidates.add(id);
+    }
+    if (candidates.isEmpty) {
+      out['_cost_diag'] = 'RouterAI: id генерации нет — заголовок '
+          'X-Generation-Id и id ответа отсутствуют; ключи usage: '
+          '${out.keys.join(', ')}';
+      return out;
+    }
+    final attempts = <String>[];
     final total = await _fetchRouterAiTotalCost(
       baseUrl: baseUrl,
       apiKey: apiKey,
-      generationId: id,
+      generationIds: candidates,
+      attempts: attempts,
     );
-    if (total == null || total < 0) return usage;
-    if (usage == null) {
-      return <String, dynamic>{'total_cost': total, 'currency': 'RUB'};
+    if (total == null || total <= 0) {
+      out['_cost_diag'] =
+          'RouterAI: total_cost не получен. ${attempts.join('; ')}';
+      return out;
     }
-    usage['total_cost'] = total;
-    final cur = usage['currency'];
-    if (cur is! String || cur.trim().isEmpty) usage['currency'] = 'RUB';
-    return usage;
+    out['total_cost'] = total;
+    final cur = out['currency'];
+    if (cur is! String || cur.trim().isEmpty) out['currency'] = 'RUB';
+    out['_cost_diag'] =
+        'RouterAI: total_cost из /generation. ${attempts.join('; ')}';
+    return out;
   }
 
-  /// GET {base}/generation?id=<id> -> total_cost (рубли).
-  /// null — запрос/разбор не удался: стоимость неизвестна, не выдумывается.
+  static String _maskGenId(String id) =>
+      id.length <= 10 ? id : '${id.substring(0, 6)}…${id.substring(id.length - 4)}';
+
+  /// GET {base}/generation?id=<id> -> total_cost (рубли), по каждому
+  /// кандидату id (заголовок, затем id ответа). total_cost может быть
+  /// ещё не посчитан (null/0) — повторяем с паузами, как у TTS.
   static Future<double?> _fetchRouterAiTotalCost({
     required String baseUrl,
     required String apiKey,
-    required String generationId,
+    required List<String> generationIds,
+    required List<String> attempts,
   }) async {
-    // L19-routerai-chat-cost: total_cost может быть ещё не посчитан
-    // сразу после ответа (тот же эффект, что у TTS в #931) — повторяем
-    // с паузами, а не сдаёмся после первого пустого ответа.
     const delays = <Duration>[
       Duration.zero,
       Duration(seconds: 1),
       Duration(seconds: 2),
       Duration(seconds: 4),
       Duration(seconds: 8),
+      Duration(seconds: 15),
     ];
+    final alive = List<String>.of(generationIds);
     for (final delay in delays) {
+      if (alive.isEmpty) break;
       if (delay > Duration.zero) await Future<void>.delayed(delay);
-      final (total, retryable) = await _fetchRouterAiTotalCostOnce(
-        baseUrl: baseUrl,
-        apiKey: apiKey,
-        generationId: generationId,
-      );
-      if (total != null) return total;
-      // Повторяем только «ещё не посчитано» (200 без total_cost,
-      // 404), а не твёрдые ошибки провайдера.
-      if (!retryable) return null;
+      for (final id in List<String>.of(alive)) {
+        final (total, retryable, diag) = await _fetchRouterAiTotalCostOnce(
+          baseUrl: baseUrl,
+          apiKey: apiKey,
+          generationId: id,
+        );
+        attempts.add(diag);
+        if (total != null && total > 0) return total;
+        if (!retryable) alive.remove(id);
+      }
     }
-    debugPrint('[routerai-cost] total_cost не получен после повторов');
+    debugPrint('[routerai-cost] total_cost не получен: $attempts');
     return null;
   }
 
-  static Future<(double?, bool)> _fetchRouterAiTotalCostOnce({
+  static Future<(double?, bool, String)> _fetchRouterAiTotalCostOnce({
     required String baseUrl,
     required String apiKey,
     required String generationId,
   }) async {
     final client = http.Client();
+    final label = 'GET /generation?id=${_maskGenId(generationId)}';
     try {
       final baseUri = Uri.parse(
         '${baseUrl.trim().replaceAll(RegExp(r'/+$'), '')}/generation',
@@ -2168,33 +2203,63 @@ class ChatService {
           )
           .timeout(_toolTimeout);
       if (resp.statusCode < 200 || resp.statusCode >= 300) {
-        debugPrint('[routerai-cost] /generation HTTP ${resp.statusCode}');
-        return (null, resp.statusCode == 404);
+        final retryable = resp.statusCode == 404 ||
+            resp.statusCode == 429 ||
+            resp.statusCode >= 500;
+        return (null, retryable, '$label -> HTTP ${resp.statusCode}');
       }
       final j = jsonDecode(resp.body);
-      return (_findTotalCost(j), true);
+      final total = _findCostField(j, 'total_cost') ??
+          _findCostField(j, 'cost');
+      if (total == null) {
+        return (null, true, '$label -> HTTP 200, суммы нет, ключи: '
+            '${_shapeKeys(j)}');
+      }
+      if (total <= 0) {
+        return (null, true, '$label -> HTTP 200, сумма $total '
+            '(ещё не посчитана), ключи: ${_shapeKeys(j)}');
+      }
+      return (total, false, '$label -> HTTP 200, total_cost $total');
     } catch (e) {
-      debugPrint('[routerai-cost] /generation ошибка: ${e.runtimeType}');
-      return (null, true);
+      return (null, true, '$label -> ошибка ${e.runtimeType}');
     } finally {
       client.close();
     }
   }
 
-  /// Рекурсивно ищет документированное поле total_cost RouterAI
-  /// (в том числе внутри вложенных контейнеров ответа); глубина
-  /// ограничена — более глубокие структуры не считаем доверенными.
-  static double? _findTotalCost(Object? node, [int depth = 0]) {
+  /// Ключи формы ответа без значений (диагностика L22).
+  static String _shapeKeys(Object? node) {
+    if (node is Map) {
+      final parts = <String>[];
+      for (final e in node.entries) {
+        final v = e.value;
+        if (v is Map) {
+          parts.add('${e.key}{${v.keys.join(',')}}');
+        } else {
+          parts.add('${e.key}');
+        }
+        if (parts.length >= 12) break;
+      }
+      return parts.join(', ');
+    }
+    return node.runtimeType.toString();
+  }
+
+  /// Рекурсивно ищет поле стоимости (total_cost, затем cost) в ответе
+  /// /generation: плоско, в конверте data.* или глубже (data.usage.*),
+  /// числом или строкой. Глубина ограничена.
+  static double? _findCostField(Object? node, String field,
+      [int depth = 0]) {
     if (node is Map && depth <= 6) {
-      final direct = _usageNumber(node['total_cost']);
+      final direct = _usageNumber(node[field]);
       if (direct != null) return direct;
       for (final value in node.values) {
-        final found = _findTotalCost(value, depth + 1);
+        final found = _findCostField(value, field, depth + 1);
         if (found != null) return found;
       }
     } else if (node is List && depth <= 6) {
       for (final item in node) {
-        final found = _findTotalCost(item, depth + 1);
+        final found = _findCostField(item, field, depth + 1);
         if (found != null) return found;
       }
     }
