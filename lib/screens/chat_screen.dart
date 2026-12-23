@@ -3870,7 +3870,14 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         reply.content += ch.content;
         reply.reasoning += ch.reasoning;
         if (ch.usage != null) {
-          final roundCost = MessageCost.fromUsage(ch.usage);
+          final roundCost = MessageCost.fromUsage(
+            ch.usage,
+            // L22: RouterAI считает в рублях и currency в usage не шлёт.
+            providerCurrency:
+                cfg.baseUrl.toLowerCase().contains('routerai.ru')
+                    ? 'RUB'
+                    : null,
+          );
           if (roundCost != null) roundCosts.add(roundCost);
         }
         _mergeSources(sources, ch.sources);
@@ -3967,9 +3974,13 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     var currency = '';
     var sawAmount = false;
     var conflicting = false;
+    var diagnostic = '';
     for (final c in rounds) {
       prompt += c.promptTokens;
       completion += c.completionTokens;
+      if (diagnostic.isEmpty && c.diagnostic.isNotEmpty) {
+        diagnostic = c.diagnostic;
+      }
       // «Суммы нет» — это null cost и/или пустая валюта (R6: откат
       // non-nullable адаптации, где ноль выдавался за отсутствие данных).
       final sum = c.cost;
@@ -3991,6 +4002,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       return MessageCost(
         promptTokens: prompt,
         completionTokens: completion,
+        diagnostic: diagnostic,
       );
     }
     if (!sawAmount) {
@@ -3998,6 +4010,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       return MessageCost(
         promptTokens: prompt,
         completionTokens: completion,
+        diagnostic: diagnostic,
       );
     }
     return MessageCost(
@@ -4005,6 +4018,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       currency: currency,
       promptTokens: prompt,
       completionTokens: completion,
+      diagnostic: diagnostic,
     );
   }
 
