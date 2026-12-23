@@ -140,6 +140,9 @@ void main() {
       requested.toString(),
       'https://routerai.ru/models/google/gemini-3.1-flash-tts-preview',
     );
+    // L14: параметры озвучки раскрываются нажатием.
+    await tester.tap(find.text('Параметры'));
+    await tester.pumpAndSettle();
     expect(find.text('Zephyr'), findsOneWidget);
     expect(find.text('Puck'), findsOneWidget);
     expect(find.text('Kore'), findsOneWidget);
@@ -206,6 +209,9 @@ void main() {
           },
         );
 
+    // L14: параметры озвучки раскрываются нажатием.
+    await tester.tap(find.text('Параметры'));
+    await tester.pumpAndSettle();
     await tester.pumpWidget(_composerHost(caps));
     await tester.pumpAndSettle();
     expect(find.text('Puck'), findsOneWidget);
@@ -225,6 +231,9 @@ void main() {
     await tester.pumpWidget(_composerHost(caps));
     await tester.pumpAndSettle();
 
+    // L14: параметры озвучки раскрываются нажатием.
+    await tester.tap(find.text('Параметры'));
+    await tester.pumpAndSettle();
     expect(networkCalls, 1);
     expect(find.text('Zephyr'), findsOneWidget);
     expect(find.text('Puck'), findsOneWidget);
