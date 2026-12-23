@@ -3759,13 +3759,18 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     // каталога effort даёт тумблер (вкл — medium, выкл — none);
     // 'none' уходит как есть, а не через ReasoningMapper (он
     // превратил бы его в 'off' и блок reasoning не отправился бы).
+    // Уровень каталога уходит как есть: значения вне enum
+    // ReasoningLevel (например 'minimal' у amazon/ergo-1.0 на Polza)
+    // нельзя пропускать через ReasoningMapper.fromId — он превращал
+    // их в 'off' и блок reasoning не отправлялся вовсе.
     final String? reasoningEffort = caps.reasoningToggle
         ? ReasoningToggle.effortForSaved(settings.reasoningLevel)
-        : (caps.reasoning && caps.reasoningLevels.isNotEmpty)
-            ? (settings.reasoningLevel.trim().toLowerCase() == 'none'
-                ? 'none'
-                : ReasoningMapper.fromId(settings.reasoningLevel).name)
-            : null;
+        : ChatService.resolveReasoningEffort(
+            supported: caps.reasoning,
+            levels: caps.reasoningLevels,
+            savedLevel: settings.reasoningLevel,
+            defaultEffort: caps.reasoningDefault,
+          );
     final msgs = _buildHistoryMessages(chat, reply, cfg);
     if (userApiContent != null) {
       for (int i = msgs.length - 1; i >= 0; i--) {
