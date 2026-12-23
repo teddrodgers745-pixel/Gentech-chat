@@ -67,10 +67,16 @@ abstract final class GenErrorMapper {
       return const JobTimeout(details: 'Превышено время ожидания ответа.');
     }
     if (error is SocketException) {
-      return const NetworkError(details: '');
+      // L19: причина не теряется — карточка честно показывает
+      // санитизированную деталь (обрыв, DNS), а не голое «сеть».
+      return NetworkError(
+        details: FriendlyError.sanitizeProviderReason(error.message),
+      );
     }
     if (error is HttpException) {
-      return const NetworkError(details: '');
+      return NetworkError(
+        details: FriendlyError.sanitizeProviderReason(error.message),
+      );
     }
     return FriendlyError.fromException(error).toGenError();
   }
