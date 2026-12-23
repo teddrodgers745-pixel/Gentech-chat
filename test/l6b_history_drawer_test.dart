@@ -169,4 +169,48 @@ void main() {
     await pumpList(tester, <Chat>[chatAt(DateTime.now(), 'plain')]);
     expect(find.byType(HistoryActionTile), findsNothing);
   });
+
+  testWidgets(
+      'L16-DRAWER-ICONS: иконки «Новый чат»/«Галерея» как у чатов, одна ось',
+      (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Column(
+            children: <Widget>[
+              HistoryActionTile(
+                containerKey: const Key('history_action_new'),
+                icon: Icons.add_comment_outlined,
+                title: 'Новый чат',
+                onTap: () {},
+                accent: Colors.brown,
+                muted: Colors.grey,
+              ),
+              Expanded(
+                child: HistoryChatList(
+                  chats: <Chat>[chatAt(DateTime.now(), 'axis')],
+                  onOpen: (_) {},
+                  onDelete: (_) {},
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final actionIcon = find.descendant(
+      of: find.byType(HistoryActionTile),
+      matching: find.byType(Icon),
+    );
+    final chatIcon = find.byKey(const Key('chat_icon_axis'));
+    expect(tester.widget<Icon>(actionIcon).size, 24);
+    expect(tester.widget<Icon>(chatIcon).size, 24);
+    // Одна вертикальная ось: левые края иконок совпадают.
+    expect(
+      tester.getTopLeft(actionIcon).dx,
+      tester.getTopLeft(chatIcon).dx,
+    );
+  });
 }
