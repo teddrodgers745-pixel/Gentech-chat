@@ -99,14 +99,6 @@ double _areaHeight(WidgetTester tester) =>
 double _panelHeight(WidgetTester tester) =>
     tester.getSize(find.byKey(_panelKey)).height;
 
-ScrollPosition _chipsScrollPosition(WidgetTester tester) {
-  final scrollable = find.descendant(
-    of: find.byKey(_scrollKey),
-    matching: find.byType(Scrollable),
-  );
-  return tester.state<ScrollableState>(scrollable.first).position;
-}
-
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 

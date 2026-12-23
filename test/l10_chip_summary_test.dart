@@ -118,14 +118,6 @@ Future<void> _pumpBounded(WidgetTester tester) async {
   }
 }
 
-ScrollPosition _chipsScrollPosition(WidgetTester tester) {
-  final scrollable = find.descendant(
-    of: find.byKey(_areaKey),
-    matching: find.byType(Scrollable),
-  );
-  return tester.state<ScrollableState>(scrollable.first).position;
-}
-
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
