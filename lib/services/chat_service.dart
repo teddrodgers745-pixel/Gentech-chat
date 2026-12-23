@@ -2159,9 +2159,9 @@ class ChatService {
       Duration(seconds: 2),
       Duration(seconds: 4),
       Duration(seconds: 8),
-      Duration(seconds: 15),
     ];
     final alive = List<String>.of(generationIds);
+    final serverErrors = <String, int>{};
     for (final delay in delays) {
       if (alive.isEmpty) break;
       if (delay > Duration.zero) await Future<void>.delayed(delay);
@@ -2173,7 +2173,15 @@ class ChatService {
         );
         attempts.add(diag);
         if (total != null && total > 0) return total;
-        if (!retryable) alive.remove(id);
+        // L22-heal: 5xx повторяем только один раз — иначе ответ чата
+        // висит десятки секунд ради стоимости, а старый контракт
+        // «твёрдые ошибки не повторяем» почти сохраняется.
+        if (diag.contains('HTTP 5')) {
+          serverErrors[id] = (serverErrors[id] ?? 0) + 1;
+          if (serverErrors[id]! >= 2) alive.remove(id);
+        } else if (!retryable) {
+          alive.remove(id);
+        }
       }
     }
     debugPrint('[routerai-cost] total_cost не получен: $attempts');
