@@ -1094,11 +1094,12 @@ class ChatService {
           break;
         case SearchMode.provider:
           // L14: лимит поисков задан параметром инструмента явно
-          // (документированный max_uses, то же значение, что по
-          // умолчанию у Polza), а не текстом в промпте.
+          // (документированный max_uses), а не текстом в промпте.
+          // Значение 10 — решение владельца (2026-12-23) вместо
+          // умолчания Polza (3); цена поиска 0,50 ₽/вызов.
           out.add(<String, dynamic>{
             'type': 'polza:web_search',
-            'parameters': <String, dynamic>{'max_uses': 3},
+            'parameters': <String, dynamic>{'max_uses': 10},
           });
         case SearchMode.off:
         case SearchMode.modelAsTool:
