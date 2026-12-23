@@ -533,6 +533,9 @@ void main() {
     await tester.pumpWidget(_composerHost(caps));
     await tester.pump();
     expect(find.text('Голос: авто'), findsNothing);
+    // L14: параметры озвучки раскрываются нажатием.
+    await tester.tap(find.text('Параметры'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('eve'));
     await tester.pump(const Duration(milliseconds: 200));
     expect(AudioSelectionStore.voice, 'eve');
