@@ -43,12 +43,17 @@ class MessageCost {
   /// оценки в фактический итог больше не добавляет.
   final bool isEstimate;
 
+  /// L22-routerai-chat-cost: диагностика происхождения/отсутствия суммы
+  /// (без секретов), показывается долгим нажатием на строку стоимости.
+  final String diagnostic;
+
   const MessageCost({
     this.cost,
     this.currency = '',
     this.promptTokens = 0,
     this.completionTokens = 0,
     this.isEstimate = false,
+    this.diagnostic = '',
   });
 
   /// Символ валюты для интерфейса. Известная валюта не выдумывается:
@@ -91,6 +96,7 @@ class MessageCost {
         // L10: признак происхождения пишется всегда — сохранённая
         // оценка не выдаётся за фактическое списание при чтении.
         'isEstimate': isEstimate,
+        if (diagnostic.isNotEmpty) 'diagnostic': diagnostic,
       };
 
   /// Терпимый разбор сохранённой стоимости: отсутствие полей не
@@ -106,6 +112,8 @@ class MessageCost {
         promptTokens: _num(j['promptTokens'])?.toInt() ?? 0,
         completionTokens: _num(j['completionTokens'])?.toInt() ?? 0,
         isEstimate: j['isEstimate'] == true,
+        diagnostic:
+            j['diagnostic'] is String ? j['diagnostic'] as String : '',
       );
 
   /// Разбор статистики использования провайдера.
@@ -140,7 +148,14 @@ class MessageCost {
     final completion =
         (_num(u['completion_tokens']) ?? _num(u['output_tokens']))?.toInt() ??
             0;
-    if (cost == null && prompt == 0 && completion == 0) return null;
+    final diagnostic =
+        u['_cost_diag'] is String ? (u['_cost_diag'] as String).trim() : '';
+    if (cost == null &&
+        prompt == 0 &&
+        completion == 0 &&
+        diagnostic.isEmpty) {
+      return null;
+    }
     final rawCurrency = u['currency'] is String
         ? (u['currency'] as String).trim()
         : '';
@@ -155,6 +170,7 @@ class MessageCost {
       currency: currency,
       promptTokens: prompt,
       completionTokens: completion,
+      diagnostic: diagnostic,
     );
   }
 
