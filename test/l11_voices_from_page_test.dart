@@ -209,10 +209,10 @@ void main() {
           },
         );
 
+    await tester.pumpWidget(_composerHost(caps));
+    await tester.pumpAndSettle();
     // L14: параметры озвучки раскрываются нажатием.
     await tester.tap(find.text('Параметры'));
-    await tester.pumpAndSettle();
-    await tester.pumpWidget(_composerHost(caps));
     await tester.pumpAndSettle();
     expect(find.text('Puck'), findsOneWidget);
     expect(networkCalls, 1);
