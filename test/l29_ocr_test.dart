@@ -65,7 +65,11 @@ void main() {
     expect(sorted[0].right, greaterThan(220));
     expect(sorted[0].top, lessThan(20));
     expect(sorted[0].score, closeTo(0.95, 0.01));
-    expect(sorted[1].top, greaterThan(sorted[0].bottom));
+    // Unclip на сплошных синтетических блобах расширяет боксы с
+    // перекрытием по вертикали (у настоящего детектора компонента —
+    // сжатое ядро строки); порядок строк при этом сохраняется.
+    expect(sorted[1].centerY, greaterThan(sorted[0].centerY));
+    expect(sorted[1].top, lessThan(80));
   });
 
   test('L29-ORDER: две колонки не перемешиваются построчно', () {

@@ -213,7 +213,9 @@ List<OcrBox> boxesFromProbabilityMap(
     // Паддинг под распознаватель: по горизонтали щедрее, чтобы не
     // срезать крайние буквы, по вертикали — в меру.
     final padX = math.max(4.0, (bottom - top) * 0.18);
-    final padY = math.max(2.0, (bottom - top) * 0.12);
+    // По вертикали паддинг минимальный: unclip уже расширил бокс, а
+    // куски соседних строк в кропе вредят распознавателю.
+    final padY = math.max(1.0, (bottom - top) * 0.05);
     boxes.add(OcrBox(
       math.max(0.0, left - padX),
       math.max(0.0, top - padY),
