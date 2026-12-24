@@ -34,9 +34,9 @@ import '../core/utils/stream_pacer.dart';
 import '../models/chat_message.dart';
 import '../models/tool.dart';
 // ignore: unused_import
-import 'document_extractor.dart';
 import 'model_tool.dart';
 import 'model_tool_stream.dart';
+import 'document_extractor.dart';
 import 'search_enhancer.dart';
 
 class StreamChunk {
