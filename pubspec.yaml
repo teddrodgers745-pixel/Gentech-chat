@@ -63,10 +63,6 @@ dependencies:
   # текстовый слой с кириллицей. Syncfusion не берём: коммерческая
   # лицензия. pdfrx/PDFium тяжелее и тянет native-assets hooks.
   read_pdf_text: ^0.3.1
-  # L29-ocr: локальный OCR сканов PDF (PaddleOCR PP-OCRv5 eslav через
-  # ONNX Runtime на устройстве). ML Kit кириллицу не читает.
-  gentech_ocr:
-    path: packages/gentech_ocr
 
 dependency_overrides:
   record_linux: ^1.0.0

@@ -181,9 +181,7 @@ class _AttachmentStripState extends State<AttachmentStrip> {
                           Padding(
                             padding: const EdgeInsets.fromLTRB(2, 3, 2, 0),
                             child: Text(
-                              // L29-ocr: во время OCR — прогресс по
-                              // страницам вместо общего «читается…».
-                              a.processingLabel ?? 'читается…',
+                              'читается…',
                               textAlign: TextAlign.center,
                               maxLines: 2,
                               style: const TextStyle(

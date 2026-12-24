@@ -8,6 +8,3 @@ ios/
 .idea/
 *.iml
 
-# L29-ocr: android/ локального плагина — исходники, не сгенерированный проект
-!packages/*/android/
-!packages/*/android/**

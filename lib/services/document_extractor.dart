@@ -6,7 +6,6 @@ import 'dart:io';
 
 import 'package:archive/archive.dart';
 import 'package:flutter/services.dart';
-import 'package:gentech_ocr/gentech_ocr.dart';
 import 'package:read_pdf_text/read_pdf_text.dart';
 
 /// L28-documents: локальное извлечение текста из документов на телефоне.
@@ -17,11 +16,13 @@ import 'package:read_pdf_text/read_pdf_text.dart';
 /// файл никуда не отправляется, платных вызовов нет. Syncfusion не взят
 /// сознательно: коммерческая лицензия с ловушками для публичного релиза.
 ///
-/// Границы честные: скан-PDF без текстового слоя уходит в локальный
-/// OCR (PaddleOCR PP-OCRv5 eslav на устройстве, пакет gentech_ocr;
-/// ML Kit кириллицу не читает) с пометкой и уверенностью, формулы XLSX
-/// берутся кэшированными значениями из файла, колонтитулы DOCX не
-/// включаются, сноски включаются отдельным разделом.
+/// Границы честные: скан-PDF без текстового слоя не распознаётся
+/// (решение Tedd 2026-12-24: для сканов есть профессиональные
+/// приложения-сканеры) — честный отказ с подсказкой прислать
+/// текстовый PDF после распознавания либо страницы картинками
+/// vision-модели. Формулы XLSX берутся кэшированными значениями
+/// из файла, колонтитулы DOCX не включаются, сноски включаются
+/// отдельным разделом.
 enum DocumentKind { pdf, docx, xlsx, pptx }
 
 /// Предел размера документа (картинки/аудио — прежние 8 МБ).
@@ -88,24 +89,12 @@ class ExtractedDocument {
   /// «страниц» / «листов» / «слайдов» / '' для DOCX.
   final String unitName;
 
-  /// L29-ocr: текст получен локальным OCR скана, а не текстовым слоем.
-  final bool isOcr;
-
-  /// Средняя уверенность OCR 0..1 (null — не OCR).
-  final double? ocrConfidence;
-
   const ExtractedDocument({
     required this.kind,
     required this.sections,
     required this.totalUnits,
     required this.unitName,
-    this.isOcr = false,
-    this.ocrConfidence,
   });
-
-  /// Сколько единиц реально прочитано (OCR режется лимитом страниц:
-  /// разделов меньше, чем страниц в файле).
-  int get readUnits => isOcr ? sections.length : totalUnits;
 
   int get charCount =>
       sections.fold<int>(0, (sum, s) => sum + s.text.length);
@@ -114,7 +103,7 @@ class ExtractedDocument {
   String get tileLabel {
     switch (kind) {
       case DocumentKind.pdf:
-        return isOcr ? 'скан, OCR, $readUnits стр.' : '$totalUnits стр.';
+        return '$totalUnits стр.';
       case DocumentKind.xlsx:
         return '$totalUnits ${_plural(totalUnits, 'лист', 'листа', 'листов')}';
       case DocumentKind.pptx:
@@ -127,13 +116,6 @@ class ExtractedDocument {
   /// Полное описание покрытия для снека и записки модели.
   String get summaryLabel {
     final chars = _thousands(charCount);
-    if (isOcr) {
-      final conf = ocrConfidence == null
-          ? ''
-          : ', средняя уверенность ${(ocrConfidence! * 100).round()}%';
-      return 'скан, локальный OCR: распознано страниц $readUnits '
-          'из $totalUnits$conf, $chars симв.';
-    }
     if (unitName.isEmpty) return 'прочитано, $chars симв.';
     return 'прочитано $unitName: $totalUnits из $totalUnits, $chars симв.';
   }
@@ -222,10 +204,6 @@ FormattedDocument formatDocumentForModel(
         ? '$kind, прочитано полностью, ${_thousands(total)} симв.'
         : '$kind, прочитано частично: вошло ${_thousands(used)} '
             'из ${_thousands(total)} симв.';
-  } else if (doc.isOcr) {
-    coverage = '$kind-скан, распознано OCR страниц: '
-        '${included.length} из ${doc.totalUnits}, '
-        'символов вошло ${_thousands(used)} из ${_thousands(total)}';
   } else {
     coverage = '$kind, прочитано ${doc.unitName}: '
         '${included.length} из ${doc.totalUnits}, '
@@ -233,22 +211,6 @@ FormattedDocument formatDocumentForModel(
   }
   final out = StringBuffer()
     ..writeln('=== Файл: $name ($coverage) ===');
-  if (doc.isOcr) {
-    final conf = doc.ocrConfidence == null
-        ? ''
-        : ' Средняя уверенность распознавания '
-            '${(doc.ocrConfidence! * 100).round()}%.';
-    out.writeln('(текст получен локальным OCR со скана, текстового слоя '
-        'в файле нет.$conf Возможны ошибки распознавания, особенно в '
-        'цифрах, таблицах, печатях и рукописном тексте: критичные '
-        'значения сверяй с пользователем и не считай OCR-текст точной '
-        'копией документа)');
-    if (doc.readUnits < doc.totalUnits) {
-      out.writeln('(OCR ограничен первыми ${doc.readUnits} страницами '
-          'из ${doc.totalUnits}: остальные страницы не распознавались '
-          'и тебе недоступны, выводы по ним делать нельзя)');
-    }
-  }
   for (final section in included) {
     if (section.label.isNotEmpty) out.writeln('[${section.label}]');
     out.writeln(section.text);
@@ -268,48 +230,18 @@ FormattedDocument formatDocumentForModel(
 // PDF: постраничный текст через плагин (PDFBox на Android).
 // ---------------------------------------------------------------------------
 
-/// Лимит страниц локального OCR на один скан-документ.
-const int kOcrMaxPages = 30;
-
-/// Ниже этой средней уверенности OCR-текст не отдаём как «прочитано»:
-/// это скорее шум печатей и рамок, чем документ.
-const double kOcrMinConfidence = 0.4;
-
-/// Запуск OCR; подменяется в тестах фейком.
-typedef PdfOcrRunner = Future<OcrPdfResult> Function(
-  String path, {
-  required int maxPages,
-  OcrProgressCallback? onProgress,
-  bool Function()? isCancelled,
-});
-
-Future<OcrPdfResult> _defaultOcrRunner(
-  String path, {
-  required int maxPages,
-  OcrProgressCallback? onProgress,
-  bool Function()? isCancelled,
-}) =>
-    GentechOcr.ocrPdf(
-      path,
-      maxPages: maxPages,
-      onProgress: onProgress,
-      isCancelled: isCancelled,
-    );
-
 /// Читает PDF постранично. [pagesLoader] подменяется в тестах; по
 /// умолчанию — канал плагина read_pdf_text. Пароль от повреждения
 /// отличаем по маркеру /Encrypt в файле: плагин отдаёт общую ошибку.
 /// Текстовый слой отсутствует или почти пуст (в среднем меньше 20
-/// символов на страницу — штамп/номер поверх скана) — документ уходит
-/// в локальный OCR (L29); PDF с нормальным слоем OCR не трогает,
-/// парольный и битый в OCR не уходят.
+/// символов на страницу — штамп/номер поверх скана) — честный отказ
+/// «скан без текста» с подсказкой: сканы приложение не распознаёт
+/// (решение Tedd 2026-12-24), для них есть профессиональные
+/// приложения-сканеры.
 Future<DocumentExtraction> extractPdfDocument(
   String path, {
   Future<List<String>> Function(String path)? pagesLoader,
   Duration timeout = const Duration(seconds: 90),
-  PdfOcrRunner? ocrRunner,
-  OcrProgressCallback? onOcrProgress,
-  bool Function()? isOcrCancelled,
 }) async {
   final loader = pagesLoader ?? ReadPdfText.getPDFtextPaginated;
   final List<String> pages;
@@ -349,12 +281,13 @@ Future<DocumentExtraction> extractPdfDocument(
     );
   }
   if (chars < pages.length * 20) {
-    return _ocrScanPdf(
-      path,
-      pageCount: pages.length,
-      runner: ocrRunner ?? _defaultOcrRunner,
-      onProgress: onOcrProgress,
-      isCancelled: isOcrCancelled,
+    return DocumentExtraction.failed(
+      'в PDF нет текстового слоя (${pages.length} стр.) — похоже на '
+      'скан; приложение сканы не распознаёт. Подскажи пользователю: '
+      'распознать скан в профессиональном приложении-сканере и '
+      'прислать текстовый PDF, либо прислать страницы картинками '
+      'vision-модели. Содержимое файла тебе недоступно, не выдумывай его',
+      'скан без текста',
     );
   }
   return DocumentExtraction.ok(
@@ -363,75 +296,6 @@ Future<DocumentExtraction> extractPdfDocument(
       sections: sections,
       totalUnits: pages.length,
       unitName: 'страниц',
-    ),
-  );
-}
-
-/// L29-ocr: скан без текстового слоя распознаётся локально
-/// (PaddleOCR PP-OCRv5 eslav на устройстве). Пустой или совсем
-/// неуверенный результат — честный отказ, а не пустое «прочитано»;
-/// недоступный плагин (VM, не Android) — прежний отказ про скан.
-Future<DocumentExtraction> _ocrScanPdf(
-  String path, {
-  required int pageCount,
-  required PdfOcrRunner runner,
-  OcrProgressCallback? onProgress,
-  bool Function()? isCancelled,
-}) async {
-  final OcrPdfResult result;
-  try {
-    result = await runner(
-      path,
-      maxPages: kOcrMaxPages,
-      onProgress: onProgress,
-      isCancelled: isCancelled,
-    );
-  } on MissingPluginException {
-    return DocumentExtraction.failed(
-      'в PDF нет текстового слоя ($pageCount стр.) — похоже на скан; '
-      'локальный OCR на этом устройстве недоступен',
-      'скан без текста',
-    );
-  } on PlatformException catch (e) {
-    return DocumentExtraction.failed(
-      'в PDF нет текстового слоя ($pageCount стр.) — похоже на скан; '
-      'локальный OCR не сработал (${e.code}), текст недоступен',
-      'скан без текста',
-    );
-  } catch (_) {
-    return DocumentExtraction.failed(
-      'в PDF нет текстового слоя ($pageCount стр.) — похоже на скан; '
-      'локальный OCR не сработал, текст недоступен',
-      'скан без текста',
-    );
-  }
-  if (result.cancelled) {
-    return const DocumentExtraction.failed(
-      'OCR скана отменён, текст недоступен',
-      'OCR отменён',
-    );
-  }
-  if (result.charCount == 0 || result.confidence < kOcrMinConfidence) {
-    final conf = (result.confidence * 100).round();
-    return DocumentExtraction.failed(
-      'в PDF нет текстового слоя ($pageCount стр.), локальный OCR не '
-      'смог уверенно распознать текст (средняя уверенность $conf%): '
-      'скан слишком плохой, повёрнут или это не текст; содержимое '
-      'файла недоступно',
-      'OCR не распознал',
-    );
-  }
-  return DocumentExtraction.ok(
-    ExtractedDocument(
-      kind: DocumentKind.pdf,
-      sections: <DocumentSection>[
-        for (final page in result.pages)
-          DocumentSection('Страница ${page.pageNumber}', page.text.trim()),
-      ],
-      totalUnits: result.totalPages,
-      unitName: 'страниц',
-      isOcr: true,
-      ocrConfidence: result.confidence,
     ),
   );
 }

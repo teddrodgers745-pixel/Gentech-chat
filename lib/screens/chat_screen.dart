@@ -1890,13 +1890,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       ];
       setState(() => _attachments.addAll(drafts));
       for (final d in drafts) {
-        final done = await processAttachment(
-          d,
-          onProcessingLabel: (_) {
-            // L29-ocr: плитка показывает «OCR: страница N из M».
-            if (mounted && _attachments.contains(d)) setState(() {});
-          },
-        );
+        final done = await processAttachment(d);
         if (!mounted) return;
         final i = _attachments.indexOf(d);
         if (i < 0) continue;
@@ -1904,6 +1898,14 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         final st = done.status;
         if (st == AttachmentStatus.failed || st == AttachmentStatus.tooLarge) {
           _snack(done.error ?? 'Не удалось обработать файл');
+        } else if (done.documentExtraction?.failureShort ==
+            'скан без текста') {
+          // Скан-PDF не распознаём (решение Tedd 2026-12-24): честная
+          // подсказка пользователю вместо молчаливого «не читается».
+          _snack(
+            'Скан без текстового слоя: распознайте в приложении-сканере '
+            'и пришлите текстовый PDF или страницы картинками',
+          );
         }
       }
     } catch (_) {
@@ -4443,8 +4445,6 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                       onRemoveMediaAttachment: passComposerAttachments
                           ? (i) => setState(() {
                                 if (i >= 0 && i < _attachments.length) {
-                                  cancelAttachmentProcessing(
-                                      _attachments[i]);
                                   _attachments.removeAt(i);
                                 }
                               })
@@ -4746,8 +4746,6 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       attachments: _attachments,
       onRemove: (i) => setState(() {
         if (i >= 0 && i < _attachments.length) {
-          // L29-ocr: удаление во время OCR останавливает процесс.
-          cancelAttachmentProcessing(_attachments[i]);
           _attachments.removeAt(i);
         }
       }),

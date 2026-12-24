@@ -196,6 +196,12 @@ void main() {
     expect(scan.ok, isFalse);
     expect(scan.failureShort, 'скан без текста');
     expect(scan.failure, contains('2 стр.'));
+    // Подсказка вместо OCR (решение Tedd 2026-12-24): профессиональный
+    // сканер -> текстовый PDF, либо страницы картинками vision-модели;
+    // модель честно не видела содержимое.
+    expect(scan.failure, contains('приложении-сканере'));
+    expect(scan.failure, contains('картинками'));
+    expect(scan.failure, contains('не выдумывай'));
 
     final dir = await Directory.systemTemp.createTemp('l28pdf');
     addTearDown(() => dir.delete(recursive: true));
