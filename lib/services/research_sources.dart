@@ -920,6 +920,9 @@ class ResearchSourcesFetcher {
         b.writeln('${i + 1}. ${p.title} ($meta)');
         if (p.authors.isNotEmpty) b.writeln('   Авторы: ${p.authors}');
         if (p.url.isNotEmpty) b.writeln('   Ссылка: ${p.url}');
+        if (p.doi.isNotEmpty && !p.url.contains(p.doi)) {
+          b.writeln('   DOI: https://doi.org/${p.doi}');
+        }
         if (p.abstractText.isNotEmpty) {
           b.writeln('   Аннотация: ${p.abstractText}');
         }
