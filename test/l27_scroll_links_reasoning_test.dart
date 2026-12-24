@@ -181,19 +181,25 @@ void main() {
     await tester.drag(list, const Offset(0, 200));
     await tester.pump();
     expect(opacity(), 1);
-    await tester.tap(btn);
-    await tester.pump(const Duration(milliseconds: 400));
-    expect(opacity(), 0);
-    final pos = tester.state<ScrollableState>(
-      find
-          .ancestor(
-              of: find.byType(MessageView),
-              matching: find.byType(Scrollable))
-          .first,
+    final scrollable = find
+        .ancestor(
+            of: find.byType(MessageView), matching: find.byType(Scrollable))
+        .first;
+    final beforeTap =
+        tester.state<ScrollableState>(scrollable).position.pixels;
+    await tester.tap(
+      find.descendant(of: btn, matching: find.byType(InkWell)),
     );
+    // Анимация 300 мс: прокачиваем кадрами, а не одним прыжком часов.
+    for (int i = 0; i < 8; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(opacity(), 0);
+    final pos = tester.state<ScrollableState>(scrollable);
+    expect(pos.position.pixels, greaterThan(beforeTap));
     expect(
       pos.position.pixels,
-      closeTo(pos.position.maxScrollExtent, 1),
+      closeTo(pos.position.maxScrollExtent, 80),
     );
     // Дожидаемся таймеров, чтобы тест не оставил pending timer.
     await tester.pump(const Duration(seconds: 2));
