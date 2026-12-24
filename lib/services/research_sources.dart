@@ -3,7 +3,6 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
 /// L25-research-sources: открытые научные и медицинские базы для
@@ -17,48 +16,16 @@ import 'package:http/http.dart' as http;
 
 enum ResearchSourceGroup { science, medicine, trials, drugs }
 
-/// Какие группы источников включены в исследовании. Наука и
-/// медицина — по умолчанию, испытания и лекарства включаются тапом,
-/// чтобы не тащить нерелевантное и не раздувать токены.
-class ResearchSourcesSelection {
-  final bool science;
-  final bool medicine;
-  final bool trials;
-  final bool drugs;
-
-  const ResearchSourcesSelection({
-    this.science = true,
-    this.medicine = true,
-    this.trials = false,
-    this.drugs = false,
-  });
-
-  bool get any => science || medicine || trials || drugs;
-
-  bool enabled(ResearchSourceGroup group) => switch (group) {
-        ResearchSourceGroup.science => science,
-        ResearchSourceGroup.medicine => medicine,
-        ResearchSourceGroup.trials => trials,
-        ResearchSourceGroup.drugs => drugs,
-      };
-
-  ResearchSourcesSelection toggled(ResearchSourceGroup group) =>
-      ResearchSourcesSelection(
-        science:
-            group == ResearchSourceGroup.science ? !science : science,
-        medicine:
-            group == ResearchSourceGroup.medicine ? !medicine : medicine,
-        trials: group == ResearchSourceGroup.trials ? !trials : trials,
-        drugs: group == ResearchSourceGroup.drugs ? !drugs : drugs,
-      );
-}
-
-/// Текущий выбор источников исследования (чипы под чипом
-/// инструмента в поле ввода).
-final ValueNotifier<ResearchSourcesSelection> researchSourcesSelection =
-    ValueNotifier<ResearchSourcesSelection>(
-  const ResearchSourcesSelection(),
-);
+/// Человеческие названия групп источников — только для показа
+/// пользователю, какие базы выбрала модель (L26: переключателей
+/// нет, выбор на усмотрение модели, вызовы к базам бесплатны).
+String researchSourceGroupLabel(ResearchSourceGroup group) =>
+    switch (group) {
+      ResearchSourceGroup.science => 'научные статьи',
+      ResearchSourceGroup.medicine => 'медицина',
+      ResearchSourceGroup.trials => 'испытания',
+      ResearchSourceGroup.drugs => 'лекарства',
+    };
 
 class ResearchHttpResponse {
   final int statusCode;
@@ -151,19 +118,65 @@ class SourceAdverseSignal {
   const SourceAdverseSignal(this.term, this.count);
 }
 
-/// Результат перевода темы в английский запрос к базам.
-class TranslatedResearchQuery {
-  final String query;
-
-  /// Usage переводного вызова провайдера (для стоимости сообщения).
+/// Сырой ответ роутер-вызова модели: текст (ожидается JSON
+/// {query_en, sources}) и usage для стоимости сообщения.
+class ResearchRouterReply {
+  final String raw;
   final Map<String, dynamic>? usage;
 
-  const TranslatedResearchQuery(this.query, {this.usage});
+  const ResearchRouterReply(this.raw, {this.usage});
 }
 
-typedef ResearchQueryTranslator = Future<TranslatedResearchQuery?> Function(
+/// Роутер-вызов выбранной модели: по теме решает английский
+/// поисковый запрос и какие открытые базы реально нужны
+/// (L26, решение Tedd 2026-12-24: выбор источников — на
+/// усмотрение модели, а не чипами пользователя).
+typedef ResearchRouter = Future<ResearchRouterReply?> Function(
   String topic,
 );
+
+/// Разобранное решение роутера.
+class ResearchRoute {
+  final String query;
+  final Set<ResearchSourceGroup> sources;
+
+  const ResearchRoute(this.query, this.sources);
+}
+
+/// Парсит JSON роутера. Допускает обёртку из текста/```json.
+/// Возвращает null при невалидном JSON или отсутствии списка
+/// sources — вызывающий уйдёт в fallback наука+медицина.
+/// Пустой sources валиден: базы не нужны, обычный веб-поиск.
+/// Непригодный query_en заменяется исходной темой.
+ResearchRoute? parseResearchRoute(String? raw, {required String topic}) {
+  if (raw == null) return null;
+  final start = raw.indexOf('{');
+  final end = raw.lastIndexOf('}');
+  if (start < 0 || end <= start) return null;
+  Object? decoded;
+  try {
+    decoded = jsonDecode(raw.substring(start, end + 1));
+  } catch (_) {
+    return null;
+  }
+  if (decoded is! Map) return null;
+  final rawSources = decoded['sources'];
+  if (rawSources is! List) return null;
+  const byName = <String, ResearchSourceGroup>{
+    'science': ResearchSourceGroup.science,
+    'medicine': ResearchSourceGroup.medicine,
+    'trials': ResearchSourceGroup.trials,
+    'drugs': ResearchSourceGroup.drugs,
+  };
+  final sources = <ResearchSourceGroup>{
+    for (final item in rawSources)
+      if (byName[item.toString().trim().toLowerCase()] != null)
+        byName[item.toString().trim().toLowerCase()]!,
+  };
+  final queryEn = decoded['query_en']?.toString();
+  final cleaned = cleanTranslatedQuery(queryEn);
+  return ResearchRoute(cleaned ?? topic.trim(), sources);
+}
 
 /// Итог сбора источников: блок для задания модели и счётчики.
 class ResearchSourcesResult {
@@ -175,6 +188,9 @@ class ResearchSourcesResult {
   final int trialCount;
   final int drugCount;
 
+  /// Базы, которые выбрала модель-роутер (или fallback).
+  final Set<ResearchSourceGroup> selectedSources;
+
   const ResearchSourcesResult({
     required this.promptSuffix,
     required this.queryUsed,
@@ -183,6 +199,7 @@ class ResearchSourcesResult {
     this.paperCount = 0,
     this.trialCount = 0,
     this.drugCount = 0,
+    this.selectedSources = const <ResearchSourceGroup>{},
   });
 }
 
@@ -792,53 +809,65 @@ class ResearchSourcesFetcher {
     }
   }
 
-  /// Собирает источники по теме. Кириллическая тема сначала
-  /// переводится [translator]-ом в английский запрос (если он
-  /// задан); сбой перевода — поиск по исходному тексту.
+  /// Собирает источники по теме. Какие базы нужны и английский
+  /// запрос решает роутер-вызов модели [router] (L26); сбой или
+  /// невалидный ответ — fallback наука+медицина по исходной теме,
+  /// отправку не роняем. Пустой список баз от роутера — базы не
+  /// дёргаем, исследование идёт обычным веб-поиском провайдера.
+  /// [onSourcesChosen] — показ пользователю выбранных баз.
   Future<ResearchSourcesResult> fetchForTopic({
     required String topic,
-    required ResearchSourcesSelection selection,
-    ResearchQueryTranslator? translator,
+    ResearchRouter? router,
+    void Function(Set<ResearchSourceGroup> sources)? onSourcesChosen,
   }) async {
     var query = topic.trim();
-    var translated = false;
-    Map<String, dynamic>? translationUsage;
-    if (selection.any && containsCyrillic(query) && translator != null) {
+    var sources = <ResearchSourceGroup>{
+      ResearchSourceGroup.science,
+      ResearchSourceGroup.medicine,
+    };
+    Map<String, dynamic>? routerUsage;
+    if (query.isNotEmpty && router != null) {
       try {
-        final result = await translator(query)
-            .timeout(const Duration(seconds: 30));
-        final cleaned = cleanTranslatedQuery(result?.query);
-        if (cleaned != null) {
-          query = cleaned;
-          translated = true;
-          translationUsage = result?.usage;
+        final reply =
+            await router(query).timeout(const Duration(seconds: 30));
+        // Usage учитываем, даже если JSON невалиден: вызов был.
+        routerUsage = reply?.usage;
+        final route = parseResearchRoute(reply?.raw, topic: query);
+        if (route != null) {
+          query = route.query;
+          sources = route.sources;
         }
       } catch (_) {
-        // Перевод не должен ломать исследование: ищем как написано.
+        // Роутер не должен ломать исследование: fallback выше.
       }
     }
-    if (!selection.any || query.isEmpty) {
+    final translated =
+        containsCyrillic(topic) && !containsCyrillic(query);
+    onSourcesChosen?.call(sources);
+    if (sources.isEmpty || query.isEmpty) {
       return ResearchSourcesResult(
         promptSuffix: '',
         queryUsed: query,
         translated: translated,
-        translationUsage: translationUsage,
+        translationUsage: routerUsage,
+        selectedSources: sources,
       );
     }
 
     final paperListsFuture = Future.wait(<Future<List<SourcePaper>>>[
-      if (selection.science) _safe(_arxiv(query), const <SourcePaper>[]),
-      if (selection.science)
+      if (sources.contains(ResearchSourceGroup.science))
+        _safe(_arxiv(query), const <SourcePaper>[]),
+      if (sources.contains(ResearchSourceGroup.science))
         _safe(_openAlex(query), const <SourcePaper>[]),
-      if (selection.science)
+      if (sources.contains(ResearchSourceGroup.science))
         _safe(_semanticScholar(query), const <SourcePaper>[]),
-      if (selection.medicine)
+      if (sources.contains(ResearchSourceGroup.medicine))
         _safe(_europePmc(query), const <SourcePaper>[]),
     ]);
-    final trialsFuture = selection.trials
+    final trialsFuture = sources.contains(ResearchSourceGroup.trials)
         ? _safe(_trials(query), const <SourceTrial>[])
         : Future<List<SourceTrial>>.value(const <SourceTrial>[]);
-    final drugsFuture = selection.drugs
+    final drugsFuture = sources.contains(ResearchSourceGroup.drugs)
         ? _safe(
             _drugs(query),
             const _DrugBundle(
@@ -868,10 +897,11 @@ class ResearchSourcesFetcher {
       ),
       queryUsed: query,
       translated: translated,
-      translationUsage: translationUsage,
+      translationUsage: routerUsage,
       paperCount: papers.length,
       trialCount: trials.length,
       drugCount: drugs.labels.length,
+      selectedSources: sources,
     );
   }
 
