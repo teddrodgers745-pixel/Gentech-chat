@@ -192,22 +192,60 @@ ResearchTransport _transport(
   };
 }
 
+ResearchRouter _router(
+  List<String> sources, {
+  String? queryEn,
+  Map<String, dynamic>? usage,
+  List<String>? seenTopics,
+}) {
+  return (topic) async {
+    seenTopics?.add(topic);
+    final q = queryEn ?? topic;
+    final list = sources.map((e) => '"$e"').join(', ');
+    return ResearchRouterReply(
+      '{"query_en": "$q", "sources": [$list]}',
+      usage: usage,
+    );
+  };
+}
+
 void main() {
   tearDown(() {
     selectedChatTool.value = null;
-    researchSourcesSelection.value = const ResearchSourcesSelection();
   });
 
-  test('L25-DEFAULTS: наука и медицина вкл, испытания и лекарства выкл',
-      () {
-    const selection = ResearchSourcesSelection();
-    expect(selection.science, isTrue);
-    expect(selection.medicine, isTrue);
-    expect(selection.trials, isFalse);
-    expect(selection.drugs, isFalse);
-    final toggled = selection.toggled(ResearchSourceGroup.drugs);
-    expect(toggled.drugs, isTrue);
-    expect(toggled.science, isTrue);
+  test('L26-ROUTER-PARSE: JSON роутера, пустой список, мусор', () {
+    final route = parseResearchRoute(
+      '```json\n{"query_en": "metformin side effects", '
+      '"sources": ["medicine", "trials", "drugs", "unknown"]}\n```',
+      topic: 'метформин побочные эффекты',
+    );
+    expect(route, isNotNull);
+    expect(route!.query, 'metformin side effects');
+    expect(route.sources, {
+      ResearchSourceGroup.medicine,
+      ResearchSourceGroup.trials,
+      ResearchSourceGroup.drugs,
+    });
+
+    final empty = parseResearchRoute(
+      '{"query_en": "best pizza in Rome", "sources": []}',
+      topic: 'лучшая пицца в Риме',
+    );
+    expect(empty!.sources, isEmpty);
+
+    expect(parseResearchRoute('не json', topic: 'тема'), isNull);
+    expect(
+      parseResearchRoute('{"query_en": "x"}', topic: 'тема'),
+      isNull,
+    );
+    // Непригодный query_en — исходная тема, источники сохраняются.
+    final badQuery = parseResearchRoute(
+      '{"query_en": "метформин", "sources": ["drugs"]}',
+      topic: 'метформин',
+    );
+    expect(badQuery!.query, 'метформин');
+    expect(badQuery.sources, {ResearchSourceGroup.drugs});
   });
 
   test('L25-PARSERS: все базы разбираются из фикстур', () {
@@ -265,10 +303,14 @@ void main() {
       transport: _transport(calls),
     ).fetchForTopic(
       topic: 'bacteriophage therapy',
-      selection: const ResearchSourcesSelection(),
+      router: _router(['science', 'medicine']),
     );
-    // arXiv, OpenAlex, Semantic Scholar, Europe PMC; испытания и
-    // лекарства выключены — их хостов в вызовах нет.
+    // Модель выбрала науку и медицину: arXiv, OpenAlex, Semantic
+    // Scholar, Europe PMC; испытаний и лекарств в вызовах нет.
+    expect(result.selectedSources, {
+      ResearchSourceGroup.science,
+      ResearchSourceGroup.medicine,
+    });
     expect(calls.length, 4);
     expect(
       calls.map((u) => u.host),
@@ -290,12 +332,11 @@ void main() {
       transport: _transport(calls),
     ).fetchForTopic(
       topic: 'metformin',
-      selection: const ResearchSourcesSelection(
-        science: false,
-        medicine: false,
-        trials: true,
-        drugs: true,
-      ),
+      router: _router(['trials', 'drugs']),
+    );
+    expect(
+      calls.map((u) => u.host).toSet(),
+      {'clinicaltrials.gov', 'api.fda.gov'},
     );
     expect(result.trialCount, 1);
     expect(result.drugCount, 1);
@@ -321,7 +362,7 @@ void main() {
       ),
     ).fetchForTopic(
       topic: 'bacteriophage therapy',
-      selection: const ResearchSourcesSelection(),
+      router: _router(['science', 'medicine']),
     );
     expect(result.paperCount, greaterThan(0));
     expect(result.promptSuffix, contains('OpenAlex'));
@@ -338,56 +379,112 @@ void main() {
       ),
     ).fetchForTopic(
       topic: 'bacteriophage therapy',
-      selection: const ResearchSourcesSelection(),
+      router: _router(['science', 'medicine']),
     );
     expect(empty.paperCount, 0);
     expect(empty.promptSuffix, contains('Не выдумывай статьи'));
   });
 
-  test('L25-TRANSLATE: кириллица уходит в базы английским запросом',
-      () async {
+  test('L26-ROUTER-TRANSLATE: кириллица уходит английским запросом, '
+      'английская тема тоже проходит роутер', () async {
     final calls = <Uri>[];
+    final seen = <String>[];
     final result = await ResearchSourcesFetcher(
       transport: _transport(calls),
     ).fetchForTopic(
       topic: 'бактериофаги против антибиотикорезистентных бактерий',
-      selection: const ResearchSourcesSelection(),
-      translator: (topic) async => const TranslatedResearchQuery(
-        'bacteriophage therapy antibiotic resistant bacteria',
+      router: _router(
+        ['science', 'medicine'],
+        queryEn: 'bacteriophage therapy antibiotic resistant bacteria',
         usage: {'prompt_tokens': 40, 'completion_tokens': 8, 'cost': 0.01},
+        seenTopics: seen,
       ),
     );
+    expect(seen.single, contains('бактериофаги'));
     expect(result.translated, isTrue);
     expect(result.queryUsed, contains('bacteriophage'));
     expect(result.translationUsage?['cost'], 0.01);
     for (final url in calls) {
       expect(url.toString(), isNot(contains('бактериофаги')));
     }
+
+    final englishSeen = <String>[];
+    final englishCalls = <Uri>[];
+    await ResearchSourcesFetcher(
+      transport: _transport(englishCalls),
+    ).fetchForTopic(
+      topic: 'metformin longevity',
+      router: _router(
+        ['medicine', 'trials', 'drugs'],
+        seenTopics: englishSeen,
+      ),
+    );
+    expect(englishSeen.single, 'metformin longevity');
     expect(
-      calls.any((u) => u.toString().contains('bacteriophage')),
-      isTrue,
+      englishCalls.map((u) => u.host),
+      containsAll(['www.ebi.ac.uk', 'clinicaltrials.gov', 'api.fda.gov']),
+    );
+    expect(
+      englishCalls.map((u) => u.host),
+      isNot(contains('export.arxiv.org')),
     );
   });
 
-  test('L25-TRANSLATE-FALLBACK: сбой перевода — исходный текст',
-      () async {
+  test('L26-ROUTER-EMPTY: пустой список — базы не дёргаются', () async {
+    final calls = <Uri>[];
+    Set<ResearchSourceGroup>? shown;
+    final result = await ResearchSourcesFetcher(
+      transport: _transport(calls),
+    ).fetchForTopic(
+      topic: 'лучшая пицца в Риме',
+      router: _router([], queryEn: 'best pizza in Rome'),
+      onSourcesChosen: (sources) => shown = sources,
+    );
+    expect(calls, isEmpty);
+    expect(result.promptSuffix, isEmpty);
+    expect(result.selectedSources, isEmpty);
+    expect(shown, isEmpty);
+    // Usage роутера всё равно учитывается в стоимости.
+    expect(result.queryUsed, 'best pizza in Rome');
+  });
+
+  test('L26-ROUTER-FALLBACK: сбой роутера — наука и медицина', () async {
     final calls = <Uri>[];
     final result = await ResearchSourcesFetcher(
       transport: _transport(calls),
     ).fetchForTopic(
       topic: 'бактериофаги',
-      selection: const ResearchSourcesSelection(
-        medicine: false,
-      ),
-      translator: (topic) async => throw StateError('provider down'),
+      router: (topic) async => throw StateError('provider down'),
     );
+    expect(result.selectedSources, {
+      ResearchSourceGroup.science,
+      ResearchSourceGroup.medicine,
+    });
     expect(result.translated, isFalse);
     expect(result.queryUsed, 'бактериофаги');
-    expect(calls, isNotEmpty);
+    expect(calls.map((u) => u.host), contains('www.ebi.ac.uk'));
+    expect(
+      calls.map((u) => u.host),
+      isNot(contains('clinicaltrials.gov')),
+    );
+
+    final invalidCalls = <Uri>[];
+    final invalid = await ResearchSourcesFetcher(
+      transport: _transport(invalidCalls),
+    ).fetchForTopic(
+      topic: 'aging biology',
+      router: (topic) async =>
+          const ResearchRouterReply('извините, не могу'),
+    );
+    expect(invalid.selectedSources, {
+      ResearchSourceGroup.science,
+      ResearchSourceGroup.medicine,
+    });
+    expect(invalidCalls, isNotEmpty);
   });
 
-  testWidgets('L25-CHIPS: чипы источников под исследованием',
-      (tester) async {
+  testWidgets('L26-NO-CHIPS: чипов источников нет, только чип '
+      'инструмента', (tester) async {
     final controller = TextEditingController();
     addTearDown(controller.dispose);
     await tester.pumpWidget(
@@ -408,10 +505,6 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(
-      find.byKey(const ValueKey('research_source_science')),
-      findsNothing,
-    );
 
     await tester.tap(find.byKey(const ValueKey('chat_tools_plus')));
     await tester.pumpAndSettle();
@@ -420,16 +513,17 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    FilterChip chip(String key) =>
-        tester.widget<FilterChip>(find.byKey(ValueKey(key)));
-    expect(chip('research_source_science').selected, isTrue);
-    expect(chip('research_source_medicine').selected, isTrue);
-    expect(chip('research_source_trials').selected, isFalse);
-    expect(chip('research_source_drugs').selected, isFalse);
-
-    await tester.tap(find.byKey(const ValueKey('research_source_drugs')));
-    await tester.pumpAndSettle();
-    expect(researchSourcesSelection.value.drugs, isTrue);
-    expect(chip('research_source_drugs').selected, isTrue);
+    expect(find.byKey(const ValueKey('chat_tool_chip')), findsOneWidget);
+    for (final key in [
+      'research_source_science',
+      'research_source_medicine',
+      'research_source_trials',
+      'research_source_drugs',
+    ]) {
+      expect(find.byKey(ValueKey(key)), findsNothing);
+    }
+    expect(find.byType(FilterChip), findsNothing);
+    expect(find.text('Научные статьи'), findsNothing);
+    expect(find.text('Испытания'), findsNothing);
   });
 }

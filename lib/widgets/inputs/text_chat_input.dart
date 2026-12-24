@@ -14,7 +14,6 @@ import '../../features/composer/chat_tools.dart';
 import '../../features/composer/widgets/reasoning_sheet.dart';
 import '../../models/model_config.dart';
 import '../../screens/settings_screen.dart';
-import '../../services/research_sources.dart';
 import '../../theme.dart';
 
 /// Панель текстового ввода чата: капсула с полем сообщения,
@@ -428,9 +427,9 @@ class _TextChatInputState extends State<TextChatInput> {
   }
 
   /// Чип выбранного инструмента над полем ввода, крестик отменяет.
-  /// У исследования под ним — переключатели открытых баз (L25):
-  /// наука и медицина включены по умолчанию, испытания и лекарства
-  /// включаются тапом.
+  /// Источники исследования переключателями не выбираются (L26,
+  /// решение Tedd 2026-12-24): какие открытые базы нужны теме,
+  /// решает сама модель роутер-вызовом перед сбором.
   Widget _toolChip(Palette p) {
     return ValueListenableBuilder<ChatTool?>(
       valueListenable: selectedChatTool,
@@ -440,89 +439,16 @@ class _TextChatInputState extends State<TextChatInput> {
           alignment: Alignment.centerLeft,
           child: Padding(
             padding: const EdgeInsets.fromLTRB(8, 0, 8, 4),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                InputChip(
-                  key: const ValueKey('chat_tool_chip'),
-                  avatar: Icon(tool.icon, size: 16, color: p.accent),
-                  label: Text(tool.title),
-                  onDeleted: () => selectedChatTool.value = null,
-                  deleteIcon: const Icon(Icons.close_rounded, size: 16),
-                ),
-                if (tool.id == 'deep_research') ...[
-                  const SizedBox(height: 6),
-                  ValueListenableBuilder<ResearchSourcesSelection>(
-                    valueListenable: researchSourcesSelection,
-                    builder: (context, selection, _) => Wrap(
-                      spacing: 6,
-                      runSpacing: 6,
-                      children: [
-                        _sourceChip(
-                          p,
-                          selection,
-                          ResearchSourceGroup.science,
-                          'Научные статьи',
-                          'research_source_science',
-                        ),
-                        _sourceChip(
-                          p,
-                          selection,
-                          ResearchSourceGroup.medicine,
-                          'Медицина',
-                          'research_source_medicine',
-                        ),
-                        _sourceChip(
-                          p,
-                          selection,
-                          ResearchSourceGroup.trials,
-                          'Испытания',
-                          'research_source_trials',
-                        ),
-                        _sourceChip(
-                          p,
-                          selection,
-                          ResearchSourceGroup.drugs,
-                          'Лекарства',
-                          'research_source_drugs',
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ],
+            child: InputChip(
+              key: const ValueKey('chat_tool_chip'),
+              avatar: Icon(tool.icon, size: 16, color: p.accent),
+              label: Text(tool.title),
+              onDeleted: () => selectedChatTool.value = null,
+              deleteIcon: const Icon(Icons.close_rounded, size: 16),
             ),
           ),
         );
       },
-    );
-  }
-
-  Widget _sourceChip(
-    Palette p,
-    ResearchSourcesSelection selection,
-    ResearchSourceGroup group,
-    String label,
-    String key,
-  ) {
-    final selected = selection.enabled(group);
-    return FilterChip(
-      key: ValueKey(key),
-      label: Text(label),
-      selected: selected,
-      showCheckmark: false,
-      visualDensity: VisualDensity.compact,
-      selectedColor: p.accent.withValues(alpha: 0.18),
-      side: BorderSide(
-        color: selected ? p.accent.withValues(alpha: 0.55) : p.border,
-      ),
-      labelStyle: TextStyle(
-        color: selected ? p.accent : p.muted,
-        fontSize: 13,
-      ),
-      onSelected: (_) =>
-          researchSourcesSelection.value = selection.toggled(group),
     );
   }
 

@@ -2030,26 +2030,37 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       }
       if (!mounted) return;
     }
-    // L25-research-sources: исследование дополняется первоисточниками
-    // открытых баз (arXiv/OpenAlex/Semantic Scholar, Europe PMC,
-    // ClinicalTrials.gov, openFDA — по чипам источников). Кириллическая
-    // тема переводится коротким вызовом выбранной модели в английский
-    // запрос; usage перевода уходит в стоимость сообщения. Сбой баз
-    // или перевода отправку не ломает: исследование идёт как раньше
-    // на веб-поиске провайдера.
+    // L25/L26-research-sources: исследование дополняется
+    // первоисточниками открытых баз (arXiv/OpenAlex/Semantic
+    // Scholar, Europe PMC, ClinicalTrials.gov, openFDA). Какие
+    // базы нужны теме, решает сама модель коротким роутер-вызовом
+    // (решение Tedd 2026-12-24: чипы-переключатели убраны,
+    // пользователь может отключить нужное, а вызовы к базам
+    // бесплатны); тот же вызов даёт английский запрос. Usage
+    // роутера уходит в стоимость сообщения. Сбой роутера или баз
+    // отправку не ломает: fallback наука+медицина, дальше обычный
+    // веб-поиск провайдера.
     Map<String, dynamic>? preliminaryUsage;
-    final sourcesSelection = researchSourcesSelection.value;
-    if (tool?.id == 'deep_research' &&
-        sourcesSelection.any &&
-        txt.trim().isNotEmpty) {
+    if (tool?.id == 'deep_research' && txt.trim().isNotEmpty) {
       if (mounted) setState(() => _streaming = true);
-      _snack('Ищу по научным базам…');
+      _snack('Выбираю источники…');
       try {
         final cfg = effectiveConfig();
         final result = await ResearchSourcesFetcher().fetchForTopic(
           topic: txt,
-          selection: sourcesSelection,
-          translator: (topic) async {
+          onSourcesChosen: (sources) {
+            if (!mounted) return;
+            if (sources.isEmpty) {
+              _snack('Источники: обычный веб-поиск');
+            } else {
+              final labels = ResearchSourceGroup.values
+                  .where(sources.contains)
+                  .map(researchSourceGroupLabel)
+                  .join(', ');
+              _snack('Источники: $labels');
+            }
+          },
+          router: (topic) async {
             final service = ChatService();
             final buffer = StringBuffer();
             Map<String, dynamic>? usage;
@@ -2060,11 +2071,23 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
               messages: <Map<String, dynamic>>[
                 <String, dynamic>{
                   'role': 'system',
-                  'content': 'Переведи тему в английский поисковый '
-                      'запрос для научных баз (arXiv, PubMed, '
-                      'ClinicalTrials.gov, openFDA). Сохрани названия '
-                      'препаратов, организмов и термины точно. Верни '
-                      'только запрос, без кавычек и пояснений.',
+                  'content': 'Ты роутер источников исследования. По теме '
+                      'верни только JSON вида {"query_en": "...", '
+                      '"sources": ["science", "medicine"]}. query_en — '
+                      'английский поисковый запрос для научных баз; '
+                      'если тема уже английская, верни её как есть. '
+                      'Сохрани названия препаратов, организмов и '
+                      'термины точно. sources выбирай по смыслу темы: '
+                      '"science" (arXiv, OpenAlex, Semantic Scholar) и '
+                      '"medicine" (Europe PMC/PubMed) — для научных и '
+                      'медицинских тем; "trials" (ClinicalTrials.gov) — '
+                      'только если тема про клинические испытания, '
+                      'препараты или терапию; "drugs" (openFDA: '
+                      'инструкции и побочные эффекты) — только если '
+                      'назван препарат или вопрос про лекарства, их '
+                      'побочные эффекты и инструкции. Для тем без '
+                      'научной и медицинской составляющей верни пустой '
+                      'список sources. Никакого текста вне JSON.',
                 },
                 <String, dynamic>{'role': 'user', 'content': topic},
               ],
@@ -2076,9 +2099,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
               buffer.write(chunk.content);
               if (chunk.usage != null) usage = chunk.usage;
             }
-            final query = buffer.toString().trim();
-            if (query.isEmpty) return null;
-            return TranslatedResearchQuery(query, usage: usage);
+            final raw = buffer.toString().trim();
+            if (raw.isEmpty) return null;
+            return ResearchRouterReply(raw, usage: usage);
           },
         );
         apiTxt = '$apiTxt${result.promptSuffix}';
