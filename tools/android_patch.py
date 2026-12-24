@@ -14,11 +14,18 @@ Runs in CI after `flutter create`. Performs:
      We only extract text, JPX image decoding is never used;
   5. full rewrite of res/values/styles.xml and res/values-night/styles.xml
      so windowBackground and windowSplashScreenBackground are #1B1A19
-     (warm charcoal, matches the in-app splash).
+     (warm charcoal, matches the in-app splash);
+  6. ndk abiFilters limited to arm64-v8a in defaultConfig (Tedd's
+     decision 2026-12-24: universal APK was 175.8 MB, arm64-only is
+     ~73.5 MB; 32-bit armeabi-v7a devices and x86_64 emulators/
+     Chromebooks will not install this build).
 
 Cosmetic steps are safe to run repeatedly and never fail the build.
 The signing step is NOT cosmetic: if it cannot wire the release key
 it fails the build instead of silently shipping a debug-signed APK.
+The abiFilters step is NOT cosmetic either: if it cannot restrict
+the ABIs it fails the build instead of silently shipping a
+universal APK.
 """
 
 import re
@@ -224,9 +231,50 @@ def patch_proguard() -> None:
     print("android_patch: proguard rules wired for R8 (PDFBox JP2)")
 
 
+ABI_FILTERS_BLOCK = """        // Patched by tools/android_patch.py: arm64-v8a only.
+        ndk {
+            abiFilters.add("arm64-v8a")
+        }
+"""
+
+
+def patch_abi_filters() -> None:
+    """Restrict packaged native libraries to arm64-v8a.
+
+    Raises on any problem: silently shipping a universal APK
+    (175.8 MB instead of ~73.5 MB) is the failure this prevents.
+    32-bit armeabi-v7a devices and x86_64 emulators/Chromebooks
+    will not install the resulting build; that is Tedd's explicit
+    decision of 2026-12-24, not an accident to paper over.
+    """
+    path = ROOT / "android" / "app" / "build.gradle.kts"
+    if not path.exists():
+        raise FileNotFoundError(
+            f"android_patch: {path} not found, cannot restrict ABIs"
+        )
+    text = path.read_text(encoding="utf-8")
+    if "abiFilters" in text:
+        if ABI_FILTERS_BLOCK.strip() in text and text.count("abiFilters") == 1:
+            print("android_patch: abiFilters already arm64-v8a only, skip")
+            return
+        raise ValueError(
+            "android_patch: unexpected abiFilters already present in "
+            "build.gradle.kts, refusing to guess"
+        )
+    match = re.search(r"^([ \t]*)defaultConfig[ \t]*\{[ \t]*$", text, re.M)
+    if not match:
+        raise ValueError(
+            "android_patch: defaultConfig block not found in build.gradle.kts"
+        )
+    text = text[: match.end()] + "\n" + ABI_FILTERS_BLOCK.rstrip("\n") + text[match.end() :]
+    path.write_text(text, encoding="utf-8")
+    print("android_patch: abiFilters restricted to arm64-v8a")
+
+
 def main() -> None:
     patch_signing()  # not cosmetic: failure must fail the build
     patch_proguard()  # not cosmetic either: R8 fails without it
+    patch_abi_filters()  # not cosmetic: no silent universal APK
     for step in (patch_manifest, patch_application_id, patch_styles):
         try:
             step()
