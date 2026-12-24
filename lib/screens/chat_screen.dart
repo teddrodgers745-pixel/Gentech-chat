@@ -59,6 +59,7 @@ import '../core/models/reasoning_capability.dart';
 // ignore: unused_import
 import '../core/utils/stream_pacer.dart';
 import '../services/chat_service.dart';
+import '../services/local_page_fetcher.dart';
 import '../services/speech_service.dart';
 import '../services/tts_service.dart';
 import '../theme.dart';
@@ -1988,7 +1989,46 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     // L21-инструменты: скрипт плюсика добавляется к заданию для
     // модели, в видимом сообщении остаётся текст пользователя.
     final tool = selectedChatTool.value;
-    final apiTxt = tool == null ? txt : tool.applyTo(txt);
+    var apiTxt = tool == null ? txt : tool.applyTo(txt);
+    // L24-link-local-fetch: выжимка сначала читает страницу локально
+    // с телефона (редиректы share.google провайдерский fetch не
+    // проходит — живой тест #954). Успешно прочитанное уходит текстом
+    // в задание и провайдерский fetch за него не платится; не
+    // прочиталось локально — остаётся прежний провайдерский fallback.
+    var localPlan = const LinkSummaryLocalPlan(
+      promptSuffix: '',
+      providerFetchUrls: <String>[],
+    );
+    final toolUrls =
+        (tool?.needsFetch ?? false) ? extractChatToolUrls(txt) : const <String>[];
+    if (tool?.id == 'link_summary' && toolUrls.isNotEmpty) {
+      if (mounted) setState(() => _streaming = true);
+      _snack('Читаю страницу…');
+      try {
+        final results = await LocalPageFetcher().fetchAll(toolUrls);
+        final plan = planLinkSummaryLocalFetch(results);
+        localPlan = LinkSummaryLocalPlan(
+          promptSuffix: plan.promptSuffix,
+          // Ссылки сверх локального лимита не теряем: им остаётся
+          // провайдерский web_fetch.
+          providerFetchUrls: <String>[
+            ...plan.providerFetchUrls,
+            ...toolUrls.skip(3),
+          ],
+        );
+        apiTxt = '$apiTxt${localPlan.promptSuffix}';
+      } catch (_) {
+        // Локальное чтение не должно ломать отправку: fallback ниже
+        // оставит провайдерский web_fetch по всем ссылкам.
+        localPlan = LinkSummaryLocalPlan(
+          promptSuffix: '',
+          providerFetchUrls: toolUrls,
+        );
+      } finally {
+        if (mounted) setState(() => _streaming = false);
+      }
+      if (!mounted) return;
+    }
     dynamic apiContent;
     try {
       apiContent = await ChatService.buildUserContent(apiTxt, picked);
@@ -2019,10 +2059,14 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     await _runCompletion(
       chat,
       userApiContent: apiContent,
-      toolNeedsFetch: tool?.needsFetch ?? false,
+      // L24: провайдерский fetch нужен только ссылкам, которые не
+      // прочитались локально; у остальных инструментов — как раньше.
+      toolNeedsFetch: tool?.id == 'link_summary'
+          ? localPlan.needsProviderFetch
+          : (tool?.needsFetch ?? false),
       toolSuppressSearch: tool?.suppressSearch ?? false,
       toolFetchUrls:
-          (tool?.needsFetch ?? false) ? extractChatToolUrls(txt) : const [],
+          tool?.id == 'link_summary' ? localPlan.providerFetchUrls : toolUrls,
     );
   }
 

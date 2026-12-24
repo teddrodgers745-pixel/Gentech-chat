@@ -155,7 +155,7 @@ const List<ChatTool> kChatTools = <ChatTool>[
     subtitle: 'Этапы, сроки, стоимость, риски',
     icon: Icons.checklist_rounded,
     multiTurn: true,
-    placeholder: 'Что планируем и считаем?',
+    placeholder: 'Задача или уточнение…',
     instruction: 'Если данных для оценки недостаточно, задай до трёх '
         'главных вопросов и остановись. Иначе укажи допущения, регион '
         'и валюту. Дай этапы, зависимости, сроки, объёмы, ставки и '
@@ -169,7 +169,7 @@ const List<ChatTool> kChatTools = <ChatTool>[
     subtitle: 'Конспект, вопросы по одному, проверка',
     icon: Icons.school_outlined,
     multiTurn: true,
-    placeholder: 'Тема экзамена…',
+    placeholder: 'Тема или ваш ответ…',
     instruction: 'Если проверка ещё не началась: дай краткий конспект '
         'по теме и уровню ученика, затем задай только первый из трёх '
         'проверочных вопросов без подсказки и ответа и жди. Если '
