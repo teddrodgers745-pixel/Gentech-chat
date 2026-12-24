@@ -15,10 +15,13 @@ Runs in CI after `flutter create`. Performs:
   5. full rewrite of res/values/styles.xml and res/values-night/styles.xml
      so windowBackground and windowSplashScreenBackground are #1B1A19
      (warm charcoal, matches the in-app splash);
-  6. ndk abiFilters limited to arm64-v8a + armeabi-v7a in
-     defaultConfig (Tedd's final decision 2026-12-24: keep 32-bit
-     devices, drop x86_64 emulators/Chromebooks; universal APK
-     with OCR was 175.8 MB).
+  6. native ABIs limited to arm64-v8a + armeabi-v7a (Tedd's final
+     decision 2026-12-24: keep 32-bit devices, drop x86_64
+     emulators/Chromebooks; universal APK with OCR was 175.8 MB).
+     abiFilters alone is NOT enough: the Flutter Gradle plugin
+     overrides it from target platforms (verified on build #973,
+     whose APK still contained lib/x86_64), so a packaging
+     jniLibs exclude for lib/x86_64/** enforces it at packaging.
 
 Cosmetic steps are safe to run repeatedly and never fail the build.
 The signing step is NOT cosmetic: if it cannot wire the release key
@@ -271,10 +274,57 @@ def patch_abi_filters() -> None:
     print("android_patch: abiFilters restricted to arm64-v8a + armeabi-v7a")
 
 
+ABI_PACKAGING_BLOCK = """
+// Patched by tools/android_patch.py: drop x86_64 native libraries.
+// abiFilters alone does not hold (Flutter Gradle plugin overrides
+// it, build #973 APK still shipped lib/x86_64); packaging exclude
+// is what actually keeps x86_64 out of the APK.
+android {
+    packaging {
+        jniLibs {
+            excludes.add("lib/x86_64/**")
+        }
+    }
+}
+"""
+
+
+def patch_abi_packaging() -> None:
+    """Exclude lib/x86_64/** from packaging, fail-closed.
+
+    arm64-v8a + armeabi-v7a stay (Tedd's final decision
+    2026-12-24). Raises if the block cannot be wired: silently
+    shipping x86_64 again is the failure this prevents.
+    """
+    path = ROOT / "android" / "app" / "build.gradle.kts"
+    if not path.exists():
+        raise FileNotFoundError(
+            f"android_patch: {path} not found, cannot exclude x86_64"
+        )
+    text = path.read_text(encoding="utf-8")
+    if 'excludes.add("lib/x86_64/**")' in text:
+        if text.count('excludes.add("lib/x86_64/**")') == 1:
+            print("android_patch: x86_64 packaging exclude already wired, skip")
+            return
+        raise ValueError(
+            "android_patch: duplicate x86_64 packaging excludes in "
+            "build.gradle.kts, refusing to guess"
+        )
+    if "jniLibs" in text:
+        raise ValueError(
+            "android_patch: unexpected jniLibs block already present in "
+            "build.gradle.kts, refusing to guess"
+        )
+    path.write_text(text.rstrip("\n") + "\n" + ABI_PACKAGING_BLOCK,
+                    encoding="utf-8")
+    print("android_patch: lib/x86_64/** excluded from packaging")
+
+
 def main() -> None:
     patch_signing()  # not cosmetic: failure must fail the build
     patch_proguard()  # not cosmetic either: R8 fails without it
     patch_abi_filters()  # not cosmetic: no silent universal APK
+    patch_abi_packaging()  # not cosmetic: Flutter overrides abiFilters
     for step in (patch_manifest, patch_application_id, patch_styles):
         try:
             step()
