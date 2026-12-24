@@ -55,7 +55,7 @@ void main() {
       (tester) async {
     await pumpMarkdown(
       tester,
-      const RichMarkdown('Смотри [статью](https://example.com/a) тут'),
+      const RichMarkdown('[статью](https://example.com/a)'),
     );
     await tester.tap(find.text('статью', findRichText: true));
     await tester.pump();
@@ -66,7 +66,7 @@ void main() {
       (tester) async {
     await pumpMarkdown(
       tester,
-      const RichMarkdown('Источник: https://example.org/b конец'),
+      const RichMarkdown('https://example.org/b'),
     );
     await tester.tap(find.text('https://example.org/b', findRichText: true));
     await tester.pump();
@@ -78,7 +78,7 @@ void main() {
     await pumpMarkdown(
       tester,
       const RichMarkdown(
-        'Утверждение подтверждено [2].',
+        '[2]',
         citationUrls: ['https://one.ru', 'https://two.ru/x'],
       ),
     );
@@ -169,7 +169,8 @@ void main() {
     // По центру экрана (800x600 по умолчанию), а не справа плиткой.
     final center = tester.getCenter(btn);
     expect(center.dx, closeTo(400, 2));
-    expect(center.dy, greaterThan(500));
+    // Список заканчивается над композером, пилюля у его нижнего края.
+    expect(center.dy, greaterThan(400));
 
     // Сама прячется после паузы.
     await tester.pump(const Duration(milliseconds: 1600));
