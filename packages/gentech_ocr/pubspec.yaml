@@ -1,0 +1,24 @@
+name: gentech_ocr
+description: >-
+  Локальный OCR сканов PDF для GenTech Chat: PaddleOCR PP-OCRv5
+  (детектор mobile + распознаватель eslav) через ONNX Runtime на
+  устройстве, без сети и без отправки документа провайдеру.
+version: 0.1.0
+publish_to: 'none'
+
+environment:
+  sdk: '>=3.3.0 <4.0.0'
+  flutter: '>=3.22.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+flutter:
+  assets:
+    - assets/eslav_dict.txt
+  plugin:
+    platforms:
+      android:
+        package: app.gentech.gentech_ocr
+        pluginClass: GentechOcrPlugin

@@ -178,14 +178,19 @@ class _AttachmentStripState extends State<AttachmentStrip> {
                           ),
                         ),
                         if (_isDocument(a))
-                          const Padding(
-                            padding: EdgeInsets.only(top: 3),
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(2, 3, 2, 0),
                             child: Text(
-                              'читается…',
-                              style: TextStyle(
+                              // L29-ocr: во время OCR — прогресс по
+                              // страницам вместо общего «читается…».
+                              a.processingLabel ?? 'читается…',
+                              textAlign: TextAlign.center,
+                              maxLines: 2,
+                              style: const TextStyle(
                                 color: Colors.white,
-                                fontSize: 9,
+                                fontSize: 8.5,
                                 fontWeight: FontWeight.w600,
+                                height: 1.1,
                               ),
                             ),
                           ),

@@ -7,6 +7,8 @@ import 'dart:typed_data';
 
 import 'package:image/image.dart' as img;
 
+import 'package:gentech_ocr/gentech_ocr.dart';
+
 import '../services/document_extractor.dart';
 import 'package:path_provider/path_provider.dart';
 
@@ -50,6 +52,13 @@ class AttachmentDraft {
   /// сразу показывала «12 стр.» либо честную причину отказа, а отправка
   /// не парсила файл второй раз. null — не документ.
   DocumentExtraction? documentExtraction;
+
+  /// L29-ocr: подпись прогресса обработки для плитки
+  /// («OCR: страница 3 из 12»); null — обычное «читается…».
+  String? processingLabel;
+
+  /// L29-ocr: вложение удалено во время OCR — процесс надо остановить.
+  bool ocrCancelled = false;
 
   AttachmentDraft({
     required this.file,
@@ -223,7 +232,17 @@ Future<String?> mediaReferenceDataUri(File file) async {
 /// стороне и перекодирование с подбором качества; GIF/HEIC и прочие
 /// файлы только проверяются на размер. Возвращает НОВЫЙ [AttachmentDraft]
 /// со статусом ready/tooLarge/failed. Исходный файл не изменяется.
-Future<AttachmentDraft> processAttachment(AttachmentDraft draft) async {
+/// L29-ocr: отмена обработки при удалении вложения: Dart-цикл OCR
+/// встанет между страницами, нативный — внутри распознавания.
+void cancelAttachmentProcessing(AttachmentDraft draft) {
+  draft.ocrCancelled = true;
+  GentechOcr.cancel(draft.file.path);
+}
+
+Future<AttachmentDraft> processAttachment(
+  AttachmentDraft draft, {
+  void Function(String label)? onProcessingLabel,
+}) async {
   final file = draft.file;
   try {
     final ext = attachmentExtension(file.path);
@@ -245,7 +264,15 @@ Future<AttachmentDraft> processAttachment(AttachmentDraft draft) async {
       }
       final DocumentExtraction extraction;
       if (docKind == DocumentKind.pdf) {
-        extraction = await extractPdfDocument(file.path);
+        extraction = await extractPdfDocument(
+          file.path,
+          onOcrProgress: (page, toRead, total) {
+            final label = 'OCR: страница $page из $toRead';
+            draft.processingLabel = label;
+            onProcessingLabel?.call(label);
+          },
+          isOcrCancelled: () => draft.ocrCancelled,
+        );
       } else {
         final bytes = await file.readAsBytes();
         extraction = await Isolate.run(
