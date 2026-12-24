@@ -158,14 +158,15 @@ class LocalPageFetcher {
   }
 
   Future<LocalPageResult> fetch(String rawUrl) async {
-    var current = Uri.tryParse(rawUrl.trim());
-    if (current == null) {
+    final parsed = Uri.tryParse(rawUrl.trim());
+    if (parsed == null) {
       return LocalPageResult(
         requestedUrl: rawUrl,
         finalUrl: rawUrl,
         failure: 'некорректный URL',
       );
     }
+    Uri current = parsed;
     final deadline = DateTime.now().add(totalTimeout);
     String? cookie;
     String? referer;
