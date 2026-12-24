@@ -60,6 +60,7 @@ import '../core/models/reasoning_capability.dart';
 import '../core/utils/stream_pacer.dart';
 import '../services/chat_service.dart';
 import '../services/local_page_fetcher.dart';
+import '../services/research_sources.dart';
 import '../services/speech_service.dart';
 import '../services/tts_service.dart';
 import '../theme.dart';
@@ -2029,6 +2030,66 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       }
       if (!mounted) return;
     }
+    // L25-research-sources: исследование дополняется первоисточниками
+    // открытых баз (arXiv/OpenAlex/Semantic Scholar, Europe PMC,
+    // ClinicalTrials.gov, openFDA — по чипам источников). Кириллическая
+    // тема переводится коротким вызовом выбранной модели в английский
+    // запрос; usage перевода уходит в стоимость сообщения. Сбой баз
+    // или перевода отправку не ломает: исследование идёт как раньше
+    // на веб-поиске провайдера.
+    Map<String, dynamic>? preliminaryUsage;
+    final sourcesSelection = researchSourcesSelection.value;
+    if (tool?.id == 'deep_research' &&
+        sourcesSelection.any &&
+        txt.trim().isNotEmpty) {
+      if (mounted) setState(() => _streaming = true);
+      _snack('Ищу по научным базам…');
+      try {
+        final cfg = effectiveConfig();
+        final result = await ResearchSourcesFetcher().fetchForTopic(
+          topic: txt,
+          selection: sourcesSelection,
+          translator: (topic) async {
+            final service = ChatService();
+            final buffer = StringBuffer();
+            Map<String, dynamic>? usage;
+            await for (final chunk in service.sendMessage(
+              baseUrl: cfg.baseUrl,
+              apiKey: cfg.apiKey,
+              model: cfg.model,
+              messages: <Map<String, dynamic>>[
+                <String, dynamic>{
+                  'role': 'system',
+                  'content': 'Переведи тему в английский поисковый '
+                      'запрос для научных баз (arXiv, PubMed, '
+                      'ClinicalTrials.gov, openFDA). Сохрани названия '
+                      'препаратов, организмов и термины точно. Верни '
+                      'только запрос, без кавычек и пояснений.',
+                },
+                <String, dynamic>{'role': 'user', 'content': topic},
+              ],
+              stream: false,
+              temperature: 0,
+              reasoningEffort: 'none',
+              toolSuppressSearch: true,
+            )) {
+              buffer.write(chunk.content);
+              if (chunk.usage != null) usage = chunk.usage;
+            }
+            final query = buffer.toString().trim();
+            if (query.isEmpty) return null;
+            return TranslatedResearchQuery(query, usage: usage);
+          },
+        );
+        apiTxt = '$apiTxt${result.promptSuffix}';
+        preliminaryUsage = result.translationUsage;
+      } catch (_) {
+        // Базы — дополнение, а не условие отправки.
+      } finally {
+        if (mounted) setState(() => _streaming = false);
+      }
+      if (!mounted) return;
+    }
     dynamic apiContent;
     try {
       apiContent = await ChatService.buildUserContent(apiTxt, picked);
@@ -2067,6 +2128,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       toolSuppressSearch: tool?.suppressSearch ?? false,
       toolFetchUrls:
           tool?.id == 'link_summary' ? localPlan.providerFetchUrls : toolUrls,
+      preliminaryUsage: preliminaryUsage,
     );
   }
 
@@ -3786,6 +3848,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     bool toolNeedsFetch = false,
     bool toolSuppressSearch = false,
     List<String> toolFetchUrls = const <String>[],
+    Map<String, dynamic>? preliminaryUsage,
   }) async {
     final reply = ChatMessage(id: newId(), role: 'assistant');
     chat.messages.add(reply);
@@ -3855,7 +3918,20 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     String? pendingMediaJobId;
     // Стоимость каждого раунда (usage провайдера): раундов может быть
     // несколько (вызовы инструментов), итог собирается из всех.
-    final roundCosts = <MessageCost>[];
+    // L25: сюда же usage короткого перевода темы для научных баз —
+    // он не прячется вне показанной суммы.
+    final roundCosts = <MessageCost>[
+      if (preliminaryUsage != null)
+        if (MessageCost.fromUsage(
+              preliminaryUsage,
+              providerCurrency:
+                  cfg.baseUrl.toLowerCase().contains('routerai.ru')
+                      ? 'RUB'
+                      : null,
+            )
+            case final preliminaryCost?)
+          preliminaryCost,
+    ];
     final sources = <String>[];
     // F4-markdown-root: слушатель onPaced (перезапись reply.content из
     // pacer.displayed) и подписка pacer?.displayed.addListener(onPaced)
