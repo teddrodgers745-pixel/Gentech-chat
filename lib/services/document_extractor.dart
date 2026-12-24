@@ -550,8 +550,9 @@ DocumentExtraction _extractXlsx(_ZipEntries zip) {
   final dateStyles = _xlsxDateStyles(zip);
 
   final sheetsNode = workbook.firstDescendant('sheets');
-  final sheetNodes = sheetsNode?.childrenNamed('sheet') ??
-      workbook.descendantsNamed('sheet').toList();
+  final sheetNodes = (sheetsNode?.childrenNamed('sheet') ??
+          workbook.descendantsNamed('sheet'))
+      .toList();
   if (sheetNodes.isEmpty) {
     return const DocumentExtraction.failed(
       'в XLSX не нашлось листов',
