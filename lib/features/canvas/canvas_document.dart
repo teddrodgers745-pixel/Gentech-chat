@@ -174,18 +174,21 @@ CanvasCandidate? canvasCandidateFor(String content) {
   if (blocks.length == 1) {
     final b = blocks.single;
     final dominates = outsideChars <= 120 || outsideChars * 4 <= b.chars;
-    final bigEnough = b.chars >= kCanvasMinCodeChars ||
+    final ext = b.name.contains('.')
+        ? b.name.substring(b.name.lastIndexOf('.') + 1).toLowerCase()
+        : '';
+    final isHtml = b.lang == 'html' ||
+        b.lang == 'htm' ||
+        ext == 'html' ||
+        ext == 'htm' ||
+        _looksLikeHtml(b.code);
+    // HTML-документ открывается в Canvas независимо от размера:
+    // даже короткая страница — это превью, а не абзац текста.
+    final bigEnough = isHtml ||
+        b.chars >= kCanvasMinCodeChars ||
         '\n'.allMatches(b.code).length + 1 >= kCanvasMinCodeLines ||
         b.name.isNotEmpty;
     if (dominates && bigEnough && b.code.trim().isNotEmpty) {
-      final ext = b.name.contains('.')
-          ? b.name.substring(b.name.lastIndexOf('.') + 1).toLowerCase()
-          : '';
-      final isHtml = b.lang == 'html' ||
-          b.lang == 'htm' ||
-          ext == 'html' ||
-          ext == 'htm' ||
-          _looksLikeHtml(b.code);
       final isMarkdown = b.lang == 'markdown' || b.lang == 'md' || ext == 'md';
       final type = isHtml
           ? CanvasDocType.html

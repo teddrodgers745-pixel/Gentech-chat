@@ -419,6 +419,8 @@ void main() {
       );
       await tester.pump();
       expect(find.byKey(const ValueKey('canvas_open')), findsOneWidget);
+      await tester.ensureVisible(find.byKey(const ValueKey('canvas_open')));
+      await tester.pump();
       await tester.tap(find.byKey(const ValueKey('canvas_open')));
       await tester.pump();
       expect(opened, 1);
