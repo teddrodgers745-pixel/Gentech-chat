@@ -453,31 +453,100 @@ class _TextChatInputState extends State<TextChatInput> {
   }
 
   void _showToolsSheet() {
+    // L26-tools-sheet: без заголовка «Инструменты» и описания под
+    // ним (решение Tedd 2026-12-24) — сразу компактный список в
+    // тёплой теме: иконка в мягком круге, название, короткое
+    // описание под ним.
+    final p = settings.palette;
     showModalBottomSheet<void>(
       context: context,
       useSafeArea: true,
+      backgroundColor: p.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
       builder: (sheetContext) {
         return SafeArea(
           child: ListView(
             shrinkWrap: true,
+            padding: const EdgeInsets.fromLTRB(8, 10, 8, 12),
             children: [
-              const ListTile(
-                title: Text('Инструменты'),
-                subtitle: Text(
-                  'Готовые скрипты: выбранная модель выполнит '
-                  'работу по шагам, поиск и источники — как обычно.',
+              Center(
+                child: Container(
+                  width: 36,
+                  height: 4,
+                  margin: const EdgeInsets.only(bottom: 8),
+                  decoration: BoxDecoration(
+                    color: p.border,
+                    borderRadius: BorderRadius.circular(2),
+                  ),
                 ),
               ),
               for (final tool in kChatTools)
-                ListTile(
+                InkWell(
                   key: ValueKey('chat_tool_${tool.id}'),
-                  leading: Icon(tool.icon),
-                  title: Text(tool.title),
-                  subtitle: Text(tool.subtitle),
+                  borderRadius: BorderRadius.circular(14),
                   onTap: () {
                     Navigator.of(sheetContext).pop();
                     _selectTool(tool);
                   },
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 8,
+                    ),
+                    decoration: BoxDecoration(
+                      color: selectedChatTool.value?.id == tool.id
+                          ? p.accent.withValues(alpha: 0.12)
+                          : Colors.transparent,
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: Row(
+                      children: [
+                        Container(
+                          width: 36,
+                          height: 36,
+                          decoration: BoxDecoration(
+                            color: p.accent.withValues(alpha: 0.14),
+                            shape: BoxShape.circle,
+                          ),
+                          child: Icon(tool.icon, size: 19, color: p.accent),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                tool.title,
+                                style: TextStyle(
+                                  color: p.text,
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              const SizedBox(height: 1),
+                              Text(
+                                tool.subtitle,
+                                style: TextStyle(
+                                  color: p.muted,
+                                  fontSize: 12.5,
+                                  height: 1.25,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        if (selectedChatTool.value?.id == tool.id)
+                          Icon(
+                            Icons.check_rounded,
+                            size: 18,
+                            color: p.accent,
+                          ),
+                      ],
+                    ),
+                  ),
                 ),
             ],
           ),

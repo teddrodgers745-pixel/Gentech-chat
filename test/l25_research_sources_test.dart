@@ -508,6 +508,14 @@ void main() {
 
     await tester.tap(find.byKey(const ValueKey('chat_tools_plus')));
     await tester.pumpAndSettle();
+    // L26: в шторке нет заголовка «Инструменты» и описания под ним,
+    // сразу список; описание каждого инструмента остаётся.
+    expect(find.text('Инструменты'), findsNothing);
+    expect(
+      find.textContaining('Готовые скрипты'),
+      findsNothing,
+    );
+    expect(find.text('Глубокое исследование'), findsOneWidget);
     await tester.tap(
       find.byKey(const ValueKey('chat_tool_deep_research')),
     );
