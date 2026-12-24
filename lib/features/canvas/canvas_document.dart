@@ -1,0 +1,497 @@
+// Copyright (c) 2026 Minkail. All rights reserved.
+
+/// Canvas v1: документ, открытый из ответа модели отдельным экраном
+/// (в духе Gemini Canvas / Claude Artifacts, адаптация под телефон).
+///
+/// Этот файл — чистая логика без Flutter: определение типа документа
+/// по тексту ответа, заголовок, имя файла экспорта, замена фрагмента
+/// по офсетам с проверкой совпадения. Всё покрывается юнит-тестами
+/// без виджетов и без живой модели.
+
+enum CanvasDocType { markdown, code, html }
+
+/// Пороги входа в Canvas: короткие ответы не тащим в документ.
+/// Длинный текст — от [kCanvasMinChars] символов; отдельный кодовый
+/// блок — от [kCanvasMinCodeChars] символов или [kCanvasMinCodeLines]
+/// строк; HTML — всегда, если это правда HTML-документ.
+const int kCanvasMinChars = 600;
+const int kCanvasMinCodeChars = 200;
+const int kCanvasMinCodeLines = 8;
+
+/// Предел размера документа в Canvas. Ответы длиннее обрезаются при
+/// открытии с честной пометкой [CanvasDocument.truncated]; правки,
+/// уводящие документ за предел, хранилище отклоняет.
+const int kCanvasMaxChars = 200000;
+
+/// Что именно откроется в Canvas из текста ответа модели.
+class CanvasCandidate {
+  final CanvasDocType type;
+
+  /// Язык кода ('dart', 'python', 'html', ...); '' для markdown.
+  final String language;
+
+  /// Текст документа: для кодового/файлового блока — сам код без
+  /// ограждения ```, для длинного ответа — весь ответ как markdown.
+  final String text;
+
+  final String title;
+
+  const CanvasCandidate({
+    required this.type,
+    required this.language,
+    required this.text,
+    required this.title,
+  });
+}
+
+final RegExp _fenceOpenRe = RegExp(r'^```[ \t]*([A-Za-z0-9_+#.-]*)[ \t]*(.*)$');
+final RegExp _fenceCloseRe = RegExp(r'^```[ \t]*$');
+final RegExp _nameRe = RegExp(r'name\s*=\s*(\S+)');
+
+bool _looksLikeHtml(String text) {
+  final t = text.trimLeft().toLowerCase();
+  if (t.startsWith('<!doctype html')) return true;
+  if (t.startsWith('<html')) return true;
+  // Фрагмент без <html>, но с явной разметкой страницы.
+  return t.startsWith('<') &&
+      (t.contains('<body') || t.contains('<head')) &&
+      t.contains('</');
+}
+
+String _typeName(CanvasDocType type, String language) {
+  switch (type) {
+    case CanvasDocType.html:
+      return 'HTML';
+    case CanvasDocType.code:
+      return language.isEmpty ? 'Код' : 'Код · $language';
+    case CanvasDocType.markdown:
+      return 'Документ';
+  }
+}
+
+/// Заголовок документа: первый markdown-заголовок, <title> у HTML,
+/// первая содержательная строка; для кода — имя файла или первая
+/// строка-комментарий. Длинный заголовок обрезается.
+String canvasTitleFor(CanvasDocType type, String language, String text,
+    {String fileName = ''}) {
+  String clean(String s) {
+    var v = s.trim();
+    v = v.replaceAll(RegExp(r'^[#>\s]+'), '');
+    v = v.replaceAll(RegExp(r'[*_`~]+'), '');
+    v = v.replaceAll(RegExp(r'\s+'), ' ').trim();
+    if (v.length > 60) v = '${v.substring(0, 57).trimRight()}…';
+    return v;
+  }
+
+  if (fileName.trim().isNotEmpty) return clean(fileName);
+  if (type == CanvasDocType.html) {
+    final m = RegExp(r'<title[^>]*>([^<]+)</title>', caseSensitive: false)
+        .firstMatch(text);
+    if (m != null && clean(m.group(1)!).isNotEmpty) {
+      return clean(m.group(1)!);
+    }
+    final h = RegExp(r'<h1[^>]*>([^<]+)</h1>', caseSensitive: false)
+        .firstMatch(text);
+    if (h != null && clean(h.group(1)!).isNotEmpty) {
+      return clean(h.group(1)!);
+    }
+    return 'HTML-документ';
+  }
+  for (final raw in text.split('\n')) {
+    final line = raw.trim();
+    if (line.isEmpty) continue;
+    if (type == CanvasDocType.markdown && line.startsWith('#')) {
+      final v = clean(line);
+      if (v.isNotEmpty) return v;
+      continue;
+    }
+    if (type == CanvasDocType.code) {
+      // Первая строка-комментарий часто называет файл/задачу.
+      final comment = RegExp(r'^(?://|#|--|/\*+|\*)\s*(.+)$').firstMatch(line);
+      if (comment != null) {
+        final v = clean(comment.group(1)!);
+        if (v.length >= 3) return v;
+      }
+      return _typeName(type, language);
+    }
+    final v = clean(line);
+    if (v.isNotEmpty) return v;
+  }
+  return _typeName(type, language);
+}
+
+/// Определяет, можно ли открыть ответ в Canvas и что именно станет
+/// документом. null — ответ короткий/пустой, кнопки Canvas нет.
+///
+/// Правила:
+/// - один файловый блок ```lang name=file```, занимающий почти весь
+///   ответ, — документ этого файла (код или HTML по языку/расширению);
+/// - один кодовый блок, занимающий почти весь ответ, — код/HTML;
+/// - сырой HTML-документ — HTML;
+/// - длинный текст от [kCanvasMinChars] — markdown целиком.
+CanvasCandidate? canvasCandidateFor(String content) {
+  final raw = content.trim();
+  if (raw.isEmpty) return null;
+
+  // Разбор ограждённых блоков построчно (тот же приём, что
+  // splitFileBlocks в file_card, но здесь нужен и обычный код).
+  final lines = raw.split('\n');
+  final blocks = <({String lang, String name, String code, int chars})>[];
+  var outsideChars = 0;
+  var i = 0;
+  while (i < lines.length) {
+    final m = _fenceOpenRe.firstMatch(lines[i].trimRight());
+    if (m != null) {
+      var lang = (m.group(1) ?? '').trim().toLowerCase();
+      var tail = m.group(2) ?? '';
+      if (lang.startsWith('name=')) {
+        tail = ' $lang';
+        lang = '';
+      }
+      final name = _nameRe.firstMatch(tail)?.group(1)?.trim() ?? '';
+      final codeLines = <String>[];
+      var j = i + 1;
+      var closed = false;
+      while (j < lines.length) {
+        if (_fenceCloseRe.hasMatch(lines[j].trimRight())) {
+          closed = true;
+          break;
+        }
+        codeLines.add(lines[j]);
+        j++;
+      }
+      if (closed) {
+        final code = codeLines.join('\n');
+        blocks.add((lang: lang, name: name, code: code, chars: code.length));
+        i = j + 1;
+        continue;
+      }
+    }
+    outsideChars += lines[i].length + 1;
+    i++;
+  }
+
+  if (blocks.length == 1) {
+    final b = blocks.single;
+    final dominates = outsideChars <= 120 || outsideChars * 4 <= b.chars;
+    final bigEnough = b.chars >= kCanvasMinCodeChars ||
+        '\n'.allMatches(b.code).length + 1 >= kCanvasMinCodeLines ||
+        b.name.isNotEmpty;
+    if (dominates && bigEnough && b.code.trim().isNotEmpty) {
+      final ext = b.name.contains('.')
+          ? b.name.substring(b.name.lastIndexOf('.') + 1).toLowerCase()
+          : '';
+      final isHtml = b.lang == 'html' ||
+          b.lang == 'htm' ||
+          ext == 'html' ||
+          ext == 'htm' ||
+          _looksLikeHtml(b.code);
+      final isMarkdown = b.lang == 'markdown' || b.lang == 'md' || ext == 'md';
+      final type = isHtml
+          ? CanvasDocType.html
+          : (isMarkdown ? CanvasDocType.markdown : CanvasDocType.code);
+      final language = type == CanvasDocType.html
+          ? 'html'
+          : (b.lang.isNotEmpty ? b.lang : ext);
+      return CanvasCandidate(
+        type: type,
+        language: language,
+        text: b.code,
+        title: canvasTitleFor(type, language, b.code, fileName: b.name),
+      );
+    }
+  }
+
+  if (_looksLikeHtml(raw)) {
+    return CanvasCandidate(
+      type: CanvasDocType.html,
+      language: 'html',
+      text: raw,
+      title: canvasTitleFor(CanvasDocType.html, 'html', raw),
+    );
+  }
+
+  if (raw.length >= kCanvasMinChars) {
+    return CanvasCandidate(
+      type: CanvasDocType.markdown,
+      language: '',
+      text: raw,
+      title: canvasTitleFor(CanvasDocType.markdown, '', raw),
+    );
+  }
+  return null;
+}
+
+/// Расширение файла экспорта по типу и языку.
+String canvasExportExtension(CanvasDocType type, String language) {
+  switch (type) {
+    case CanvasDocType.html:
+      return 'html';
+    case CanvasDocType.markdown:
+      return 'md';
+    case CanvasDocType.code:
+      const map = <String, String>{
+        'dart': 'dart',
+        'python': 'py',
+        'py': 'py',
+        'javascript': 'js',
+        'js': 'js',
+        'typescript': 'ts',
+        'ts': 'ts',
+        'java': 'java',
+        'kotlin': 'kt',
+        'kt': 'kt',
+        'go': 'go',
+        'rust': 'rs',
+        'rs': 'rs',
+        'c': 'c',
+        'cpp': 'cpp',
+        'c++': 'cpp',
+        'csharp': 'cs',
+        'cs': 'cs',
+        'swift': 'swift',
+        'php': 'php',
+        'ruby': 'rb',
+        'rb': 'rb',
+        'bash': 'sh',
+        'sh': 'sh',
+        'shell': 'sh',
+        'sql': 'sql',
+        'json': 'json',
+        'yaml': 'yaml',
+        'yml': 'yaml',
+        'xml': 'xml',
+        'css': 'css',
+        'html': 'html',
+      };
+      return map[language.trim().toLowerCase()] ?? 'txt';
+  }
+}
+
+/// Имя файла экспорта: слаг заголовка (кириллица сохраняется,
+/// запрещённые для ФС символы убираются) + расширение по типу.
+/// Заголовок-имя файла (index.html) не двоит расширение.
+String canvasExportFileName(
+    String title, CanvasDocType type, String language) {
+  final ext = canvasExportExtension(type, language);
+  var base = title.trim();
+  final dot = base.lastIndexOf('.');
+  if (dot > 0 && base.substring(dot + 1).toLowerCase() == ext) {
+    base = base.substring(0, dot);
+  }
+  base = base
+      .replaceAll(RegExp(r'[\\/:*?"<>|]'), ' ')
+      .replaceAll(RegExp(r'\s+'), '-')
+      .replaceAll(RegExp(r'^-+|-+$'), '');
+  if (base.length > 60) base = base.substring(0, 60);
+  if (base.isEmpty) base = 'canvas-document';
+  return '$base.$ext';
+}
+
+/// Одна версия документа. Текст хранится целиком: документы Canvas
+/// невелики, а откат к любой версии должен быть точным.
+class CanvasVersion {
+  final String text;
+  final DateTime createdAt;
+
+  /// Откуда версия: 'Исходный ответ', 'Ручная правка',
+  /// 'Модель: <инструкция>', 'Откат к версии от …'.
+  final String origin;
+
+  const CanvasVersion({
+    required this.text,
+    required this.createdAt,
+    required this.origin,
+  });
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'text': text,
+        'createdAt': createdAt.toIso8601String(),
+        'origin': origin,
+      };
+
+  factory CanvasVersion.fromJson(Map<String, dynamic> j) => CanvasVersion(
+        text: (j['text'] as String?) ?? '',
+        createdAt:
+            DateTime.tryParse((j['createdAt'] as String?) ?? '') ??
+                DateTime.now(),
+        origin: (j['origin'] as String?) ?? '',
+      );
+}
+
+/// Документ Canvas, привязанный к чату и исходному сообщению.
+/// Повторное открытие того же ответа даёт тот же [id] и тот же
+/// документ с его версиями, дубли не плодятся.
+class CanvasDocument {
+  final String id;
+  final String chatId;
+  final String messageId;
+  String title;
+  final CanvasDocType type;
+  final String language;
+
+  /// Исходный ответ был длиннее [kCanvasMaxChars] и обрезан при
+  /// открытии. Показывается честно в интерфейсе.
+  final bool truncated;
+
+  final List<CanvasVersion> versions;
+
+  CanvasDocument({
+    required this.id,
+    required this.chatId,
+    required this.messageId,
+    required this.title,
+    required this.type,
+    required this.language,
+    required this.versions,
+    this.truncated = false,
+  });
+
+  String get text => versions.isEmpty ? '' : versions.last.text;
+
+  /// Детерминированный id по паре чат+сообщение.
+  static String idFor(String chatId, String messageId) {
+    String clean(String s) => s.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_');
+    return 'canvas_${clean(chatId)}_${clean(messageId)}';
+  }
+
+  factory CanvasDocument.fromCandidate({
+    required String chatId,
+    required String messageId,
+    required CanvasCandidate candidate,
+    DateTime? now,
+  }) {
+    var text = candidate.text;
+    var truncated = false;
+    if (text.length > kCanvasMaxChars) {
+      text = text.substring(0, kCanvasMaxChars);
+      truncated = true;
+    }
+    return CanvasDocument(
+      id: idFor(chatId, messageId),
+      chatId: chatId,
+      messageId: messageId,
+      title: candidate.title,
+      type: candidate.type,
+      language: candidate.language,
+      truncated: truncated,
+      versions: <CanvasVersion>[
+        CanvasVersion(
+          text: text,
+          createdAt: now ?? DateTime.now(),
+          origin: 'Исходный ответ',
+        ),
+      ],
+    );
+  }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'id': id,
+        'chatId': chatId,
+        'messageId': messageId,
+        'title': title,
+        'type': type.name,
+        'language': language,
+        'truncated': truncated,
+        'versions': versions.map((v) => v.toJson()).toList(),
+      };
+
+  factory CanvasDocument.fromJson(Map<String, dynamic> j) {
+    final rawVersions = (j['versions'] as List?) ?? const [];
+    return CanvasDocument(
+      id: (j['id'] as String?) ?? '',
+      chatId: (j['chatId'] as String?) ?? '',
+      messageId: (j['messageId'] as String?) ?? '',
+      title: (j['title'] as String?) ?? 'Документ',
+      type: CanvasDocType.values.firstWhere(
+        (t) => t.name == j['type'],
+        orElse: () => CanvasDocType.markdown,
+      ),
+      language: (j['language'] as String?) ?? '',
+      truncated: (j['truncated'] as bool?) ?? false,
+      versions: rawVersions
+          .whereType<Map>()
+          .map((e) => CanvasVersion.fromJson(Map<String, dynamic>.from(e)))
+          .toList(),
+    );
+  }
+}
+
+/// Результат попытки применить правку фрагмента.
+sealed class CanvasReplaceResult {
+  const CanvasReplaceResult();
+}
+
+class CanvasReplaceOk extends CanvasReplaceResult {
+  final String text;
+  const CanvasReplaceOk(this.text);
+}
+
+/// Документ изменился, пока запрос к модели летел: фрагмент по старым
+/// офсетам больше не совпадает. Применять вслепую нельзя.
+class CanvasReplaceMismatch extends CanvasReplaceResult {
+  const CanvasReplaceMismatch();
+}
+
+/// Заменяет [fragment] по офсетам [start]..[end] на [replacement],
+/// только если текущий текст документа в этих офсетах всё ещё равен
+/// исходному фрагменту. Иначе — честный отказ, документ не тронут.
+CanvasReplaceResult replaceCanvasFragment({
+  required String currentText,
+  required int start,
+  required int end,
+  required String fragment,
+  required String replacement,
+}) {
+  if (start < 0 ||
+      end < start ||
+      end > currentText.length ||
+      currentText.substring(start, end) != fragment) {
+    return const CanvasReplaceMismatch();
+  }
+  return CanvasReplaceOk(
+    currentText.substring(0, start) +
+        replacement +
+        currentText.substring(end),
+  );
+}
+
+/// Снимает ограждение ```, если модель обернула весь результат в один
+/// кодовый блок вопреки инструкции вернуть только текст. Для markdown
+/// не применяется вызывающим кодом: там блок может быть содержимым.
+String stripWrappingFence(String text) {
+  final lines = text.trim().split('\n');
+  if (lines.length < 2) return text.trim();
+  if (!_fenceOpenRe.hasMatch(lines.first.trimRight())) return text.trim();
+  if (!_fenceCloseRe.hasMatch(lines.last.trimRight())) return text.trim();
+  // Внутри не должно быть ещё одного закрывающего ограждения на
+  // отдельной строке — иначе это не обёртка, а содержимое с блоками.
+  for (var i = 1; i < lines.length - 1; i++) {
+    if (_fenceCloseRe.hasMatch(lines[i].trimRight())) return text.trim();
+  }
+  return lines.sublist(1, lines.length - 1).join('\n');
+}
+
+/// Простой построчный дифф для превью правки: какие строки убраны и
+/// какие добавлены (без общего префикса/суффикса). Не претендует на
+/// настоящий diff-алгоритм — для превью «было/стало» этого хватает,
+/// а точный текст виден в блоках ниже в интерфейсе.
+({List<String> removed, List<String> added}) canvasLineDiff(
+    String before, String after) {
+  final a = before.split('\n');
+  final b = after.split('\n');
+  var start = 0;
+  while (start < a.length && start < b.length && a[start] == b[start]) {
+    start++;
+  }
+  var endA = a.length;
+  var endB = b.length;
+  while (endA > start && endB > start && a[endA - 1] == b[endB - 1]) {
+    endA--;
+    endB--;
+  }
+  return (
+    removed: a.sublist(start, endA),
+    added: b.sublist(start, endB),
+  );
+}

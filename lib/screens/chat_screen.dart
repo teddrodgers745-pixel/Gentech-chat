@@ -64,6 +64,10 @@ import '../services/research_sources.dart';
 import '../services/speech_service.dart';
 import '../services/tts_service.dart';
 import '../theme.dart';
+import '../features/canvas/canvas_document.dart';
+import '../features/canvas/canvas_edit.dart';
+import '../features/canvas/canvas_screen.dart';
+import '../features/canvas/canvas_store.dart';
 import '../features/composer/adaptive_chat_input_bar.dart';
 import '../features/composer/chat_tools.dart';
 import '../widgets/attachment_strip.dart';
@@ -4473,6 +4477,82 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     );
   }
 
+  /// Canvas v1: открыть ответ модели документом. Повторное открытие
+  /// того же сообщения даёт тот же документ с его версиями
+  /// (CanvasStore.openOrCreate по паре чат+сообщение).
+  Future<void> _openCanvas(Chat chat, ChatMessage message) async {
+    final candidate = canvasCandidateFor(message.content);
+    if (candidate == null) return;
+    final store = CanvasStore();
+    final doc = await store.openOrCreate(
+      chatId: chat.id,
+      messageId: message.id,
+      candidate: candidate,
+    );
+    if (!mounted) return;
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => CanvasScreen(
+          document: doc,
+          store: store,
+          editRunner: _canvasEdit,
+        ),
+      ),
+    );
+  }
+
+  /// Canvas v1: правка документа текущей моделью/подключением чата
+  /// существующим ChatService. Уровень размышлений резолвится так же,
+  /// как в обычном ответе: каталог активной модели, значение как есть;
+  /// у RouterAI без уровней — тумблер. Стоимость форматируется как
+  /// строка под ответом в чате, с учётом тумблера showCost.
+  Future<CanvasEditOutcome> _canvasEdit(CanvasEditRequest request) async {
+    final cfg = effectiveConfig();
+    if (cfg.model.trim().isEmpty) {
+      throw Exception('Модель не выбрана.');
+    }
+    final caps = _activeModel.current;
+    final String? reasoningEffort = caps.reasoningToggle
+        ? ReasoningToggle.effortForSaved(settings.reasoningLevel)
+        : ChatService.resolveReasoningEffort(
+            supported: caps.reasoning,
+            levels: caps.reasoningLevels,
+            savedLevel: settings.reasoningLevel,
+            defaultEffort: caps.reasoningDefault,
+          );
+    final result = await ChatService().sendMessageResult(
+      baseUrl: cfg.baseUrl,
+      apiKey: cfg.apiKey,
+      model: cfg.model,
+      messages: buildCanvasEditMessages(request),
+      temperature: cfg.temperature,
+      reasoningEffort: reasoningEffort,
+    );
+    final text = normalizeCanvasEditResult(request, result.text);
+    if (text.trim().isEmpty) {
+      throw Exception('Модель вернула пустой текст.');
+    }
+    final cost = MessageCost.fromUsage(
+      result.usage,
+      providerCurrency:
+          cfg.baseUrl.toLowerCase().contains('routerai.ru') ? 'RUB' : null,
+    );
+    var costLabel = '';
+    if (cost != null) {
+      final hasAmount = settings.showCost &&
+          cost.cost != null &&
+          cost.currency.trim().isNotEmpty;
+      if (hasAmount) {
+        costLabel = cost.totalTokens > 0
+            ? '≈ ${cost.formatted} · ${cost.totalTokens} ток.'
+            : '≈ ${cost.formatted}';
+      } else if (cost.totalTokens > 0) {
+        costLabel = '${cost.totalTokens} ток.';
+      }
+    }
+    return CanvasEditOutcome(text: text, costLabel: costLabel);
+  }
+
   Widget _messages(Chat? chat, Palette p) {
     if (chat == null || chat.messages.isEmpty) return _empty(p);
     final msgs = chat.messages;
@@ -4509,6 +4589,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                       // зависшей карточке ожидания — возобновление опроса
                       // той же задачи без нового POST.
                       onResumePendingJob: _resumePendingJobById,
+                      // Canvas v1: длинный ответ/код/HTML — документом
+                      // отдельным экраном, привязка к чату и сообщению.
+                      onOpenCanvas: () => _openCanvas(chat, m),
                     );
                     if (isLast && !_streaming && m.role == 'user') {
                       return Column(

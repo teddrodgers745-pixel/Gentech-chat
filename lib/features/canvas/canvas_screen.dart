@@ -1,0 +1,913 @@
+// Copyright (c) 2026 Minkail. All rights reserved.
+
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_highlight/flutter_highlight.dart';
+import 'package:flutter_highlight/themes/atom-one-dark.dart';
+import 'package:flutter_highlight/themes/github.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:share_plus/share_plus.dart';
+import 'package:webview_flutter/webview_flutter.dart';
+
+import '../../app_state.dart';
+import '../../theme.dart';
+import '../../widgets/file_preview_screen.dart' show prepareHtmlDocument;
+import '../../widgets/message_view.dart' show RichMarkdown;
+import 'canvas_document.dart';
+import 'canvas_edit.dart';
+import 'canvas_store.dart';
+
+/// Canvas v1: документ отдельным полноэкранным экраном.
+/// Режимы «Просмотр» и «Правка», ручные правки и принятые правки
+/// модели создают версии, откат к любой версии, экспорт файлом.
+/// Правка моделью: выделение в режиме правки + инструкция, результат
+/// сначала превью с «Принять»/«Отклонить», документ меняется только
+/// после принятия и только если фрагмент по офсетам всё ещё совпадает.
+class CanvasScreen extends StatefulWidget {
+  final CanvasDocument document;
+  final CanvasStore store;
+
+  /// Правка текущей моделью чата; null — кнопка модели недоступна
+  /// (например, в тестах без подключения).
+  final CanvasEditRunner? editRunner;
+
+  const CanvasScreen({
+    super.key,
+    required this.document,
+    required this.store,
+    this.editRunner,
+  });
+
+  @override
+  State<CanvasScreen> createState() => _CanvasScreenState();
+}
+
+enum _CanvasMode { preview, edit }
+
+class _CanvasScreenState extends State<CanvasScreen> {
+  late final TextEditingController _controller;
+  final TextEditingController _instruction = TextEditingController();
+  _CanvasMode _mode = _CanvasMode.preview;
+  bool _busy = false;
+
+  CanvasDocument get _doc => widget.document;
+  bool get _dirty => _controller.text != _doc.text;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = TextEditingController(text: _doc.text);
+    _controller.addListener(_onTextChanged);
+  }
+
+  @override
+  void dispose() {
+    _controller.removeListener(_onTextChanged);
+    _controller.dispose();
+    _instruction.dispose();
+    super.dispose();
+  }
+
+  void _onTextChanged() {
+    if (mounted) setState(() {});
+  }
+
+  void _snack(String text) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(text), duration: const Duration(seconds: 3)),
+    );
+  }
+
+  Future<bool> _saveManual() async {
+    if (!_dirty) return true;
+    try {
+      await widget.store.appendVersion(
+        _doc,
+        text: _controller.text,
+        origin: 'Ручная правка',
+      );
+      if (mounted) setState(() {});
+      return true;
+    } on CanvasTooLargeException catch (e) {
+      _snack(e.toString());
+      return false;
+    } catch (_) {
+      _snack('Не удалось сохранить документ.');
+      return false;
+    }
+  }
+
+  Future<void> _setMode(_CanvasMode mode) async {
+    if (mode == _mode) return;
+    if (mode == _CanvasMode.preview && _dirty) {
+      // Переход к просмотру сохраняет ручную правку версией, чтобы
+      // превью показывало ровно сохранённый документ.
+      if (!await _saveManual()) return;
+    }
+    if (mounted) setState(() => _mode = mode);
+  }
+
+  String get _typeLabel => switch (_doc.type) {
+        CanvasDocType.html => 'HTML',
+        CanvasDocType.code =>
+          _doc.language.isEmpty ? 'Код' : 'Код · ${_doc.language}',
+        CanvasDocType.markdown => 'Markdown',
+      };
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: settings,
+      builder: (context, _) {
+        final p = settings.palette;
+        return PopScope(
+          canPop: !_dirty,
+          onPopInvokedWithResult: (didPop, _) async {
+            if (didPop) return;
+            if (await _saveManual() && context.mounted) {
+              Navigator.of(context).pop();
+            }
+          },
+          child: Scaffold(
+            backgroundColor: p.bg,
+            appBar: AppBar(
+              backgroundColor: p.bg,
+              foregroundColor: p.text,
+              elevation: 0,
+              titleSpacing: 0,
+              title: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    _doc.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w600,
+                      color: p.text,
+                    ),
+                  ),
+                  Text(
+                    '$_typeLabel · версий: ${_doc.versions.length}'
+                    '${_doc.truncated ? ' · исходник обрезан' : ''}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 11.5, color: p.muted),
+                  ),
+                ],
+              ),
+              actions: [
+                if (_dirty)
+                  IconButton(
+                    key: const ValueKey('canvas_save'),
+                    tooltip: 'Сохранить версию',
+                    icon: Icon(Icons.save_rounded, color: p.accent),
+                    onPressed: _busy ? null : _saveManual,
+                  ),
+                IconButton(
+                  key: const ValueKey('canvas_history'),
+                  tooltip: 'Версии',
+                  icon: const Icon(Icons.history_rounded),
+                  onPressed: _busy ? null : () => _showVersions(p),
+                ),
+                PopupMenuButton<String>(
+                  tooltip: 'Экспорт',
+                  icon: const Icon(Icons.ios_share_rounded),
+                  onSelected: (v) {
+                    switch (v) {
+                      case 'copy':
+                        Clipboard.setData(
+                            ClipboardData(text: _controller.text));
+                        _snack('Документ скопирован');
+                      case 'share':
+                        _share();
+                      case 'save':
+                        _saveFile();
+                    }
+                  },
+                  itemBuilder: (_) => const [
+                    PopupMenuItem(
+                      value: 'copy',
+                      child: Text('Копировать целиком'),
+                    ),
+                    PopupMenuItem(
+                      value: 'share',
+                      child: Text('Поделиться файлом'),
+                    ),
+                    PopupMenuItem(
+                      value: 'save',
+                      child: Text('Сохранить файл'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+            body: SafeArea(
+              child: Column(
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                    child: Row(
+                      children: [
+                        SegmentedButton<_CanvasMode>(
+                          segments: const [
+                            ButtonSegment(
+                              value: _CanvasMode.preview,
+                              icon: Icon(Icons.visibility_rounded, size: 16),
+                              label: Text('Просмотр'),
+                            ),
+                            ButtonSegment(
+                              value: _CanvasMode.edit,
+                              icon: Icon(Icons.edit_rounded, size: 16),
+                              label: Text('Правка'),
+                            ),
+                          ],
+                          selected: <_CanvasMode>{_mode},
+                          onSelectionChanged: _busy
+                              ? null
+                              : (s) => _setMode(s.first),
+                          style: const ButtonStyle(
+                            visualDensity: VisualDensity.compact,
+                          ),
+                        ),
+                        const Spacer(),
+                        if (_dirty)
+                          Text(
+                            'не сохранено',
+                            style: TextStyle(fontSize: 12, color: p.accent),
+                          ),
+                      ],
+                    ),
+                  ),
+                  if (_busy) const LinearProgressIndicator(minHeight: 2),
+                  Expanded(
+                    child: _mode == _CanvasMode.preview
+                        ? _buildPreview(p)
+                        : _buildEditor(p),
+                  ),
+                  if (_mode == _CanvasMode.edit) _buildModelBar(p),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildPreview(Palette p) {
+    final text = _controller.text;
+    switch (_doc.type) {
+      case CanvasDocType.markdown:
+        return SingleChildScrollView(
+          key: const ValueKey('canvas_preview'),
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
+          child: RichMarkdown(text),
+        );
+      case CanvasDocType.code:
+        final base = p.isDark ? atomOneDarkTheme : githubTheme;
+        final theme = Map<String, TextStyle>.from(base);
+        theme['root'] = (base['root'] ?? const TextStyle())
+            .copyWith(backgroundColor: Colors.transparent);
+        return ColoredBox(
+          key: const ValueKey('canvas_preview'),
+          color: p.bg,
+          child: SingleChildScrollView(
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.all(16),
+              child: HighlightView(
+                text,
+                language: _doc.language.isEmpty
+                    ? 'plaintext'
+                    : _doc.language,
+                theme: theme,
+                textStyle: fontStyle(
+                  settings.codeFont,
+                  size: 13.5,
+                  color: p.text,
+                  height: 1.5,
+                ),
+              ),
+            ),
+          ),
+        );
+      case CanvasDocType.html:
+        // Ключ по хэшу текста: после принятой правки превью
+        // пересоздаётся с новым HTML, а не показывает старый.
+        return _CanvasHtmlPreview(
+          key: ValueKey('canvas_html_${text.hashCode}'),
+          html: text,
+        );
+    }
+  }
+
+  Widget _buildEditor(Palette p) {
+    final mono = _doc.type != CanvasDocType.markdown;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+      child: TextField(
+        key: const ValueKey('canvas_editor'),
+        controller: _controller,
+        expands: true,
+        maxLines: null,
+        minLines: null,
+        textAlignVertical: TextAlignVertical.top,
+        style: fontStyle(
+          mono ? settings.codeFont : settings.bodyFont,
+          size: mono ? 13.5 : 15,
+          color: p.text,
+          height: 1.5,
+        ),
+        decoration: InputDecoration(
+          filled: true,
+          fillColor: p.surface,
+          border: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(14),
+            borderSide: BorderSide(color: p.border),
+          ),
+          enabledBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(14),
+            borderSide: BorderSide(color: p.border),
+          ),
+          focusedBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(14),
+            borderSide: BorderSide(color: p.accent),
+          ),
+          contentPadding: const EdgeInsets.all(14),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildModelBar(Palette p) {
+    final runner = widget.editRunner;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          ValueListenableBuilder<TextEditingValue>(
+            valueListenable: _controller,
+            builder: (context, value, _) {
+              final sel = value.selection;
+              final hasFragment = sel.isValid && !sel.isCollapsed;
+              return Text(
+                runner == null
+                    ? 'Модель недоступна: нет подключения.'
+                    : hasFragment
+                        ? 'Модель перепишет выделенный фрагмент '
+                            '(${sel.end - sel.start} симв.).'
+                        : 'Без выделения модель перепишет весь документ.',
+                style: TextStyle(fontSize: 12, color: p.muted),
+              );
+            },
+          ),
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  key: const ValueKey('canvas_instruction'),
+                  controller: _instruction,
+                  enabled: !_busy && runner != null,
+                  textInputAction: TextInputAction.send,
+                  onSubmitted: (_) => _runModelEdit(),
+                  decoration: InputDecoration(
+                    hintText: 'Инструкция: короче и жёстче…',
+                    filled: true,
+                    fillColor: p.surface,
+                    isDense: true,
+                    border: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(24),
+                      borderSide: BorderSide(color: p.border),
+                    ),
+                    enabledBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(24),
+                      borderSide: BorderSide(color: p.border),
+                    ),
+                    focusedBorder: OutlineInputBorder(
+                      borderRadius: BorderRadius.circular(24),
+                      borderSide: BorderSide(color: p.accent),
+                    ),
+                    contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 16, vertical: 12),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              FilledButton.icon(
+                key: const ValueKey('canvas_model_button'),
+                onPressed: _busy || runner == null ? null : _runModelEdit,
+                icon: const Icon(Icons.auto_awesome_rounded, size: 17),
+                label: const Text('Моделью'),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _runModelEdit() async {
+    final runner = widget.editRunner;
+    final instruction = _instruction.text.trim();
+    if (runner == null || _busy) return;
+    if (instruction.isEmpty) {
+      _snack('Напишите инструкцию для модели.');
+      return;
+    }
+    // Снимок состояния на момент запроса: пока модель думает,
+    // пользователь может править текст дальше — применение потом
+    // проверяет совпадение, а не пишет по старым офсетам вслепую.
+    final baseText = _controller.text;
+    final sel = _controller.selection;
+    final hasFragment = sel.isValid && !sel.isCollapsed &&
+        sel.start >= 0 &&
+        sel.end <= baseText.length;
+    final fragment =
+        hasFragment ? baseText.substring(sel.start, sel.end) : null;
+    final request = CanvasEditRequest(
+      instruction: instruction,
+      type: _doc.type,
+      language: _doc.language,
+      title: _doc.title,
+      documentText: baseText,
+      fragment: fragment,
+    );
+    setState(() => _busy = true);
+    CanvasEditOutcome outcome;
+    try {
+      outcome = await runner(request);
+    } catch (e) {
+      if (mounted) {
+        setState(() => _busy = false);
+        _snack('Модель не смогла выполнить правку: $e');
+      }
+      return;
+    }
+    if (!mounted) return;
+    setState(() => _busy = false);
+    if (outcome.text.trim().isEmpty) {
+      _snack('Модель вернула пустой текст, документ не изменён.');
+      return;
+    }
+    await _showEditPreview(
+      request: request,
+      outcome: outcome,
+      baseText: baseText,
+      fragmentStart: hasFragment ? sel.start : null,
+      fragmentEnd: hasFragment ? sel.end : null,
+    );
+  }
+
+  Future<void> _showEditPreview({
+    required CanvasEditRequest request,
+    required CanvasEditOutcome outcome,
+    required String baseText,
+    required int? fragmentStart,
+    required int? fragmentEnd,
+  }) async {
+    final p = settings.palette;
+    final before = request.fragment ?? baseText;
+    final diff = canvasLineDiff(before, outcome.text);
+    final accepted = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: p.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) {
+        Widget lines(List<String> ls, Color color, String sign) {
+          const cap = 40;
+          final shown = ls.take(cap).toList();
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              for (final l in shown)
+                Text(
+                  '$sign $l',
+                  style: fontStyle(settings.codeFont,
+                      size: 12.5, color: color, height: 1.4),
+                ),
+              if (ls.length > cap)
+                Text(
+                  '… и ещё ${ls.length - cap} строк',
+                  style: TextStyle(fontSize: 12, color: p.muted),
+                ),
+            ],
+          );
+        }
+
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 16, 20, 16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  request.isFragment
+                      ? 'Правка фрагмента моделью'
+                      : 'Правка документа моделью',
+                  style: TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w600,
+                    color: p.text,
+                  ),
+                ),
+                if (outcome.costLabel.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 2),
+                    child: Text(
+                      outcome.costLabel,
+                      style: TextStyle(fontSize: 12, color: p.muted),
+                    ),
+                  ),
+                const SizedBox(height: 12),
+                Flexible(
+                  child: SingleChildScrollView(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        if (diff.removed.isNotEmpty)
+                          lines(diff.removed,
+                              const Color(0xFFB3261E), '−'),
+                        if (diff.added.isNotEmpty)
+                          lines(diff.added, const Color(0xFF2E7D32), '+'),
+                        if (diff.removed.isEmpty && diff.added.isEmpty)
+                          Text(
+                            'Модель вернула тот же текст.',
+                            style: TextStyle(color: p.muted),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 16),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton(
+                        key: const ValueKey('canvas_reject'),
+                        onPressed: () => Navigator.of(ctx).pop(false),
+                        child: const Text('Отклонить'),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: FilledButton(
+                        key: const ValueKey('canvas_accept'),
+                        onPressed: () => Navigator.of(ctx).pop(true),
+                        child: const Text('Принять'),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+    if (accepted != true || !mounted) return;
+
+    // Применение с проверкой: документ мог измениться, пока запрос
+    // летел или висело превью.
+    final String newText;
+    if (request.isFragment) {
+      final result = replaceCanvasFragment(
+        currentText: _controller.text,
+        start: fragmentStart!,
+        end: fragmentEnd!,
+        fragment: request.fragment!,
+        replacement: outcome.text,
+      );
+      if (result is CanvasReplaceMismatch) {
+        _snack('Документ изменился, пока модель работала: '
+            'фрагмент больше не совпадает, правка не применена.');
+        return;
+      }
+      newText = (result as CanvasReplaceOk).text;
+    } else {
+      if (_controller.text != baseText) {
+        _snack('Документ изменился, пока модель работала: '
+            'правка целиком не применена.');
+        return;
+      }
+      newText = outcome.text;
+    }
+    try {
+      await widget.store.appendVersion(
+        _doc,
+        text: newText,
+        origin: 'Модель: ${request.instruction}',
+      );
+    } on CanvasTooLargeException catch (e) {
+      _snack(e.toString());
+      return;
+    } catch (_) {
+      _snack('Не удалось сохранить правку.');
+      return;
+    }
+    if (!mounted) return;
+    _controller.value = TextEditingValue(
+      text: newText,
+      selection: TextSelection.collapsed(
+        offset: request.isFragment
+            ? (fragmentStart! + outcome.text.length)
+                .clamp(0, newText.length)
+            : 0,
+      ),
+    );
+    _instruction.clear();
+    setState(() {});
+    _snack(outcome.costLabel.isEmpty
+        ? 'Правка принята, создана версия.'
+        : 'Правка принята · ${outcome.costLabel}');
+  }
+
+  void _showVersions(Palette p) {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: p.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) {
+        final versions = _doc.versions;
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 16, 20, 16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Версии · ${versions.length}',
+                  style: TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w600,
+                    color: p.text,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Flexible(
+                  child: ListView.builder(
+                    shrinkWrap: true,
+                    itemCount: versions.length,
+                    itemBuilder: (_, i) {
+                      final index = versions.length - 1 - i;
+                      final v = versions[index];
+                      final isCurrent = index == versions.length - 1;
+                      return ListTile(
+                        dense: true,
+                        contentPadding: EdgeInsets.zero,
+                        title: Text(
+                          v.origin.isEmpty ? 'Версия' : v.origin,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 13.5, color: p.text),
+                        ),
+                        subtitle: Text(
+                          '${_stamp(v.createdAt)} · ${v.text.length} симв.'
+                          '${isCurrent ? ' · текущая' : ''}',
+                          style: TextStyle(fontSize: 12, color: p.muted),
+                        ),
+                        trailing: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            IconButton(
+                              tooltip: 'Посмотреть',
+                              icon: const Icon(Icons.visibility_rounded,
+                                  size: 18),
+                              onPressed: () => _previewVersion(ctx, p, v),
+                            ),
+                            if (!isCurrent)
+                              IconButton(
+                                tooltip: 'Откатить к этой версии',
+                                icon: const Icon(Icons.restore_rounded,
+                                    size: 18),
+                                onPressed: () async {
+                                  final ok = await widget.store
+                                      .rollbackTo(_doc, index);
+                                  if (!ctx.mounted) return;
+                                  Navigator.of(ctx).pop();
+                                  if (!mounted) return;
+                                  if (ok) {
+                                    _controller.text = _doc.text;
+                                    setState(() {});
+                                    _snack('Откат выполнен, '
+                                        'создана новая версия.');
+                                  }
+                                },
+                              ),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  void _previewVersion(BuildContext ctx, Palette p, CanvasVersion v) {
+    showDialog<void>(
+      context: ctx,
+      builder: (dctx) => AlertDialog(
+        backgroundColor: p.surface,
+        title: Text(
+          v.origin.isEmpty ? 'Версия' : v.origin,
+          style: TextStyle(fontSize: 15, color: p.text),
+        ),
+        content: SizedBox(
+          width: double.maxFinite,
+          child: SingleChildScrollView(
+            child: SelectableText(
+              v.text,
+              style: fontStyle(
+                _doc.type == CanvasDocType.markdown
+                    ? settings.bodyFont
+                    : settings.codeFont,
+                size: 13,
+                color: p.text,
+                height: 1.45,
+              ),
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dctx).pop(),
+            child: const Text('Закрыть'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  static String _stamp(DateTime t) {
+    String two(int v) => v.toString().padLeft(2, '0');
+    return '${two(t.day)}.${two(t.month)}.${t.year} '
+        '${two(t.hour)}:${two(t.minute)}';
+  }
+
+  Future<File> _writeExport(Directory dir) async {
+    final name = canvasExportFileName(_doc.title, _doc.type, _doc.language);
+    var file = File('${dir.path}/$name');
+    if (await file.exists()) {
+      final dot = name.lastIndexOf('.');
+      final base = dot > 0 ? name.substring(0, dot) : name;
+      final ext = dot > 0 ? name.substring(dot) : '';
+      file = File(
+        '${dir.path}/${base}_${DateTime.now().millisecondsSinceEpoch}$ext',
+      );
+    }
+    await file.writeAsString(_controller.text, flush: true);
+    return file;
+  }
+
+  Future<void> _share() async {
+    try {
+      final tmp = await getTemporaryDirectory();
+      final file = await _writeExport(tmp);
+      await Share.shareXFiles([XFile(file.path)]);
+    } catch (_) {
+      _snack('Не удалось поделиться файлом.');
+    }
+  }
+
+  Future<void> _saveFile() async {
+    try {
+      final docs = await getApplicationDocumentsDirectory();
+      final folder = Directory('${docs.path}/GenTech/files');
+      await folder.create(recursive: true);
+      final file = await _writeExport(folder);
+      _snack('Сохранено: ${file.path.split('/').last}');
+    } catch (_) {
+      _snack('Не удалось сохранить файл.');
+    }
+  }
+}
+
+/// HTML-превью Canvas: локальный HTML из строки в WebView.
+/// Изоляция: CSP режет внешние загрузки (default-src 'none',
+/// connect-src 'none', картинки/медиа только data:/blob:, скрипты и
+/// стили только inline), навигации на http/https/file блокируются,
+/// baseUrl не задаётся — доступа к файлам устройства у страницы нет.
+/// Граница честная: inline-JS выполняется (мини-приложения работают),
+/// но сети и файлов у него нет.
+class _CanvasHtmlPreview extends StatefulWidget {
+  final String html;
+  const _CanvasHtmlPreview({super.key, required this.html});
+
+  @override
+  State<_CanvasHtmlPreview> createState() => _CanvasHtmlPreviewState();
+}
+
+class _CanvasHtmlPreviewState extends State<_CanvasHtmlPreview> {
+  WebViewController? _controller;
+  bool _loading = true;
+  String? _error;
+
+  static const String _csp = "default-src 'none'; "
+      "script-src 'unsafe-inline'; "
+      "style-src 'unsafe-inline'; "
+      'img-src data: blob:; '
+      'media-src data: blob:; '
+      'font-src data:; '
+      "connect-src 'none'; "
+      "frame-src 'none'; "
+      "form-action 'none'; "
+      "base-uri 'none'";
+
+  String _isolatedHtml(String code) {
+    final prepared = prepareHtmlDocument(code);
+    const meta = '<meta http-equiv="Content-Security-Policy" '
+        'content="$_csp">';
+    final headRe = RegExp(r'<head[^>]*>', caseSensitive: false);
+    if (headRe.hasMatch(prepared)) {
+      return prepared.replaceFirstMapped(
+          headRe, (m) => '${m.group(0)}$meta');
+    }
+    return '$meta$prepared';
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _init();
+  }
+
+  Future<void> _init() async {
+    try {
+      final controller = WebViewController()
+        ..setJavaScriptMode(JavaScriptMode.unrestricted)
+        ..setBackgroundColor(const Color(0xFFFFFFFF))
+        ..setNavigationDelegate(
+          NavigationDelegate(
+            onNavigationRequest: (request) {
+              final url = request.url.toLowerCase();
+              if (url.startsWith('http://') ||
+                  url.startsWith('https://') ||
+                  url.startsWith('file://') ||
+                  url.startsWith('content://')) {
+                return NavigationDecision.prevent;
+              }
+              return NavigationDecision.navigate;
+            },
+          ),
+        );
+      _controller = controller;
+      await controller
+          .loadHtmlString(_isolatedHtml(widget.html))
+          .timeout(const Duration(seconds: 15));
+      if (!mounted) return;
+      setState(() => _loading = false);
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _error = 'Не удалось загрузить HTML-превью.';
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final controller = _controller;
+    if (controller == null || _error != null) {
+      final p = settings.palette;
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(32),
+          child: Text(
+            _error ?? 'Не удалось загрузить HTML-превью.',
+            textAlign: TextAlign.center,
+            style: TextStyle(color: p.muted, fontSize: 14),
+          ),
+        ),
+      );
+    }
+    return Stack(
+      children: [
+        WebViewWidget(controller: controller),
+        if (_loading)
+          const Center(child: CircularProgressIndicator(strokeWidth: 2)),
+      ],
+    );
+  }
+}

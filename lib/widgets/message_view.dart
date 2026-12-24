@@ -31,6 +31,7 @@ import '../core/utils/device_media_saver.dart';
 import '../core/utils/reasoning_mapper.dart';
 import '../core/models/gen_error_mapper.dart';
 import '../core/models/message_part.dart';
+import '../features/canvas/canvas_document.dart';
 import '../features/chat/widgets/error_bubble.dart';
 import '../features/gallery/artifacts_gallery_screen.dart';
 import '../models.dart';
@@ -103,6 +104,11 @@ class MessageView extends StatelessWidget {
   /// без новой оплаты). null — кнопка не показывается.
   final ValueChanged<String>? onResumePendingJob;
 
+  /// Canvas v1: открыть ответ документом отдельным экраном.
+  /// Кнопка показывается только для длинных ответов, кодовых блоков
+  /// и HTML (canvasCandidateFor) и только когда обработчик задан.
+  final VoidCallback? onOpenCanvas;
+
   const MessageView({
     super.key,
     required this.message,
@@ -110,6 +116,7 @@ class MessageView extends StatelessWidget {
     this.onRegenerate,
     this.parts = const <MessagePart>[],
     this.onResumePendingJob,
+    this.onOpenCanvas,
   });
 
   @override
@@ -213,6 +220,17 @@ class MessageView extends StatelessWidget {
                           );
                         },
                       ),
+                      if (onOpenCanvas != null &&
+                          canvasCandidateFor(message.content) != null)
+                        IconButton(
+                          key: const ValueKey('canvas_open'),
+                          visualDensity: VisualDensity.compact,
+                          iconSize: 18,
+                          color: p.muted,
+                          tooltip: 'В Canvas',
+                          icon: const Icon(Icons.dashboard_rounded),
+                          onPressed: onOpenCanvas,
+                        ),
                       _SpeakButton(message: message, p: p),
                       if (onRegenerate != null)
                         IconButton(
