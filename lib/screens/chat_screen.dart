@@ -4575,11 +4575,29 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       _atBottom = true;
       _userScrolledUp = false;
     });
-    _scroll.animateTo(
-      _scroll.position.maxScrollExtent,
-      duration: const Duration(milliseconds: 300),
-      curve: Curves.easeOutCubic,
-    );
+    _scroll
+        .animateTo(
+          _scroll.position.maxScrollExtent,
+          duration: const Duration(milliseconds: 300),
+          curve: Curves.easeOutCubic,
+        )
+        .then((_) {
+      // L27: у ленивого списка maxScrollExtent — оценка, она растёт
+      // по мере построения сообщений внизу; после анимации дожимаем
+      // до настоящего низа, иначе тап останавливался за ~300 px.
+      if (!mounted || !_scroll.hasClients) return;
+      final pos = _scroll.position;
+      if (pos.pixels < pos.maxScrollExtent - 1) {
+        _scroll.jumpTo(pos.maxScrollExtent);
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || !_scroll.hasClients) return;
+          final pos2 = _scroll.position;
+          if (pos2.pixels < pos2.maxScrollExtent - 1) {
+            _scroll.jumpTo(pos2.maxScrollExtent);
+          }
+        });
+      }
+    });
   }
 
   Widget _empty(Palette p) {
