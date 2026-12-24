@@ -3,6 +3,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
@@ -33,6 +34,7 @@ import '../core/utils/stream_pacer.dart';
 import '../models/chat_message.dart';
 import '../models/tool.dart';
 // ignore: unused_import
+import 'document_extractor.dart';
 import 'model_tool.dart';
 import 'model_tool_stream.dart';
 import 'search_enhancer.dart';
@@ -89,7 +91,13 @@ class ChatResult {
 class PickedFileRef {
   final String name;
   final String path;
-  const PickedFileRef(this.name, this.path);
+
+  /// L28-documents: готовое локальное извлечение документа, сделанное
+  /// при прикреплении. null — buildUserContent извлечёт сам (пути без
+  /// плитки вложения) либо файл не документ.
+  final DocumentExtraction? documentExtraction;
+
+  const PickedFileRef(this.name, this.path, {this.documentExtraction});
 }
 
 const int kMaxAttachmentBytes = 8 * 1024 * 1024;
@@ -239,6 +247,9 @@ class ChatService {
     final images = <Map<String, dynamic>>[];
     final audioParts = <Map<String, dynamic>>[];
     final extra = <String>[];
+    // L28-documents: суммарный бюджет символов документов на сообщение;
+    // на файл — kDocumentPerFileChars. Обрезка помечается в самом блоке.
+    var documentBudgetLeft = kDocumentTotalChars;
     for (final f in files) {
       try {
         final ext = f.name.contains('.')
@@ -276,13 +287,68 @@ class ChatService {
               'format': ext,
             },
           });
+        } else if (documentKindForName(f.name) != null) {
+          // L28-documents: PDF/DOCX/XLSX/PPTX извлечены локально на
+          // телефоне; в запрос идёт текст со структурой (страницы,
+          // листы, слайды) и точным покрытием. Не извлёкся — честная
+          // записка с причиной, как раньше для неподдерживаемых.
+          final kind = documentKindForName(f.name)!;
+          var extraction = f.documentExtraction;
+          if (extraction == null) {
+            final len = await file.length();
+            if (len > kDocumentMaxBytes) {
+              extraction = const DocumentExtraction.failed(
+                'документ больше 25 МБ',
+                'слишком большой',
+              );
+            } else if (kind == DocumentKind.pdf) {
+              extraction = await extractPdfDocument(f.path);
+            } else {
+              final bytes = await file.readAsBytes();
+              extraction = await Isolate.run(
+                () => extractZipDocument(kind, bytes),
+              ).timeout(
+                const Duration(seconds: 60),
+                onTimeout: () => const DocumentExtraction.failed(
+                  'чтение документа заняло слишком долго',
+                  'слишком долго',
+                ),
+              );
+            }
+          }
+          final doc = extraction.document;
+          if (doc == null) {
+            extra.add('(файл ${f.name} не прочитан: '
+                '${extraction.failure ?? 'текст недоступен'}; '
+                'содержимое файла тебе недоступно)');
+          } else if (documentBudgetLeft <= 0) {
+            extra.add('(файл ${f.name} прочитан локально '
+                '(${doc.summaryLabel}), но не вошёл в запрос: исчерпан '
+                'суммарный лимит текста документов на сообщение; '
+                'содержимое тебе недоступно)');
+          } else {
+            final budget = documentBudgetLeft < kDocumentPerFileChars
+                ? documentBudgetLeft
+                : kDocumentPerFileChars;
+            final formatted = formatDocumentForModel(f.name, doc, budget);
+            documentBudgetLeft -= formatted.includedChars;
+            extra.add(formatted.text);
+          }
         } else if (textExt.contains(ext)) {
-          final content = await file.readAsString();
-          extra.add('Содержимое файла ${f.name}:\n$content');
+          var content = await file.readAsString();
+          if (content.length > kDocumentPerFileChars) {
+            final omitted = content.length - kDocumentPerFileChars;
+            content = content.substring(0, kDocumentPerFileChars);
+            extra.add('Содержимое файла ${f.name}:\n$content\n'
+                '(обрезано по лимиту: не вошло ещё $omitted симв.; '
+                'выводы по обрезанной части делать нельзя)');
+          } else {
+            extra.add('Содержимое файла ${f.name}:\n$content');
+          }
         } else {
-          // L23-unread-files: неподдерживаемый формат (PDF/DOCX/XLSX
-          // и др.) НЕ пропускается молча — модель явно знает, что
-          // файла не видела, и не притворяется, что разобрала его.
+          // L23-unread-files: неподдерживаемый формат НЕ пропускается
+          // молча — модель явно знает, что файла не видела, и не
+          // притворяется, что разобрала его.
           extra.add('(файл ${f.name} не прочитан: формат пока не '
               'поддерживается, содержимое файла тебе недоступно)');
         }

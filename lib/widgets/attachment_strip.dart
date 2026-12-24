@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 
 import '../app_state.dart';
 import '../models/attachment_draft.dart';
+import '../services/document_extractor.dart';
 import '../theme.dart';
 
 /// Горизонтальная лента превью вложений над полем ввода.
@@ -86,18 +87,28 @@ class _AttachmentStripState extends State<AttachmentStrip> {
   bool _isImage(AttachmentDraft a) =>
       _imageExt.contains(attachmentExtension(a.file.path));
 
-  /// L23-unread-files: форматы, которые чат реально читает
-  /// (ChatService.buildUserContent): изображения, текст и аудио
-  /// для аудио-моделей. Всё остальное (PDF/DOCX/XLSX и др.) модель
-  /// не увидит — плитка честно помечается «не читается» до отправки.
+  /// Форматы, которые чат реально читает (ChatService.buildUserContent):
+  /// изображения, текст, аудио для аудио-моделей и документы
+  /// PDF/DOCX/XLSX/PPTX (L28, локальное извлечение при прикреплении).
+  /// Всё остальное модель не увидит — плитка честно помечается
+  /// «не читается» до отправки; документ с неудачным извлечением —
+  /// тоже, с короткой причиной второй строкой.
   static const Set<String> _chatReadableExt = <String>{
     'jpg', 'jpeg', 'png', 'webp', 'gif',
     'txt', 'md', 'json', 'dart', 'csv', 'log',
     'wav', 'mp3', 'm4a', 'ogg', 'flac', 'aac', 'webm',
   };
 
+  bool _isDocument(AttachmentDraft a) => isDocumentName(a.file.path);
+
+  bool _documentFailed(AttachmentDraft a) =>
+      _isDocument(a) &&
+      a.status == AttachmentStatus.ready &&
+      !(a.documentExtraction?.ok ?? false);
+
   bool _unreadableInChat(AttachmentDraft a) =>
       a.status == AttachmentStatus.ready &&
+      !_isDocument(a) &&
       !_chatReadableExt.contains(attachmentExtension(a.file.path));
 
   @override
@@ -151,22 +162,63 @@ class _AttachmentStripState extends State<AttachmentStrip> {
               ),
             ),
             if (busy)
-              const Positioned.fill(
+              Positioned.fill(
                 child: ColoredBox(
-                  color: Color(0x73000000),
+                  color: const Color(0x73000000),
                   child: Center(
-                    child: SizedBox(
-                      width: 22,
-                      height: 22,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2.4,
-                        color: Colors.white,
-                      ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const SizedBox(
+                          width: 22,
+                          height: 22,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2.4,
+                            color: Colors.white,
+                          ),
+                        ),
+                        if (_isDocument(a))
+                          const Padding(
+                            padding: EdgeInsets.only(top: 3),
+                            child: Text(
+                              'читается…',
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontSize: 9,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                      ],
                     ),
                   ),
                 ),
               ),
-            if (_unreadableInChat(a)) ...[
+            if (_isDocument(a) &&
+                a.status == AttachmentStatus.ready &&
+                (a.documentExtraction?.ok ?? false))
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                child: Container(
+                  key: const ValueKey('attachment_document_ok'),
+                  color: const Color(0xE62E7D32),
+                  padding: const EdgeInsets.symmetric(vertical: 2),
+                  child: Text(
+                    a.documentExtraction!.document!.tileLabel,
+                    textAlign: TextAlign.center,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 9,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              )
+            else if (_unreadableInChat(a) || _documentFailed(a)) ...[
               _badge(Icons.warning_amber_rounded, const Color(0xFFB26A00)),
               Positioned(
                 left: 0,
@@ -176,13 +228,20 @@ class _AttachmentStripState extends State<AttachmentStrip> {
                   key: const ValueKey('attachment_unreadable'),
                   color: const Color(0xE6B26A00),
                   padding: const EdgeInsets.symmetric(vertical: 2),
-                  child: const Text(
-                    'не читается',
+                  child: Text(
+                    _documentFailed(a) &&
+                            a.documentExtraction?.failureShort != null
+                        ? 'не читается\n'
+                            '${a.documentExtraction!.failureShort}'
+                        : 'не читается',
                     textAlign: TextAlign.center,
-                    style: TextStyle(
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
                       color: Colors.white,
                       fontSize: 9,
                       fontWeight: FontWeight.w600,
+                      height: 1.1,
                     ),
                   ),
                 ),

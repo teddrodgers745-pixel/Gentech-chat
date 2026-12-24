@@ -56,6 +56,13 @@ dependencies:
   record: ^5.1.2
   just_audio: ^0.9.40
   flutter_soloud: 3.0.1
+  # L28-documents: локальное чтение документов. archive (MIT) — zip
+  # для DOCX/XLSX/PPTX, XML парсится своим кодом в document_extractor.
+  archive: ^4.0.0
+  # PDF: read_pdf_text (MIT), Android — PDFBox-Android, постраничный
+  # текстовый слой с кириллицей. Syncfusion не берём: коммерческая
+  # лицензия. pdfrx/PDFium тяжелее и тянет native-assets hooks.
+  read_pdf_text: ^0.3.1
 
 dependency_overrides:
   record_linux: ^1.0.0

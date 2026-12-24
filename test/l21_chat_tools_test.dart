@@ -17,6 +17,7 @@ import 'package:gentech_chat/core/search/search_strategy.dart';
 import 'package:gentech_chat/features/composer/chat_tools.dart';
 import 'package:gentech_chat/models/attachment_draft.dart';
 import 'package:gentech_chat/services/chat_service.dart';
+import 'package:gentech_chat/services/document_extractor.dart';
 import 'package:gentech_chat/widgets/attachment_strip.dart';
 import 'package:gentech_chat/widgets/inputs/text_chat_input.dart';
 
@@ -178,14 +179,36 @@ void main() {
     expect(params['engine'], 'exa');
   });
 
-  test('L23-UNREAD: PDF помечается модели как непрочитанный', () async {
+  test('L23/L28-UNREAD: непрочитанный файл помечается модели честно',
+      () async {
+    // Неподдерживаемый формат — прежняя записка L23.
     final content = await ChatService.buildUserContent(
       'Разбери договор',
-      [PickedFileRef('dogovor.pdf', '/nonexistent/dogovor.pdf')],
+      [PickedFileRef('dogovor.zip', '/nonexistent/dogovor.zip')],
     );
     expect(content, isA<String>());
-    expect(content as String, contains('dogovor.pdf не прочитан'));
+    expect(content as String, contains('dogovor.zip не прочитан'));
     expect(content, contains('формат пока не поддерживается'));
+
+    // L28: PDF теперь читается локально, но скан без текстового слоя
+    // по-прежнему честно помечается — с причиной вместо «формат не
+    // поддерживается».
+    final scan = await ChatService.buildUserContent(
+      'Разбери договор',
+      [
+        PickedFileRef(
+          'scan.pdf',
+          '/nonexistent/scan.pdf',
+          documentExtraction: const DocumentExtraction.failed(
+            'в PDF нет текстового слоя (3 стр.) — похоже на скан',
+            'скан без текста',
+          ),
+        ),
+      ],
+    );
+    expect(scan as String, contains('scan.pdf не прочитан'));
+    expect(scan, contains('нет текстового слоя'));
+    expect(scan, contains('содержимое файла тебе недоступно'));
   });
 
   testWidgets('L23-SHEET: выбор не трогает текст, меняет placeholder',
@@ -247,7 +270,7 @@ void main() {
     expect(chatSearch.enabled, isFalse);
   });
 
-  testWidgets('L23-UNREAD-TILE: плитка PDF помечена «не читается»',
+  testWidgets('L23/L28-UNREAD-TILE: PDF без извлечения — «не читается»',
       (tester) async {
     final draft = AttachmentDraft(
       file: File('/tmp/dogovor.pdf'),

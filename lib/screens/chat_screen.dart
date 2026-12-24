@@ -2034,7 +2034,11 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     final picked = <PickedFileRef>[
       for (final a in _attachments)
         if (a.status == AttachmentStatus.ready)
-          PickedFileRef(attachmentName(a.file.path), a.file.path),
+          PickedFileRef(
+            attachmentName(a.file.path),
+            a.file.path,
+            documentExtraction: a.documentExtraction,
+          ),
     ];
     // L21-инструменты: скрипт плюсика добавляется к заданию для
     // модели, в видимом сообщении остаётся текст пользователя.

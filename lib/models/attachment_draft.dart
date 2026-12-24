@@ -6,6 +6,8 @@ import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:image/image.dart' as img;
+
+import '../services/document_extractor.dart';
 import 'package:path_provider/path_provider.dart';
 
 /// Статус вложения на пути от выбора файла до отправки в чат.
@@ -43,11 +45,18 @@ class AttachmentDraft {
   /// Понятное описание проблемы для failed/tooLarge; null — ошибки нет.
   String? error;
 
+  /// L28-documents: результат локального извлечения текста документа
+  /// (PDF/DOCX/XLSX/PPTX). Заполняется при прикреплении, чтобы плитка
+  /// сразу показывала «12 стр.» либо честную причину отказа, а отправка
+  /// не парсила файл второй раз. null — не документ.
+  DocumentExtraction? documentExtraction;
+
   AttachmentDraft({
     required this.file,
     this.status = AttachmentStatus.picking,
     this.progress = 0,
     this.error,
+    this.documentExtraction,
   });
 
   bool get isReady => status == AttachmentStatus.ready;
@@ -220,6 +229,38 @@ Future<AttachmentDraft> processAttachment(AttachmentDraft draft) async {
     final ext = attachmentExtension(file.path);
     final len = await file.length();
 
+    // L28-documents: PDF/DOCX/XLSX/PPTX читаются локально сразу при
+    // прикреплении (zip-парсинг — в изоляте, PDF — фоновый поток
+    // плагина). Не прочитался — вложение всё равно ready: плитка
+    // покажет причину, модель получит честную записку, остальные
+    // файлы отправке не мешают.
+    final docKind = documentKindForName(file.path);
+    if (docKind != null) {
+      if (len > kDocumentMaxBytes) {
+        return _result(
+          draft,
+          AttachmentStatus.tooLarge,
+          'Документ больше 25 МБ',
+        );
+      }
+      final DocumentExtraction extraction;
+      if (docKind == DocumentKind.pdf) {
+        extraction = await extractPdfDocument(file.path);
+      } else {
+        final bytes = await file.readAsBytes();
+        extraction = await Isolate.run(
+          () => extractZipDocument(docKind, bytes),
+        ).timeout(
+          const Duration(seconds: 60),
+          onTimeout: () => const DocumentExtraction.failed(
+            'чтение документа заняло слишком долго и было прервано',
+            'слишком долго',
+          ),
+        );
+      }
+      return _result(draft, AttachmentStatus.ready, null, null, extraction);
+    }
+
     if (!_imageExtensions.contains(ext)) {
       if (len > kAttachmentMaxBytes) {
         return _result(draft, AttachmentStatus.tooLarge, 'Файл больше 8 МБ');
@@ -273,12 +314,14 @@ AttachmentDraft _result(
   AttachmentStatus status, [
   String? error,
   File? file,
+  DocumentExtraction? documentExtraction,
 ]) =>
     AttachmentDraft(
       file: file ?? src.file,
       status: status,
       progress: 1,
       error: error,
+      documentExtraction: documentExtraction ?? src.documentExtraction,
     );
 
 /// Записывает сжатую копию во временный файл, сохраняя исходное имя
