@@ -8,7 +8,11 @@ Runs in CI after `flutter create`. Performs:
   3. release signing from android/key.properties in app/build.gradle.kts
      (without this the generated template signs release with a fresh
      debug key on every CI runner and Android refuses in-place updates);
-  4. full rewrite of res/values/styles.xml and res/values-night/styles.xml
+  4. proguard-rules.pro for R8: PDFBox-Android (read_pdf_text, L28)
+     references optional JPEG2000 classes (com.gemalto.jp2) that are
+     not bundled; without -dontwarn the release minify step fails.
+     We only extract text, JPX image decoding is never used;
+  5. full rewrite of res/values/styles.xml and res/values-night/styles.xml
      so windowBackground and windowSplashScreenBackground are #1B1A19
      (warm charcoal, matches the in-app splash).
 
@@ -173,8 +177,56 @@ def patch_signing() -> None:
     print("android_patch: release signing wired from key.properties")
 
 
+PROGUARD_RULES = """# Patched by tools/android_patch.py (L28-documents).
+# PDFBox-Android references optional JPEG2000 decoder classes that are
+# not bundled in the APK; text extraction never touches them, but R8
+# fails the release build on the missing class without this rule.
+-dontwarn com.gemalto.jp2.**
+"""
+
+
+def patch_proguard() -> None:
+    """Write proguard-rules.pro and wire it into the release build type.
+
+    Raises on any problem: without the rule R8 fails minifyRelease,
+    so failing here with a clear message is the correct outcome.
+    """
+    app_dir = ROOT / "android" / "app"
+    rules = app_dir / "proguard-rules.pro"
+    if not rules.exists() or "com.gemalto.jp2" not in rules.read_text(
+        encoding="utf-8", errors="ignore"
+    ):
+        rules.write_text(PROGUARD_RULES, encoding="utf-8")
+    path = app_dir / "build.gradle.kts"
+    if not path.exists():
+        raise FileNotFoundError(
+            f"android_patch: {path} not found, cannot wire proguard rules"
+        )
+    text = path.read_text(encoding="utf-8")
+    if "proguard-rules.pro" in text:
+        print("android_patch: proguard rules already wired, skip")
+        return
+    marker = 'signingConfig = signingConfigs.getByName("release")'
+    if marker not in text:
+        raise ValueError(
+            "android_patch: release signingConfig line not found, "
+            "cannot wire proguard rules"
+        )
+    text = text.replace(
+        marker,
+        marker
+        + '\n            proguardFiles('
+        + 'getDefaultProguardFile("proguard-android-optimize.txt"), '
+        + '"proguard-rules.pro")',
+        1,
+    )
+    path.write_text(text, encoding="utf-8")
+    print("android_patch: proguard rules wired for R8 (PDFBox JP2)")
+
+
 def main() -> None:
     patch_signing()  # not cosmetic: failure must fail the build
+    patch_proguard()  # not cosmetic either: R8 fails without it
     for step in (patch_manifest, patch_application_id, patch_styles):
         try:
             step()
