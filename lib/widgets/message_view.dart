@@ -44,6 +44,51 @@ import 'tool_call_card.dart';
 import 'video_player_card.dart';
 
 /// Одно сообщение: пользовательское или ответ модели.
+/// L27: открытие внешней ссылки из текста ответа и чипов источников.
+/// Раньше у MarkdownBody не было onTapLink: ссылки рисовались
+/// подчёркнутыми, но тап никуда не вёл (живой тест Tedd).
+@visibleForTesting
+Future<void> Function(String url)? debugExternalUrlOpener;
+
+Future<void> openExternalUrl(String? href) async {
+  final url = (href ?? '').trim();
+  if (url.isEmpty) return;
+  final override = debugExternalUrlOpener;
+  if (override != null) {
+    await override(url);
+    return;
+  }
+  final uri = Uri.tryParse(url);
+  if (uri == null ||
+      (uri.scheme != 'http' &&
+          uri.scheme != 'https' &&
+          uri.scheme != 'mailto' &&
+          uri.scheme != 'tel')) {
+    return;
+  }
+  try {
+    await launchUrl(uri, mode: LaunchMode.externalApplication);
+  } catch (_) {}
+}
+
+/// L27: числовая цитата вида [3] без URL в тексте связывается с
+/// третьим источником из аннотаций провайдера, если он есть.
+/// Цитаты, уже являющиеся markdown-ссылками ([3](url)), не трогаем.
+@visibleForTesting
+String linkifyNumericCitations(String data, List<String> citationUrls) {
+  if (citationUrls.isEmpty) return data;
+  return data.replaceAllMapped(
+    RegExp(r'\[(\d{1,3})\](?![(\[:])'),
+    (m) {
+      final n = int.parse(m.group(1)!);
+      if (n < 1 || n > citationUrls.length) return m.group(0)!;
+      final url = citationUrls[n - 1].trim();
+      if (!url.startsWith('http')) return m.group(0)!;
+      return '[$n](<$url>)';
+    },
+  );
+}
+
 class MessageView extends StatelessWidget {
   final ChatMessage message;
   final bool streaming;
@@ -221,10 +266,12 @@ class MessageView extends StatelessWidget {
           ),
         );
       } else if (seg.text.trim().isNotEmpty) {
-        out.add(RichMarkdown(seg.text));
+        out.add(RichMarkdown(seg.text, citationUrls: _sourceUrls()));
       }
     }
-    return out.isEmpty ? <Widget>[RichMarkdown(content)] : out;
+    return out.isEmpty
+        ? <Widget>[RichMarkdown(content, citationUrls: _sourceUrls())]
+        : out;
   }
 
   /// Строка стоимости под ответом: мелкая серая подпись. Приоритет —
@@ -360,8 +407,10 @@ class MessageView extends StatelessWidget {
   /// «Источники · N», нажатие раскрывает ссылки чипами с хостом;
   /// тап по ссылке открывает её во внешнем браузере. Во время
   /// стриминга блок не показывается — источники приходят в конце.
-  List<Widget> _sourcesWidgets(Palette p) {
-    if (streaming) return const <Widget>[];
+  /// URL источников из аннотаций провайдера, без дублей, по порядку:
+  /// тот же порядок, что в чипах «Источники · N», на него ссылаются
+  /// числовые цитаты [1], [2]… в тексте ответа.
+  List<String> _sourceUrls() {
     final sources = <String>[];
     for (final part in message.parts) {
       if (part is TextPart) {
@@ -371,21 +420,19 @@ class MessageView extends StatelessWidget {
         }
       }
     }
+    return sources;
+  }
+
+  List<Widget> _sourcesWidgets(Palette p) {
+    if (streaming) return const <Widget>[];
+    final sources = _sourceUrls();
     if (sources.isEmpty) return const <Widget>[];
     return <Widget>[_SourcesBlock(sources: sources, p: p)];
   }
 
   /// Открывает ссылку-источник во внешнем браузере. Ошибки (нет
   /// браузера, битая ссылка) молча игнорируются.
-  static Future<void> _openSourceUrl(String url) async {
-    final uri = Uri.tryParse(url.trim());
-    if (uri == null || (uri.scheme != 'http' && uri.scheme != 'https')) {
-      return;
-    }
-    try {
-      await launchUrl(uri, mode: LaunchMode.externalApplication);
-    } catch (_) {}
-  }
+  static Future<void> _openSourceUrl(String url) => openExternalUrl(url);
 
   /// Части сообщения: изображение, видео (с воспроизведением),
   /// аудио (отдельная аудиокарточка без видеополотна), ожидающая
@@ -539,9 +586,33 @@ class _Reasoning extends StatelessWidget {
         collapsedIconColor: p.muted,
         expandedAlignment: Alignment.centerLeft,
         expandedCrossAxisAlignment: CrossAxisAlignment.start,
-        title: Text(
-          active ? 'Думает…' : 'Размышления',
-          style: TextStyle(color: p.muted, fontSize: 13),
+        title: Row(
+          children: [
+            Expanded(
+              child: Text(
+                active ? 'Думает…' : 'Размышления',
+                style: TextStyle(color: p.muted, fontSize: 13),
+              ),
+            ),
+            // L27: копирование всего текста размышлений (просьба Tedd).
+            IconButton(
+              key: const ValueKey('l27_reasoning_copy'),
+              visualDensity: VisualDensity.compact,
+              iconSize: 16,
+              color: p.muted,
+              tooltip: 'Скопировать размышления',
+              icon: const Icon(Icons.copy_rounded),
+              onPressed: () {
+                Clipboard.setData(ClipboardData(text: text));
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(
+                    content: Text('Размышления скопированы'),
+                    duration: Duration(seconds: 1),
+                  ),
+                );
+              },
+            ),
+          ],
         ),
         children: [
           Text(
@@ -562,7 +633,14 @@ class _Reasoning extends StatelessWidget {
 /// Markdown на всю ширину, с учётом выбранных шрифтов, темы и размера.
 class RichMarkdown extends StatelessWidget {
   final String data;
-  const RichMarkdown(this.data, {super.key});
+
+  /// URL источников для числовых цитат [1], [2]… (L27).
+  final List<String> citationUrls;
+  const RichMarkdown(
+    this.data, {
+    super.key,
+    this.citationUrls = const <String>[],
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -587,7 +665,11 @@ class RichMarkdown extends StatelessWidget {
           // F4-markdown: чиним «сломанные» пары `**` до разбора —
           // литеральные звёздочки не прорисовываются, а границы
           // жирного совпадают с маркерами (см. repairUnpairedEmphasis).
-          data: repairUnpairedEmphasis(data),
+          data: repairUnpairedEmphasis(
+            linkifyNumericCitations(data, citationUrls),
+          ),
+          // L27: без onTapLink ссылки в ответе были мёртвыми.
+          onTapLink: (text, href, title) => openExternalUrl(href),
           fitContent: false,
           styleSheet: _sheet(p, body, mono, size),
           builders: <String, MarkdownElementBuilder>{

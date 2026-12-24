@@ -1137,6 +1137,16 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   bool _userScrolledUp = false;
   Timer? _uiTimer;
 
+  /// L27: кнопка «Вниз» — аккуратная полупрозрачная пилюля внизу по
+  /// центру (просьба Tedd вместо большой коричневой плитки справа).
+  /// Показывается при прокрутке чата в любую сторону, пока
+  /// пользователь не у нижнего края, и прячется сама через
+  /// [_scrollBtnHideDelay] после последнего движения.
+  bool _scrollBtnVisible = false;
+  Timer? _scrollBtnTimer;
+  static const Duration _scrollBtnHideDelay =
+      Duration(milliseconds: 1400);
+
   /// Выбранная пропорция изображения/видео. Пустая строка — дефолт
   /// определит каталог модели; панель ввода сразу перезапишет
   /// выбранным значением из каталога.
@@ -1445,6 +1455,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     _activeModel.dispose();
     cancelRestoreSubscription();
     _uiTimer?.cancel();
+    _scrollBtnTimer?.cancel();
     _imageExecutor?.cancel();
     _chatService.cancel();
     _genService.cancel();
@@ -1673,6 +1684,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         if (!_userScrolledUp) {
           setState(() => _userScrolledUp = true);
         }
+        _pokeScrollButton();
       case ScrollDirection.reverse:
         if (_userScrolledUp &&
             _scroll.hasClients &&
@@ -1680,10 +1692,47 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                 _scroll.position.maxScrollExtent - 20) {
           setState(() => _userScrolledUp = false);
         }
+        _pokeScrollButton();
       case ScrollDirection.idle:
         break;
     }
     return false;
+  }
+
+  /// L27: непрерывная прокрутка пальцем (ScrollUpdateNotification с
+  /// dragDetails) держит кнопку «Вниз» видимой и отодвигает её
+  /// автоскрытие; программный автоскролл стриминга кнопку не будит.
+  bool _onScrollNotification(ScrollNotification notification) {
+    if (notification is UserScrollNotification) {
+      return _onUserScroll(notification);
+    }
+    if (notification is ScrollUpdateNotification &&
+        notification.dragDetails != null) {
+      _pokeScrollButton();
+    }
+    return false;
+  }
+
+  void _pokeScrollButton() {
+    if (!_scroll.hasClients) return;
+    final pos = _scroll.position;
+    if (pos.pixels >= pos.maxScrollExtent - 80) {
+      _hideScrollButton();
+      return;
+    }
+    if (!_scrollBtnVisible && mounted) {
+      setState(() => _scrollBtnVisible = true);
+    }
+    _scrollBtnTimer?.cancel();
+    _scrollBtnTimer = Timer(_scrollBtnHideDelay, _hideScrollButton);
+  }
+
+  void _hideScrollButton() {
+    _scrollBtnTimer?.cancel();
+    _scrollBtnTimer = null;
+    if (_scrollBtnVisible && mounted) {
+      setState(() => _scrollBtnVisible = false);
+    }
   }
 
   void _toEnd() {
@@ -4424,8 +4473,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
             onPointerUp: _up,
             onPointerCancel: _up,
             child: SelectionArea(
-              child: NotificationListener<UserScrollNotification>(
-                onNotification: _onUserScroll,
+              child: NotificationListener<ScrollNotification>(
+                onNotification: _onScrollNotification,
                 child: ListView.builder(
                   controller: _scroll,
                   physics: _pinching
@@ -4472,17 +4521,48 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
             ),
           ),
         ),
-        if (_userScrolledUp)
-          Positioned(
-            right: 16,
-            bottom: 20,
-            child: FloatingActionButton(
-              tooltip: 'Вниз',
-              heroTag: 'chat_scroll_to_bottom',
-              onPressed: _scrollToBottom,
-              child: const Icon(Icons.arrow_downward),
+        // L27: полупрозрачная пилюля внизу по центру; появляется при
+        // прокрутке не у нижнего края и прячется сама (см.
+        // _pokeScrollButton), текст большой плиткой не перекрывает.
+        Positioned(
+          left: 0,
+          right: 0,
+          bottom: 10,
+          child: Center(
+            child: IgnorePointer(
+              ignoring: !_scrollBtnVisible,
+              child: AnimatedOpacity(
+                key: const ValueKey('l27_scroll_to_bottom'),
+                opacity: _scrollBtnVisible ? 1 : 0,
+                duration: const Duration(milliseconds: 180),
+                child: Material(
+                  color: p.surface.withValues(alpha: 0.72),
+                  shape: StadiumBorder(
+                    side: BorderSide(
+                      color: p.accent.withValues(alpha: 0.45),
+                    ),
+                  ),
+                  elevation: 2,
+                  child: InkWell(
+                    customBorder: const StadiumBorder(),
+                    onTap: _scrollToBottom,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 6,
+                      ),
+                      child: Icon(
+                        Icons.arrow_downward_rounded,
+                        size: 18,
+                        color: p.accent,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
             ),
           ),
+        ),
       ],
     );
   }
@@ -4490,6 +4570,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   /// Кнопка «Вниз»: возвращает список к нижнему краю.
   void _scrollToBottom() {
     if (!_scroll.hasClients) return;
+    _hideScrollButton();
     setState(() {
       _atBottom = true;
       _userScrolledUp = false;

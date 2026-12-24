@@ -1069,8 +1069,9 @@ class ChatService {
   /// инструментов Polza. Общий лимит вызовов `max_tool_calls` живёт
   /// в теле запроса (документация gaidy/server-tools: по умолчанию
   /// 10, максимум 30), а `max_uses` — в parameters инструмента.
-  /// Исследованию (поиск + чтение) задаём 20 явно, чтобы чтения
-  /// страниц не съедали поиски из общего десятка.
+  /// Исследованию (поиск + чтение) задаём 15 явно: 10 поисков
+  /// (решение владельца) + до 5 чтений страниц, чтобы чтения
+  /// не съедали поиски из общего десятка.
   @visibleForTesting
   static Map<String, dynamic> serverToolBodyExtras({
     required String baseUrl,
@@ -1078,7 +1079,7 @@ class ChatService {
     bool suppressSearch = false,
   }) {
     if (_isPolza(baseUrl) && needsFetch && !suppressSearch) {
-      return <String, dynamic>{'max_tool_calls': 20};
+      return <String, dynamic>{'max_tool_calls': 15};
     }
     return const <String, dynamic>{};
   }
@@ -1182,14 +1183,18 @@ class ChatService {
             'parameters': <String, dynamic>{'max_uses': 10},
           });
           if (needsFetch) {
-            // Чтение первоисточников бесплатным polza:web_fetch;
-            // общий потолок — max_tool_calls: 20 в теле запроса
-            // (serverToolBodyExtras).
+            // Чтение первоисточников бесплатным polza:web_fetch.
+            // L27: лимит чтений урезан 10x20000 -> 5x8000 — аннотации
+            // научных баз уже дают первоисточники, страницы нужны для
+            // проверки ключевых утверждений, а не чтения десяти статей
+            // целиком (живой тест: 165897 токенов на исследовании).
+            // Общий потолок — max_tool_calls: 15 в теле запроса
+            // (serverToolBodyExtras). Лимит поиска 10 не тронут.
             out.add(<String, dynamic>{
               'type': 'polza:web_fetch',
               'parameters': <String, dynamic>{
-                'max_uses': 10,
-                'max_characters': 20000,
+                'max_uses': 5,
+                'max_characters': 8000,
               },
             });
           }
@@ -1609,8 +1614,8 @@ class ChatService {
         // L23-tools-fetch: общий лимит серверных инструментов Polza
         // живёт в теле запроса (документация gaidy/server-tools:
         // max_tool_calls, по умолчанию 10, максимум 30). Исследованию
-        // задаём 20 явно: 10 поисков + чтения страниц, чтобы fetch
-        // не съедал поиски из общего десятка.
+        // задаём 15 явно: 10 поисков + до 5 чтений страниц (L27),
+        // чтобы fetch не съедал поиски из общего десятка.
         ...serverToolBodyExtras(
           baseUrl: base,
           needsFetch: toolNeedsFetch,

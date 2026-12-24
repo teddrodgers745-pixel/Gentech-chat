@@ -3,7 +3,7 @@
 //   отменяет; набранный текст НЕ трогается, меняется placeholder.
 // - Скрипты Астры: честность при отсутствии данных.
 // - Выжимка: только web_fetch без поиска на обоих провайдерах.
-// - Исследование Polza: search + fetch и явный max_tool_calls: 20.
+// - Исследование Polza: search + fetch и явный max_tool_calls: 15.
 // - Непрочитанный файл (PDF) помечается модели и на плитке вложения.
 // - Экзамен/план многоходовые: чип после отправки сохраняется.
 
@@ -121,7 +121,7 @@ void main() {
     expect(none, isEmpty);
   });
 
-  test('L23-RESEARCH-POLZA: search + fetch и max_tool_calls 20', () {
+  test('L23-RESEARCH-POLZA: search + fetch и max_tool_calls 15', () {
     final tools = ChatService.builtinSearchTools(
       baseUrl: polza,
       model: 'test/model',
@@ -137,12 +137,16 @@ void main() {
     final searchParams =
         tools.first['parameters'] as Map<String, dynamic>;
     expect(searchParams['max_uses'], 10);
+    // L27: чтения страниц в исследовании урезаны 10x20000 -> 5x8000.
+    final fetchParams = tools.last['parameters'] as Map<String, dynamic>;
+    expect(fetchParams['max_uses'], 5);
+    expect(fetchParams['max_characters'], 8000);
     expect(
       ChatService.serverToolBodyExtras(
         baseUrl: polza,
         needsFetch: true,
       ),
-      {'max_tool_calls': 20},
+      {'max_tool_calls': 15},
     );
     // Обычный поиск без инструмента: лимита в теле нет, поведение прежнее.
     expect(
