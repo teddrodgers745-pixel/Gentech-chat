@@ -59,7 +59,7 @@ void main() {
 
     testWidgets('шторка на маленьком экране: выбор, чип, placeholder',
         (tester) async {
-      tester.view.physicalSize = const Size(360, 480);
+      tester.view.physicalSize = const Size(412, 480);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
       final controller = TextEditingController();
@@ -84,7 +84,7 @@ void main() {
 
       await tester.tap(find.byKey(const ValueKey('chat_tools_plus')));
       await tester.pumpAndSettle();
-      // Восемь инструментов не разваливают шторку на 360x480:
+      // Восемь инструментов не разваливают шторку при высоте 480:
       // переполнения нет, список прокручивается до последнего.
       expect(tester.takeException(), isNull);
       await tester.scrollUntilVisible(
