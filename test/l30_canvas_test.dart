@@ -320,7 +320,7 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('canvas_accept')));
       await tester.pumpAndSettle();
       expect(env.doc.text, contains('ЖЁСТКИЙ ФРАГМЕНТ'));
-      expect(env.doc.versions.last.origin, 'Модель: жёстче');
+      expect(env.doc.versions.last.origin, 'Правка: жёстче');
       expect(controller.text, contains('ЖЁСТКИЙ ФРАГМЕНТ'));
     });
 

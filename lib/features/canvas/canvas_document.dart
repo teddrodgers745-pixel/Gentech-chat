@@ -333,7 +333,7 @@ class CanvasVersion {
   final DateTime createdAt;
 
   /// Откуда версия: 'Исходный ответ', 'Ручная правка',
-  /// 'Модель: <инструкция>', 'Откат к версии от …'.
+  /// 'Правка: <инструкция>', 'Откат к версии от …'.
   final String origin;
 
   const CanvasVersion({

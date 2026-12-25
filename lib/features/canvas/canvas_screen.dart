@@ -211,7 +211,7 @@ class _CanvasScreenState extends State<CanvasScreen> {
               child: Column(
                 children: [
                   Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                    padding: const EdgeInsets.fromLTRB(12, 2, 12, 6),
                     child: Row(
                       children: [
                         SegmentedButton<_CanvasMode>(
@@ -310,7 +310,7 @@ class _CanvasScreenState extends State<CanvasScreen> {
   Widget _buildEditor(Palette p) {
     final mono = _doc.type != CanvasDocType.markdown;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+      padding: const EdgeInsets.fromLTRB(10, 2, 10, 6),
       child: TextField(
         key: const ValueKey('canvas_editor'),
         controller: _controller,
@@ -339,7 +339,7 @@ class _CanvasScreenState extends State<CanvasScreen> {
             borderRadius: BorderRadius.circular(14),
             borderSide: BorderSide(color: p.accent),
           ),
-          contentPadding: const EdgeInsets.all(14),
+          contentPadding: const EdgeInsets.all(12),
         ),
       ),
     );
@@ -348,7 +348,7 @@ class _CanvasScreenState extends State<CanvasScreen> {
   Widget _buildModelBar(Palette p) {
     final runner = widget.editRunner;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+      padding: const EdgeInsets.fromLTRB(10, 2, 10, 8),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
@@ -360,16 +360,16 @@ class _CanvasScreenState extends State<CanvasScreen> {
               final hasFragment = sel.isValid && !sel.isCollapsed;
               return Text(
                 runner == null
-                    ? 'Модель недоступна: нет подключения.'
+                    ? 'Переписать не получится: нет подключения.'
                     : hasFragment
-                        ? 'Модель перепишет выделенный фрагмент '
+                        ? 'Перепишется выделенный фрагмент '
                             '(${sel.end - sel.start} симв.).'
-                        : 'Без выделения модель перепишет весь документ.',
-                style: TextStyle(fontSize: 12, color: p.muted),
+                        : 'Без выделения перепишется весь документ.',
+                style: TextStyle(fontSize: 11.5, color: p.muted),
               );
             },
           ),
-          const SizedBox(height: 6),
+          const SizedBox(height: 4),
           Row(
             children: [
               Expanded(
@@ -380,7 +380,7 @@ class _CanvasScreenState extends State<CanvasScreen> {
                   textInputAction: TextInputAction.send,
                   onSubmitted: (_) => _runModelEdit(),
                   decoration: InputDecoration(
-                    hintText: 'Инструкция: короче и жёстче…',
+                    hintText: 'Что изменить? короче…',
                     filled: true,
                     fillColor: p.surface,
                     isDense: true,
@@ -397,7 +397,7 @@ class _CanvasScreenState extends State<CanvasScreen> {
                       borderSide: BorderSide(color: p.accent),
                     ),
                     contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 16, vertical: 12),
+                        horizontal: 16, vertical: 10),
                   ),
                 ),
               ),
@@ -406,7 +406,7 @@ class _CanvasScreenState extends State<CanvasScreen> {
                 key: const ValueKey('canvas_model_button'),
                 onPressed: _busy || runner == null ? null : _runModelEdit,
                 icon: const Icon(Icons.auto_awesome_rounded, size: 17),
-                label: const Text('Моделью'),
+                label: const Text('Переписать'),
               ),
             ],
           ),
@@ -420,7 +420,7 @@ class _CanvasScreenState extends State<CanvasScreen> {
     final instruction = _instruction.text.trim();
     if (runner == null || _busy) return;
     if (instruction.isEmpty) {
-      _snack('Напишите инструкцию для модели.');
+      _snack('Напишите, что изменить.');
       return;
     }
     // Снимок состояния на момент запроса: пока модель думает,
@@ -448,7 +448,7 @@ class _CanvasScreenState extends State<CanvasScreen> {
     } catch (e) {
       if (mounted) {
         setState(() => _busy = false);
-        _snack('Модель не смогла выполнить правку: $e');
+        _snack('Модель не смогла переписать: $e');
       }
       return;
     }
@@ -477,6 +477,7 @@ class _CanvasScreenState extends State<CanvasScreen> {
     final p = settings.palette;
     final before = request.fragment ?? baseText;
     final diff = canvasLineDiff(before, outcome.text);
+    final bottomInset = MediaQuery.viewPaddingOf(context).bottom;
     final accepted = await showModalBottomSheet<bool>(
       context: context,
       isScrollControlled: true,
@@ -506,17 +507,16 @@ class _CanvasScreenState extends State<CanvasScreen> {
           );
         }
 
-        return SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(20, 16, 20, 16),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  request.isFragment
-                      ? 'Правка фрагмента моделью'
-                      : 'Правка документа моделью',
+        return Padding(
+          padding: EdgeInsets.fromLTRB(20, 16, 20, 16 + bottomInset),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                request.isFragment
+                    ? 'Переписанный фрагмент'
+                    : 'Переписанный документ',
                   style: TextStyle(
                     fontSize: 16,
                     fontWeight: FontWeight.w600,
@@ -570,9 +570,8 @@ class _CanvasScreenState extends State<CanvasScreen> {
                       ),
                     ),
                   ],
-                ),
-              ],
-            ),
+              ),
+            ],
           ),
         );
       },
@@ -608,7 +607,7 @@ class _CanvasScreenState extends State<CanvasScreen> {
       await widget.store.appendVersion(
         _doc,
         text: newText,
-        origin: 'Модель: ${request.instruction}',
+        origin: 'Правка: ${request.instruction}',
       );
     } on CanvasTooLargeException catch (e) {
       _snack(e.toString());
@@ -635,6 +634,7 @@ class _CanvasScreenState extends State<CanvasScreen> {
   }
 
   void _showVersions(Palette p) {
+    final bottomInset = MediaQuery.viewPaddingOf(context).bottom;
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -644,9 +644,8 @@ class _CanvasScreenState extends State<CanvasScreen> {
       ),
       builder: (ctx) {
         final versions = _doc.versions;
-        return SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(20, 16, 20, 16),
+        return Padding(
+          padding: EdgeInsets.fromLTRB(20, 16, 20, 16 + bottomInset),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -662,6 +661,7 @@ class _CanvasScreenState extends State<CanvasScreen> {
                 const SizedBox(height: 8),
                 Flexible(
                   child: ListView.builder(
+                    key: const ValueKey('canvas_versions_list'),
                     shrinkWrap: true,
                     itemCount: versions.length,
                     itemBuilder: (_, i) {
@@ -686,6 +686,7 @@ class _CanvasScreenState extends State<CanvasScreen> {
                           mainAxisSize: MainAxisSize.min,
                           children: [
                             IconButton(
+                              key: ValueKey('canvas_version_preview_$index'),
                               tooltip: 'Посмотреть',
                               icon: const Icon(Icons.visibility_rounded,
                                   size: 18),
@@ -693,6 +694,7 @@ class _CanvasScreenState extends State<CanvasScreen> {
                             ),
                             if (!isCurrent)
                               IconButton(
+                                key: ValueKey('canvas_rollback_$index'),
                                 tooltip: 'Откатить к этой версии',
                                 icon: const Icon(Icons.restore_rounded,
                                     size: 18),
@@ -715,9 +717,8 @@ class _CanvasScreenState extends State<CanvasScreen> {
                       );
                     },
                   ),
-                ),
-              ],
-            ),
+              ),
+            ],
           ),
         );
       },
