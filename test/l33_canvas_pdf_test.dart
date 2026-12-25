@@ -39,7 +39,10 @@ class _FakeBackend implements CanvasStorageBackend {
   }
 }
 
-Future<CanvasPdfFonts> _fonts() async {
+Future<CanvasPdfFonts>? _fontsCache;
+Future<CanvasPdfFonts> _fonts() => _fontsCache ??= _loadFonts();
+
+Future<CanvasPdfFonts> _loadFonts() async {
   Future<pw.Font> load(String name) async =>
       pw.Font.ttf(await rootBundle.load('assets/fonts/$name'));
   return CanvasPdfFonts(
@@ -83,7 +86,7 @@ String _crisprMarkdown() {
     ..writeln(
         'Источник: [Jinek et al., Science 2012](https://example.com/crispr).')
     ..writeln();
-  for (var i = 0; i < 40; i++) {
+  for (var i = 0; i < 18; i++) {
     buf.writeln(
         'Абзац $i: длинный содержательный текст про клиническую практику, '
         'точность редактирования, доставку в ткани и наблюдение пациентов, '

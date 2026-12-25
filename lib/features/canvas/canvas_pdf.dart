@@ -199,7 +199,7 @@ Future<Uint8List> buildCanvasPdf({
     pw.MultiPage(
       pageFormat: PdfPageFormat.a4,
       margin: const pw.EdgeInsets.fromLTRB(48, 44, 48, 48),
-      maxPages: 300,
+      maxPages: 120,
       theme: pw.ThemeData.withFont(
         base: fonts.regular,
         bold: fonts.bold,
@@ -228,16 +228,20 @@ List<pw.Widget> _keepHeadingsWithNext(List<pw.Widget> blocks) {
   final out = <pw.Widget>[];
   for (var i = 0; i < blocks.length; i++) {
     final b = blocks[i];
-    if (b is _HeadingBlock && i + 1 < blocks.length) {
+    if (b is _HeadingBlock &&
+        i + 1 < blocks.length &&
+        blocks[i + 1] is _ParagraphBlock) {
       out.add(pw.Inseparable(
         canSpan: true,
         child: pw.Column(
           crossAxisAlignment: pw.CrossAxisAlignment.start,
-          children: [b.child, blocks[i + 1]],
+          children: [b.child, (blocks[i + 1] as _ParagraphBlock).child],
         ),
       ));
       i++;
     } else if (b is _HeadingBlock) {
+      out.add(b.child);
+    } else if (b is _ParagraphBlock) {
       out.add(b.child);
     } else {
       out.add(b);
@@ -249,6 +253,14 @@ List<pw.Widget> _keepHeadingsWithNext(List<pw.Widget> blocks) {
 class _HeadingBlock extends pw.StatelessWidget {
   final pw.Widget child;
   _HeadingBlock(this.child);
+
+  @override
+  pw.Widget build(pw.Context context) => child;
+}
+
+class _ParagraphBlock extends pw.StatelessWidget {
+  final pw.Widget child;
+  _ParagraphBlock(this.child);
 
   @override
   pw.Widget build(pw.Context context) => child;
@@ -352,12 +364,12 @@ List<pw.Widget> _renderBlock(_Styles styles, md.Node node) {
 }
 
 pw.Widget _paragraph(_Styles styles, List<pw.InlineSpan> spans) {
-  return pw.Padding(
+  return _ParagraphBlock(pw.Padding(
     padding: const pw.EdgeInsets.only(bottom: 7),
     child: pw.RichText(
       text: pw.TextSpan(children: spans, style: styles.body),
     ),
-  );
+  ));
 }
 
 pw.Widget _list(_Styles styles, md.Element el, {required int depth}) {
@@ -434,7 +446,7 @@ pw.Widget _codeBlock(_Styles styles, String code) {
   // Код режем на куски по ~42 строки: один Container на весь
   // длинный код не умеет переноситься между страницами MultiPage
   // и вешает вёрстку, куски переносятся как обычные блоки.
-  const chunkLines = 42;
+  const chunkLines = 30;
   final chunks = <pw.Widget>[];
   for (var start = 0; start < lines.length; start += chunkLines) {
     final end = start + chunkLines > lines.length
