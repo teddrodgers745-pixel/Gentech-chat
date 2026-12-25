@@ -97,6 +97,21 @@ String canvasTitleFor(CanvasDocType type, String language, String text,
     }
     return 'HTML-документ';
   }
+  // L41: заголовок документа — первый H1, даже если перед ним
+  // служебная преамбула модели («Готовый файл приложить не
+  // могу…»): она не должна становиться заголовком и именем
+  // файла (живой файл Tedd gotovyy-fayl-ya-prilozhit-ne-mogu…).
+  if (type == CanvasDocType.markdown) {
+    var scanned = 0;
+    for (final raw in text.split('\n')) {
+      if (++scanned > 40) break;
+      final line = raw.trim();
+      if (line.startsWith('# ') || line == '#') {
+        final v = clean(line);
+        if (v.isNotEmpty) return v;
+      }
+    }
+  }
   for (final raw in text.split('\n')) {
     final line = raw.trim();
     if (line.isEmpty) continue;
@@ -118,6 +133,44 @@ String canvasTitleFor(CanvasDocType type, String language, String text,
     if (v.isNotEmpty) return v;
   }
   return _typeName(type, language);
+}
+
+/// L41: срезает явную служебную преамбулу модели про
+/// невозможность приложить файл («Готовый файл я приложить не
+/// могу, поэтому ниже — текст… скопируйте в Word/Google Docs и
+/// сохраните как PDF») в начале ответа: в документ, карточку и
+/// имя файла она не попадает (живой PDF Tedd 2026-12-26).
+/// Срезается только первый абзац и только при явных маркерах
+/// мета-отказа; обычный текст не калечится, при сомнении
+/// возвращается исходный текст.
+String stripModelFilePreamble(String content) {
+  final raw = content.trimLeft();
+  // Первый абзац: до пустой строки; без пустой строки преамбула
+  // от документа не отделена — не рискуем.
+  final split = raw.indexOf(RegExp(r'\n\s*\n'));
+  if (split <= 0) return content;
+  final head = raw.substring(0, split).trim();
+  if (head.length > 600 || head.startsWith('#')) return content;
+  final low = head.toLowerCase();
+  final refusal = low.contains('приложить не могу') ||
+      low.contains('прикрепить не могу') ||
+      low.contains('не могу приложить') ||
+      low.contains('не могу прикрепить') ||
+      low.contains('не могу создать файл') ||
+      low.contains('не могу сгенерировать файл') ||
+      (low.contains('готовый файл') && low.contains('не могу'));
+  if (!refusal) return content;
+  final meta = low.contains('скопируйте') ||
+      low.contains('сохраните как') ||
+      low.contains('ниже — текст') ||
+      low.contains('ниже - текст') ||
+      low.contains('ниже текст') ||
+      low.contains('word') ||
+      low.contains('google docs') ||
+      low.contains('markdown-редактор');
+  if (!meta) return content;
+  final rest = raw.substring(split).trimLeft();
+  return rest.isEmpty ? content : rest;
 }
 
 /// Определяет, можно ли открыть ответ в Canvas и что именно станет
@@ -218,11 +271,12 @@ CanvasCandidate? canvasCandidateFor(String content, {bool force = false}) {
   }
 
   if (force || raw.length >= kCanvasMinChars) {
+    final text = stripModelFilePreamble(raw);
     return CanvasCandidate(
       type: CanvasDocType.markdown,
       language: '',
-      text: raw,
-      title: canvasTitleFor(CanvasDocType.markdown, '', raw),
+      text: text,
+      title: canvasTitleFor(CanvasDocType.markdown, '', text),
     );
   }
   return null;

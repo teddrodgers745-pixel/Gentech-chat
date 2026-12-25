@@ -246,6 +246,7 @@ class _CanvasScreenState extends State<CanvasScreen> {
           canvasExportFormatLabel(format, _doc.type, _doc.language),
       onFormatChanged: (format) => _exportFormat = format,
       keyPrefix: 'canvas',
+      menuWidth: 224,
       shareKey: 'canvas_export_share',
       saveKey: 'canvas_export_save',
     );
@@ -1000,7 +1001,8 @@ class _CanvasScreenState extends State<CanvasScreen> {
                             ? null
                             : () => Navigator.of(ctx)
                                 .pop(Set<int>.of(chosen)),
-                        child: const Text('Принять выбранные'),
+                        child: Text('Принять · ${chosen.length}',
+                            maxLines: 1, softWrap: false),
                       ),
                     ),
                   ],

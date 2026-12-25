@@ -1,8 +1,9 @@
 // Copyright (c) 2026 Minkail. All rights reserved.
 
 // L40 большой срез (Tedd, 2026-12-26): несколько фрагментов
-// Canvas одной инструкцией, PDF-качество (оглавление, закладки,
-// DOI-ссылки, метаданные, slug имени), просмотрщик (миниатюры,
+// Canvas одной инструкцией, PDF-качество (закладки, DOI-ссылки,
+// метаданные, slug имени; L41: видимое оглавление убрано по
+// живому тесту, вид первого варианта), просмотрщик (миниатюры,
 // поиск по тексту, запоминание страницы, ссылки-аннотации).
 // Меню у правой стенки и стрелки чата покрыты обновлёнными
 // l35/l36/l27.
@@ -192,7 +193,7 @@ void main() {
   });
 
   group('L40-PDF: качество', () {
-    test('длинный документ: оглавление, закладки, DOI, метаданные целые',
+    test('длинный документ: без видимого оглавления, закладки и DOI есть',
         timeout: const Timeout(Duration(seconds: 120)), () async {
       final bytes = await buildCanvasPdf(
         title: 'CRISPR сегодня: от лаборатории к клиническо…',
@@ -204,8 +205,8 @@ void main() {
       final raw = latin1.decode(bytes, allowInvalid: true);
       expect(raw.startsWith('%PDF-'), isTrue);
       final pages = RegExp(r'/Type\s*/Page(?![a-zA-Z])').allMatches(raw).length;
-      expect(pages, greaterThanOrEqualTo(5),
-          reason: 'длинный документ с оглавлением, страниц=$pages');
+      expect(pages, greaterThanOrEqualTo(4),
+          reason: 'длинный документ, страниц=$pages');
       // Ссылки-аннотации: DOI и обычный URL кликабельны.
       expect(raw, contains('/URI'));
       expect(raw, contains('doi.org/10.1126/science.1225829'));
@@ -220,16 +221,18 @@ void main() {
       // в ASCII-виде и наличие /Title.
       expect(raw, contains('/Title'));
       expect(raw, contains('/Author'));
-      // Наш разбор ссылок видит аннотации сгенерированного PDF:
-      // внешние DOI/URL и внутренние переходы оглавления.
+      // L41: видимого оглавления в документе нет (оно резало
+      // раздел и оставляло белую полстраницы) — внутренних
+      // link-аннотаций нет, переходы по страницам дают закладки
+      // outline выше. Внешние DOI/URL аннотациями остаются.
       final links = parsePdfLinkAnnotations(bytes);
       expect(links.where((l) => (l.uri ?? '').contains('doi.org')),
           isNotEmpty);
-      expect(links.where((l) => l.destPage != null), isNotEmpty,
-          reason: 'оглавление кликабельно внутри просмотрщика');
+      expect(links.where((l) => l.destPage != null), isEmpty,
+          reason: 'видимого оглавления нет, переходы — закладки');
     });
 
-    test('короткий документ: без оглавления, одна-две страницы',
+    test('короткий документ: одна-две страницы, без внутренних ссылок',
         timeout: const Timeout(Duration(seconds: 60)), () async {
       final bytes = await buildCanvasPdf(
         title: 'Короткая заметка',

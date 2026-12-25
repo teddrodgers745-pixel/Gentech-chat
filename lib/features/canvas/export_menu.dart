@@ -37,6 +37,9 @@ Future<String?> showExportDropdownMenu(
   required ValueChanged<String> onFormatChanged,
   required String keyPrefix,
   bool includeOpenCanvas = false,
+  // L41 (Tedd): в Canvas меню ещё уже и вертикальнее (224dp),
+  // в просмотрщике форма «отлично» и не меняется (252dp).
+  double menuWidth = 252,
   String? shareKey,
   String? saveKey,
 }) {
@@ -80,7 +83,7 @@ Future<String?> showExportDropdownMenu(
       // к правой стенке (L40): около 252dp за счёт левого края,
       // меню выглядит более вертикально; название формата
       // целиком, без обрезки («Markdown» влезает).
-      final width = math.min(252.0, screen.width - right - 8);
+      final width = math.min(menuWidth, screen.width - right - 8);
       return Stack(
         children: [
           Positioned(
