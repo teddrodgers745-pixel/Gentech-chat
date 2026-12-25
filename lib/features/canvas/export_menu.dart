@@ -51,7 +51,9 @@ Future<String?> showExportDropdownMenu(
       final rect =
           box.localToGlobal(Offset.zero, ancestor: overlay) & box.size;
       top = rect.bottom + 2;
-      right = (overlay.size.width - rect.right).clamp(8.0, 64.0);
+      // L40 (Tedd): меню вплотную к правой стенке, минимальный
+      // отступ, а не как раньше чуть отходя от края.
+      right = (overlay.size.width - rect.right).clamp(4.0, 8.0);
     }
   }
   var selected = selectedFormat;
@@ -74,10 +76,11 @@ Future<String?> showExportDropdownMenu(
     },
     pageBuilder: (ctx, animation, secondaryAnimation) {
       final screen = MediaQuery.sizeOf(ctx);
-      // Как старое popup-меню со скрина Tedd: широкое тёмное
-      // меню под иконкой справа сверху (на телефоне около
-      // 300dp), название формата целиком, без обрезки.
-      final width = math.min(300.0, screen.width - right - 8);
+      // Как старое popup-меню со скрина Tedd, но уже и вплотную
+      // к правой стенке (L40): около 252dp за счёт левого края,
+      // меню выглядит более вертикально; название формата
+      // целиком, без обрезки («Markdown» влезает).
+      final width = math.min(252.0, screen.width - right - 8);
       return Stack(
         children: [
           Positioned(

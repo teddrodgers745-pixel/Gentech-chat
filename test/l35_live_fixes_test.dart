@@ -242,7 +242,9 @@ void main() {
       expect(tester.getRect(menu).right, greaterThan(300));
       // L39: узкое меню старого popup, всё вертикально:
       // строка формата выше «Поделиться», та выше «Сохранить».
-      expect(tester.getRect(menu).width, lessThanOrEqualTo(300));
+      expect(tester.getRect(menu).width, lessThanOrEqualTo(252));
+    // L40: правый край вплотную к правой стенке экрана.
+    expect(tester.getRect(menu).right, greaterThan(800 - 16));
       final formatRowRect =
           tester.getRect(find.byKey(const ValueKey('canvas_format_row')));
       final shareRect =

@@ -275,7 +275,9 @@ void main() {
     // L39: компактное меню как старое popup, всё вертикально:
     // подпись «Формат», под ней название текущего формата,
     // список выбора закрыт, чипов нет.
-    expect(tester.getRect(menu).width, lessThanOrEqualTo(300));
+    expect(tester.getRect(menu).width, lessThanOrEqualTo(252));
+    // L40: правый край вплотную к правой стенке экрана.
+    expect(tester.getRect(menu).right, greaterThan(800 - 16));
     expect(tester.getRect(menu).height, lessThan(230));
     expect(find.text('Формат'), findsOneWidget);
     expect(find.byKey(const ValueKey('file_viewer_format_row')),
