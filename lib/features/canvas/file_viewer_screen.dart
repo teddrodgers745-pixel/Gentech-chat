@@ -695,9 +695,10 @@ class _PdfPagesViewState extends State<_PdfPagesView>
   double _renderScale = 1;
   Timer? _renderTimer;
 
-  // Сырые указатели Listener: щипок считаем сами по двум
-  // пальцам, двойной тап — по времени и месту. GestureDetector
-  // с onScale воровал бы одно-пальцевую прокрутку у списка.
+  // Щипок считаем сами по двум указателям Listener;
+  // GestureDetector с onScale воровал бы одно-пальцевую
+  // прокрутку у списка. Двойной тап — отдельным
+  // распознавателем GestureDetector поверх скроллов.
   final Map<int, Offset> _pointers = <int, Offset>{};
   bool _pinching = false;
   double _pinchStartDistance = 1;
@@ -705,9 +706,7 @@ class _PdfPagesViewState extends State<_PdfPagesView>
   Offset _pinchStartFocal = Offset.zero;
   double _pinchStartH = 0;
   double _pinchStartV = 0;
-  Offset? _downPosition;
-  Offset? _lastTapPosition;
-  Duration? _lastTapTime;
+  Offset _doubleTapFocal = Offset.zero;
 
   late final AnimationController _anim = AnimationController(
     vsync: this,
@@ -876,28 +875,11 @@ class _PdfPagesViewState extends State<_PdfPagesView>
       _pinchStartFocal = (pts[0] + pts[1]) / 2;
       _pinchStartH = _hScroll.hasClients ? _hScroll.offset : 0;
       _pinchStartV = _vScroll.hasClients ? _vScroll.offset : 0;
-      _downPosition = null;
-      _lastTapPosition = null;
-      _lastTapTime = null;
       // На время щипка скроллы заморожены: масштаб ведём сами,
       // иначе список уезжает под пальцами в другую сторону.
       setState(() {});
       return;
     }
-    if (_pointers.length > 2) return;
-    _downPosition = event.localPosition;
-    final lastPos = _lastTapPosition;
-    final lastTime = _lastTapTime;
-    _lastTapPosition = null;
-    _lastTapTime = null;
-    if (lastPos == null || lastTime == null) return;
-    final delta = event.timeStamp - lastTime;
-    if (delta < const Duration(milliseconds: 40) ||
-        delta > const Duration(milliseconds: 300)) {
-      return;
-    }
-    if ((event.localPosition - lastPos).distance > 100) return;
-    _doubleTapZoom(event.localPosition);
   }
 
   void _onPointerMove(PointerMoveEvent event) {
@@ -920,19 +902,12 @@ class _PdfPagesViewState extends State<_PdfPagesView>
   }
 
   void _onPointerUp(PointerUpEvent event) {
-    final wasPinching = _pinching;
     _pointers.remove(event.pointer);
     if (_pointers.length < 2 && _pinching) {
       _pinching = false;
       _scheduleRenderScale();
       if (mounted) setState(() {});
     }
-    if (wasPinching || _pointers.isNotEmpty) return;
-    final down = _downPosition;
-    _downPosition = null;
-    if (down == null || (event.localPosition - down).distance > 18) return;
-    _lastTapPosition = event.localPosition;
-    _lastTapTime = event.timeStamp;
   }
 
   void _onPointerCancel(PointerCancelEvent event) {
@@ -942,7 +917,6 @@ class _PdfPagesViewState extends State<_PdfPagesView>
       _scheduleRenderScale();
       if (mounted) setState(() {});
     }
-    _downPosition = null;
   }
 
   void _doubleTapZoom(Offset focal) {
@@ -1115,14 +1089,18 @@ class _PdfPagesViewState extends State<_PdfPagesView>
             final frozen = _pinching;
             return Stack(
               children: [
-                Listener(
+                GestureDetector(
                   key: const ValueKey('file_viewer_pdf_zoom'),
                   behavior: HitTestBehavior.translucent,
-                  onPointerDown: _onPointerDown,
-                  onPointerMove: _onPointerMove,
-                  onPointerUp: _onPointerUp,
-                  onPointerCancel: _onPointerCancel,
-                  child: SingleChildScrollView(
+                  onDoubleTapDown: (details) =>
+                      _doubleTapFocal = details.localPosition,
+                  onDoubleTap: () => _doubleTapZoom(_doubleTapFocal),
+                  child: Listener(
+                    onPointerDown: _onPointerDown,
+                    onPointerMove: _onPointerMove,
+                    onPointerUp: _onPointerUp,
+                    onPointerCancel: _onPointerCancel,
+                    child: SingleChildScrollView(
                     controller: _hScroll,
                     scrollDirection: Axis.horizontal,
                     physics: frozen || _scale <= 1.01
@@ -1143,6 +1121,7 @@ class _PdfPagesViewState extends State<_PdfPagesView>
                         itemCount: count,
                         itemBuilder: (context, page) =>
                             _page(p, page, renderWidth),
+                        ),
                       ),
                     ),
                   ),
