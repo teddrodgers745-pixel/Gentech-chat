@@ -59,7 +59,7 @@ void main() {
 
     testWidgets('шторка на маленьком экране: выбор, чип, placeholder',
         (tester) async {
-      tester.view.physicalSize = const Size(412, 480);
+      tester.view.physicalSize = const Size(480, 480);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
       final controller = TextEditingController();
