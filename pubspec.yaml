@@ -74,6 +74,11 @@ dependencies:
 
 dependency_overrides:
   record_linux: ^1.0.0
+  # image 4.11 использует ZLibDecoder.decodeLazy, которого нет в
+  # archive 4.0.9: компиляция тестов, тянущих pdf->image, падала
+  # на каждом файле (CI 985-990 выглядели как зависание).
+  # 4.2.0 — версия, под которую писалось сжатие вложений.
+  image: 4.2.0
 
 dev_dependencies:
   flutter_test:
