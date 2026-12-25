@@ -431,26 +431,41 @@ pw.Widget _codeBlock(_Styles styles, String code) {
   while (lines.isNotEmpty && lines.last.trim().isEmpty) {
     lines.removeLast();
   }
-  return pw.Container(
-    width: double.infinity,
-    margin: const pw.EdgeInsets.only(bottom: 9),
-    padding: const pw.EdgeInsets.all(9),
-    decoration: pw.BoxDecoration(
-      color: _codeBg,
-      borderRadius: pw.BorderRadius.circular(6),
-    ),
-    child: pw.Column(
-      crossAxisAlignment: pw.CrossAxisAlignment.start,
-      children: [
-        for (final line in lines)
-          pw.Text(
-            line.isEmpty
-                ? ' '
-                : line.replaceAll(' ', '\u00A0'),
-            style: styles.code,
-          ),
-      ],
-    ),
+  // Код режем на куски по ~42 строки: один Container на весь
+  // длинный код не умеет переноситься между страницами MultiPage
+  // и вешает вёрстку, куски переносятся как обычные блоки.
+  const chunkLines = 42;
+  final chunks = <pw.Widget>[];
+  for (var start = 0; start < lines.length; start += chunkLines) {
+    final end = start + chunkLines > lines.length
+        ? lines.length
+        : start + chunkLines;
+    chunks.add(
+      pw.Container(
+        width: double.infinity,
+        margin: pw.EdgeInsets.only(bottom: end == lines.length ? 9 : 2),
+        padding: const pw.EdgeInsets.all(9),
+        decoration: pw.BoxDecoration(
+          color: _codeBg,
+          borderRadius: pw.BorderRadius.circular(6),
+        ),
+        child: pw.Column(
+          crossAxisAlignment: pw.CrossAxisAlignment.start,
+          children: [
+            for (final line in lines.sublist(start, end))
+              pw.Text(
+                line.isEmpty ? ' ' : line.replaceAll(' ', '\u00A0'),
+                style: styles.code,
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+  if (chunks.isEmpty) return pw.SizedBox();
+  return pw.Column(
+    crossAxisAlignment: pw.CrossAxisAlignment.start,
+    children: chunks,
   );
 }
 
