@@ -43,8 +43,11 @@ Future<CanvasPdfFonts>? _fontsCache;
 Future<CanvasPdfFonts> _fonts() => _fontsCache ??= _loadFonts();
 
 Future<CanvasPdfFonts> _loadFonts() async {
-  Future<pw.Font> load(String name) async =>
-      pw.Font.ttf(await rootBundle.load('assets/fonts/$name'));
+  // Шрифты файлами из репозитория: rootBundle в plain test() в CI
+  // зависал на канале ассетов; генерация локально быстрая. В
+  // приложении шрифты грузит loadCanvasPdfFonts через rootBundle.
+  Future<pw.Font> load(String name) async => pw.Font.ttf(
+      ByteData.sublistView(await File('assets/fonts/$name').readAsBytes()));
   return CanvasPdfFonts(
     regular: await load('NotoSerif-Regular.ttf'),
     bold: await load('NotoSerif-Bold.ttf'),
