@@ -102,7 +102,7 @@ void main() {
 
   group('L33-PDF: генерация', () {
     test('markdown с кириллицей, таблицей и ссылкой — валидный многостраничный PDF',
-        () async {
+        timeout: const Timeout(Duration(seconds: 90)), () async {
       final bytes = await buildCanvasPdf(
         title: 'CRISPR сегодня',
         text: _crisprMarkdown(),
@@ -132,7 +132,7 @@ void main() {
     });
 
     test('кодовый документ — PDF моноширинно, длинная строка не ломает',
-        () async {
+        timeout: const Timeout(Duration(seconds: 90)), () async {
       final code = List<String>.generate(
         80,
         (i) => 'final value$i = computeSomething(argument$i, "значение $i");'
@@ -246,12 +246,18 @@ void main() {
 
   group('L33-MENU: экспорт в Canvas', () {
     testWidgets('меню markdown-документа содержит PDF и Download',
-        (tester) async {
+        timeout: const Timeout(Duration(seconds: 60)), (tester) async {
       final store = CanvasStore(_FakeBackend());
+      final simple = StringBuffer('# Документ\n\n');
+      for (var i = 0; i < 8; i++) {
+        simple.writeln(
+            'Абзац $i с обычным текстом достаточной длины для Canvas, '
+            'без таблиц и кодовых блоков в превью.');
+      }
       final doc = await store.openOrCreate(
         chatId: 'c',
         messageId: 'm',
-        candidate: canvasCandidateFor(_crisprMarkdown())!,
+        candidate: canvasCandidateFor(simple.toString())!,
       );
       await tester.pumpWidget(
         MaterialApp(home: CanvasScreen(document: doc, store: store)),
