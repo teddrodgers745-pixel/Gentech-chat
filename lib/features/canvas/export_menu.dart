@@ -51,7 +51,7 @@ Future<String?> showExportDropdownMenu(
     barrierLabel: 'Закрыть меню экспорта',
     barrierColor: Colors.black.withValues(alpha: 0.18),
     transitionDuration: const Duration(milliseconds: 140),
-    transitionBuilder: (ctx, animation, _, child) {
+    transitionBuilder: (ctx, animation, secondaryAnimation, child) {
       return FadeTransition(
         opacity: animation,
         child: ScaleTransition(
@@ -61,7 +61,7 @@ Future<String?> showExportDropdownMenu(
         ),
       );
     },
-    pageBuilder: (ctx, _, _) {
+    pageBuilder: (ctx, animation, secondaryAnimation) {
       final screen = MediaQuery.sizeOf(ctx);
       return Stack(
         children: [
