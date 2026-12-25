@@ -18,6 +18,7 @@ import 'package:pdf/widgets.dart' as pw;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:gentech_chat/features/canvas/canvas_document.dart';
+import 'package:gentech_chat/features/canvas/canvas_pdf.dart';
 import 'package:gentech_chat/features/canvas/file_intent.dart';
 import 'package:gentech_chat/features/canvas/generated_file_service.dart';
 import 'package:gentech_chat/models/chat_message.dart';
