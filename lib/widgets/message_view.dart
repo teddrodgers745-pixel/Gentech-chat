@@ -218,6 +218,25 @@ class MessageView extends StatelessWidget {
                 canvasCandidate.language,
               );
 
+          // L35-compact-document (живой тест Tedd 2026-12-25):
+          // «Сделай пдф файл про криспр» показывал весь документ
+          // простынёй в чате, а карточка готового PDF лежала в
+          // самом конце после источников — до неё листать весь
+          // текст. Документные сообщения (инструмент «Создание
+          // документа», файловое намерение, готовая карточка)
+          // показываются компактно: заголовок, начало, стоимость,
+          // источники, карточка файла сразу; полный текст — в
+          // Canvas и по кнопке «Показать текст». Обычные длинные
+          // ответы без файлового намерения не сворачиваются,
+          // уточняющий вопрос (canvasCandidate == null) идёт
+          // обычным текстом целиком, стриминг не трогаем.
+          final compactDocument = !streaming &&
+              canvasCandidate != null &&
+              (toolDocument ||
+                  message.generatedFile != null ||
+                  message.requestedFileFormat.isNotEmpty) &&
+              message.content.trim().length > 700;
+
           return ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 680),
             child: Padding(
@@ -233,7 +252,18 @@ class MessageView extends StatelessWidget {
                     size: size,
                   ),
                 ..._partsWidgets(p),
-                ..._contentWidgets(message.content),
+                if (compactDocument)
+                  _CompactDocumentPreview(
+                    // compactDocument уже проверил candidate != null.
+                    candidate: canvasCandidate!,
+                    p: p,
+                    size: size,
+                    onOpenCanvas: onOpenCanvas,
+                    expandedBuilder: () =>
+                        _contentWidgets(message.content),
+                  )
+                else
+                  ..._contentWidgets(message.content),
                 ..._costWidgets(p, context),
                 ..._sourcesWidgets(p),
                 if (!streaming && message.generatedFile != null)
@@ -565,6 +595,180 @@ class MessageView extends StatelessWidget {
       }
     }
     return out;
+  }
+}
+
+/// L35-compact-document: начало документа для компактного блока в
+/// чате — первые содержательные строки без markdown-разметки.
+/// Заголовки пропускаются (заголовок документа уже показан
+/// отдельно), код показывается первыми строками как есть, из HTML
+/// вырезаются теги. Полный текст никуда не девается: Canvas и
+/// кнопка «Показать текст».
+@visibleForTesting
+String compactDocumentExcerpt(CanvasCandidate candidate) {
+  final text = candidate.text;
+  if (candidate.type == CanvasDocType.code) {
+    final lines = text
+        .split('\n')
+        .map((l) => l.trimRight())
+        .where((l) => l.trim().isNotEmpty)
+        .take(4)
+        .join('\n');
+    return lines.length > 340 ? '${lines.substring(0, 340)}…' : lines;
+  }
+  final plain = candidate.type == CanvasDocType.html
+      ? text.replaceAll(RegExp(r'<[^>]+>'), ' ')
+      : text;
+  final parts = <String>[];
+  var length = 0;
+  for (final raw in plain.split('\n')) {
+    var line = raw.trim();
+    if (line.isEmpty ||
+        line.startsWith('#') ||
+        line.startsWith('```') ||
+        RegExp(r'^\|?[\s:|-]+\|?$').hasMatch(line)) {
+      continue;
+    }
+    line = line
+        .replaceFirst(RegExp(r'^>\s?'), '')
+        .replaceFirst(RegExp(r'^[-*+]\s+'), '')
+        .replaceFirst(RegExp(r'^\d+[.)]\s+'), '')
+        .replaceAll(RegExp(r'!\[([^\]]*)\]\([^)]*\)'), r'$1')
+        .replaceAllMapped(
+          RegExp(r'\[([^\]]+)\]\([^)]*\)'),
+          (m) => m.group(1) ?? '',
+        )
+        .replaceAll(RegExp(r'[*_`~]'), '')
+        .replaceAll('|', ' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    if (line.isEmpty) continue;
+    parts.add(line);
+    length += line.length + 1;
+    if (length > 320) break;
+  }
+  final joined = parts.join(' ');
+  return joined.length > 340 ? '${joined.substring(0, 340)}…' : joined;
+}
+
+/// Компактная подача документа в чате вместо простыни: заголовок,
+/// начало текста, «Открыть документ» в Canvas и «Показать текст»
+/// для полного текста прямо в чате. Стоимость, источники и
+/// карточка файла рендерятся вызывающим кодом сразу под блоком.
+class _CompactDocumentPreview extends StatefulWidget {
+  final CanvasCandidate candidate;
+  final Palette p;
+  final double size;
+  final VoidCallback? onOpenCanvas;
+  final List<Widget> Function() expandedBuilder;
+
+  const _CompactDocumentPreview({
+    required this.candidate,
+    required this.p,
+    required this.size,
+    required this.onOpenCanvas,
+    required this.expandedBuilder,
+  });
+
+  @override
+  State<_CompactDocumentPreview> createState() =>
+      _CompactDocumentPreviewState();
+}
+
+class _CompactDocumentPreviewState extends State<_CompactDocumentPreview> {
+  bool _expanded = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = widget.p;
+    final candidate = widget.candidate;
+    final title = candidate.title.trim().isEmpty
+        ? 'Документ'
+        : candidate.title.trim();
+    final excerpt = compactDocumentExcerpt(candidate);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Container(
+          key: const ValueKey('compact_document_preview'),
+          padding: const EdgeInsets.fromLTRB(14, 12, 14, 6),
+          decoration: BoxDecoration(
+            color: p.card,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: p.border),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(Icons.description_rounded,
+                      size: 20, color: p.accent),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      title,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: widget.size,
+                        fontWeight: FontWeight.w600,
+                        color: p.text,
+                        height: 1.3,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              if (excerpt.isNotEmpty) ...[
+                const SizedBox(height: 6),
+                Text(
+                  excerpt,
+                  maxLines: 4,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: (widget.size * 0.85).clamp(12.5, 16.0),
+                    color: p.muted,
+                    height: 1.45,
+                  ),
+                ),
+              ],
+              const SizedBox(height: 4),
+              Wrap(
+                spacing: 4,
+                children: [
+                  if (widget.onOpenCanvas != null)
+                    TextButton.icon(
+                      key: const ValueKey('compact_document_open'),
+                      onPressed: widget.onOpenCanvas,
+                      icon: const Icon(Icons.dashboard_rounded, size: 17),
+                      label: const Text('Открыть документ'),
+                    ),
+                  TextButton.icon(
+                    key: const ValueKey('compact_document_toggle'),
+                    onPressed: () =>
+                        setState(() => _expanded = !_expanded),
+                    icon: Icon(
+                      _expanded
+                          ? Icons.expand_less_rounded
+                          : Icons.expand_more_rounded,
+                      size: 17,
+                    ),
+                    label:
+                        Text(_expanded ? 'Свернуть' : 'Показать текст'),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        if (_expanded) ...[
+          const SizedBox(height: 12),
+          ...widget.expandedBuilder(),
+        ],
+      ],
+    );
   }
 }
 

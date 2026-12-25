@@ -352,7 +352,6 @@ Future<String?> showGeneratedFileFormatSheet(
   required String language,
 }) {
   final p = settings.palette;
-  final bottomInset = MediaQuery.viewPaddingOf(context).bottom;
   final formats = availableGeneratedFormats(type, language);
   return showModalBottomSheet<String>(
     context: context,
@@ -361,6 +360,18 @@ Future<String?> showGeneratedFileFormatSheet(
       borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
     ),
     builder: (ctx) {
+      // L35-sheet-inset (живой баг Tedd): отступ берётся из
+      // контекста САМОЙ шторки, а не вызывающего. Кнопка живёт
+      // внутри SafeArea чата, где viewPadding уже съеден в ноль, —
+      // прежний расчёт давал 0 и пункт «Текст (.txt)» уезжал под
+      // системную навигационную панель. Контекст модального
+      // маршрута SafeArea не проходил, там viewPadding настоящий.
+      // viewInsets учитываем тем же максимумом: если клавиатура
+      // ещё открыта, лист не должен прятаться и под неё.
+      final mq = MediaQuery.of(ctx);
+      final bottomInset = mq.viewPadding.bottom > mq.viewInsets.bottom
+          ? mq.viewPadding.bottom
+          : mq.viewInsets.bottom;
       return Padding(
         padding: EdgeInsets.fromLTRB(20, 16, 20, 16 + bottomInset),
         child: Column(

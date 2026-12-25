@@ -24,6 +24,46 @@ import 'canvas_pdf.dart';
 import 'canvas_edit.dart';
 import 'canvas_store.dart';
 
+/// L35-export-menu (Tedd: «поделиться, сохранить так сохранить ещё
+/// как то, это не порядок»): меню экспорта по форматам с явными
+/// подписями — сначала готовый PDF, потом исходник с его
+/// расширением, копирование последним. HTML в PDF не предлагаем:
+/// PDF из исходника — не рендер страницы, честнее только .html.
+/// Чистая функция: состав меню по типам тестируется без экрана
+/// (HTML-превью тянет WebView, в виджет-тесте его нет).
+List<PopupMenuEntry<String>> canvasExportMenuItems(
+  CanvasDocType type,
+  String language,
+) {
+  final ext = canvasExportExtension(type, language);
+  return <PopupMenuEntry<String>>[
+    if (canvasPdfExportAvailable(type)) ...[
+      const PopupMenuItem(
+        value: 'save_pdf',
+        child: Text('Сохранить PDF в Download'),
+      ),
+      const PopupMenuItem(
+        value: 'share_pdf',
+        child: Text('Поделиться PDF'),
+      ),
+      const PopupMenuDivider(),
+    ],
+    PopupMenuItem(
+      value: 'save',
+      child: Text('Сохранить исходник (.$ext) в Download'),
+    ),
+    PopupMenuItem(
+      value: 'share',
+      child: Text('Поделиться исходником (.$ext)'),
+    ),
+    const PopupMenuDivider(),
+    const PopupMenuItem(
+      value: 'copy',
+      child: Text('Копировать текст'),
+    ),
+  ];
+}
+
 /// Canvas v1: документ отдельным полноэкранным экраном.
 /// Режимы «Просмотр» и «Правка», ручные правки и принятые правки
 /// модели создают версии, откат к любой версии, экспорт файлом.
@@ -199,32 +239,8 @@ class _CanvasScreenState extends State<CanvasScreen> {
                         _saveFile(pdf: true);
                     }
                   },
-                  itemBuilder: (_) => [
-                    const PopupMenuItem(
-                      value: 'copy',
-                      child: Text('Копировать целиком'),
-                    ),
-                    const PopupMenuItem(
-                      value: 'share',
-                      child: Text('Поделиться файлом'),
-                    ),
-                    const PopupMenuItem(
-                      value: 'save',
-                      child: Text('Сохранить в Download'),
-                    ),
-                    // HTML в PDF не предлагаем: PDF из исходника —
-                    // не рендер страницы, честнее только .html.
-                    if (canvasPdfExportAvailable(_doc.type)) ...[
-                      const PopupMenuItem(
-                        value: 'share_pdf',
-                        child: Text('Поделиться PDF'),
-                      ),
-                      const PopupMenuItem(
-                        value: 'save_pdf',
-                        child: Text('Сохранить PDF в Download'),
-                      ),
-                    ],
-                  ],
+                  itemBuilder: (_) =>
+                      canvasExportMenuItems(_doc.type, _doc.language),
                 ),
               ],
             ),
@@ -498,7 +514,6 @@ class _CanvasScreenState extends State<CanvasScreen> {
     final p = settings.palette;
     final before = request.fragment ?? baseText;
     final diff = canvasLineDiff(before, outcome.text);
-    final bottomInset = MediaQuery.viewPaddingOf(context).bottom;
     final accepted = await showModalBottomSheet<bool>(
       context: context,
       isScrollControlled: true,
@@ -507,6 +522,10 @@ class _CanvasScreenState extends State<CanvasScreen> {
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
       builder: (ctx) {
+        // L35-sheet-inset: отступ из контекста шторки, не экрана —
+        // вызывающий контекст может оказаться внутри SafeArea, где
+        // viewPadding уже ноль (баг листа форматов L34).
+        final bottomInset = MediaQuery.viewPaddingOf(ctx).bottom;
         Widget lines(List<String> ls, Color color, String sign) {
           const cap = 40;
           final shown = ls.take(cap).toList();
@@ -655,7 +674,6 @@ class _CanvasScreenState extends State<CanvasScreen> {
   }
 
   void _showVersions(Palette p) {
-    final bottomInset = MediaQuery.viewPaddingOf(context).bottom;
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -664,6 +682,8 @@ class _CanvasScreenState extends State<CanvasScreen> {
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
       builder: (ctx) {
+        // L35-sheet-inset: см. шторку диффа выше.
+        final bottomInset = MediaQuery.viewPaddingOf(ctx).bottom;
         final versions = _doc.versions;
         return Padding(
           padding: EdgeInsets.fromLTRB(20, 16, 20, 16 + bottomInset),
