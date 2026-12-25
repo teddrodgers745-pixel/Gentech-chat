@@ -4,8 +4,6 @@
 // нет или он возвращает null — вызывающий код уходит в фолбэк
 // в папку приложения.
 
-import 'dart:typed_data';
-
 import 'package:flutter/services.dart';
 
 class GentechDownloads {

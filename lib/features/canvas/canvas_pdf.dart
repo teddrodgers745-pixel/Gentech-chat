@@ -542,7 +542,7 @@ List<pw.InlineSpan> _inlineSpans(
   bool italic = false,
 }) {
   final spans = <pw.InlineSpan>[];
-  pw.TextStyle style({bool? b, bool? i, pw.PdfColor? color, bool mono = false}) {
+  pw.TextStyle style({bool? b, bool? i, PdfColor? color, bool mono = false}) {
     final root = base ?? styles.body;
     return root.copyWith(
       // copyWith(font:) не перекрывает уже заданный fontNormal,
