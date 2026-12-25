@@ -164,7 +164,13 @@ class MessageView extends StatelessWidget {
           }
 
           // Сообщение-ошибка генерации: рендерится через ErrorBubble.
-          if (message.role != 'user' && message.errorCode.trim().isNotEmpty) {
+          // L41: 'interrupted' — не карточка ошибки: частичный
+          // текст рендерится как обычный ответ, под ним плашка
+          // «Ответ прервался…» с «Продолжить» (см. ниже).
+          if (message.role != 'user' &&
+              message.errorCode.trim().isNotEmpty &&
+              message.errorCode.trim() != 'interrupted' &&
+              message.errorCode.trim() != 'streaming') {
             final err = GenErrorMapper.fromCode(
               message.errorCode.trim(),
               details: message.errorText,
@@ -406,9 +412,55 @@ class MessageView extends StatelessWidget {
         // альфой): фон экрана не «белеет», текст читается, само
         // выделение и копирование работают как раньше. Живой тест:
         // test/l8_select_all_white_test.dart (L8-T-REPRO / L8-T-COPY).
+        final interrupted = message.role != 'user' &&
+            message.errorCode.trim() == 'interrupted';
         return DefaultSelectionStyle(
           selectionColor: p.accent.withValues(alpha: 0.2),
-          child: buildBody(),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              buildBody(),
+              if (interrupted)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                  child: Container(
+                    key: const ValueKey('message_interrupted'),
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 14, vertical: 10),
+                    decoration: BoxDecoration(
+                      color: p.surface,
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(
+                          color: p.accent.withValues(alpha: 0.4)),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(Icons.pause_circle_outline,
+                            size: 20, color: p.accent),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            message.errorText.trim().isEmpty
+                                ? 'Ответ прервался. Частичный текст '
+                                    'сохранён.'
+                                : message.errorText.trim(),
+                            style: TextStyle(
+                                fontSize: 13, color: p.muted),
+                          ),
+                        ),
+                        if (onRegenerate != null)
+                          TextButton(
+                            key: const ValueKey(
+                                'message_interrupted_continue'),
+                            onPressed: onRegenerate,
+                            child: const Text('Продолжить'),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+            ],
+          ),
         );
         },
       ),

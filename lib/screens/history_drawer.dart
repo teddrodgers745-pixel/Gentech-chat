@@ -107,6 +107,10 @@ class HistoryChatList extends StatelessWidget {
   final Chat? currentChat;
   final bool enabled;
 
+  /// L41: чаты с живой генерацией — индикатор в строке списка,
+  /// генерация живёт в своём чате при свободной навигации.
+  final Set<String> generatingChatIds;
+
   /// Показывать ли «≈ стоимость» в подстроке строки чата.
   final bool showCost;
   final String currency;
@@ -125,6 +129,7 @@ class HistoryChatList extends StatelessWidget {
     required this.onDelete,
     this.currentChat,
     this.enabled = true,
+    this.generatingChatIds = const <String>{},
     this.showCost = false,
     this.currency = 'RUB',
     this.selectedColor,
@@ -247,10 +252,13 @@ class HistoryChatList extends StatelessWidget {
   }
 
   Widget _chatRow(BuildContext context, Chat c) {
-    final subtitle = showCost
-        ? '${c.messages.length} сообщ. · '
-            '≈ ${CurrencyFormat.format(c.totalCost, currency)}'
-        : '${c.messages.length} сообщ.';
+    final generating = generatingChatIds.contains(c.id);
+    final subtitle = generating
+        ? 'Идёт генерация…'
+        : showCost
+            ? '${c.messages.length} сообщ. · '
+                '≈ ${CurrencyFormat.format(c.totalCost, currency)}'
+            : '${c.messages.length} сообщ.';
     return Dismissible(
       key: ValueKey<String>('chat_row_${c.id}'),
       direction: DismissDirection.endToStart,
@@ -278,6 +286,17 @@ class HistoryChatList extends StatelessWidget {
           overflow: TextOverflow.ellipsis,
           style: TextStyle(color: subtitleColor, fontSize: 12),
         ),
+        trailing: generating
+            ? SizedBox(
+                key: ValueKey<String>('chat_generating_${c.id}'),
+                width: 18,
+                height: 18,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  color: selectedColor,
+                ),
+              )
+            : null,
         onTap: enabled ? () => onOpen(c) : null,
         onLongPress: enabled ? () => _showRowMenu(context, c) : null,
       ),
@@ -311,8 +330,15 @@ class HistoryChatList extends StatelessWidget {
 }
 
 class HistoryDrawer extends StatelessWidget {
-  /// false во время генерации ответа: переключать чаты нельзя.
+  /// L41: история доступна всегда, в том числе во время
+  /// генерации в другом чате.
   final bool enabled;
+
+  /// L41: чаты с живой генерацией для индикатора в списке.
+  final Set<String> generatingChatIds;
+
+  /// L41: вызывается перед созданием нового чата (черновики).
+  final VoidCallback? onNewChat;
 
   /// Вызывается после открытия или создания чата (прокрутка вниз и т.п.).
   final VoidCallback onOpened;
@@ -330,6 +356,8 @@ class HistoryDrawer extends StatelessWidget {
     required this.enabled,
     required this.onOpened,
     this.onChatOpening,
+    this.generatingChatIds = const <String>{},
+    this.onNewChat,
   });
 
   @override
@@ -364,6 +392,7 @@ class HistoryDrawer extends StatelessWidget {
                   muted: p.muted,
                   enabled: enabled,
                   onTap: () {
+                    onNewChat?.call();
                     store.startNew();
                     // L6a: новый чат (если создан лениво) фиксирует
                     // текущую активную модель как модель этого чата.
@@ -403,6 +432,7 @@ class HistoryDrawer extends StatelessWidget {
                           chats: store.chats,
                           currentChat: store.current,
                           enabled: enabled,
+                          generatingChatIds: generatingChatIds,
                           showCost: settings.showCost,
                           currency: settings.currency,
                           selectedColor: p.userBg,

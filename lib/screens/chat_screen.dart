@@ -931,6 +931,11 @@ Future<Chat?> _restorePendingForJob(
       if (resolvedKind != AsyncJobRecord.kindImage &&
           resolvedKind != AsyncJobRecord.kindVideo) {
         final route = snap.route.trim().toLowerCase();
+    if (route != ModelTypes.text && _mediaBusyElsewhere(chat.id)) {
+      _snack('В другом чате идёт генерация — дождитесь её '
+          'завершения для медиа-запроса.');
+      return;
+    }
         if (existingIdx >= 0 && reply != null) {
           resolvedKind =
               _mediaKindFromPendingName((reply.parts[existingIdx]
@@ -1100,6 +1105,26 @@ Future<bool> applyChatModel(
   return true;
 }
 
+// ---------- L41: генерации по чатам ----------
+
+/// Одна живая генерация, привязанная к своему чату (L41).
+/// Текстовые стримы параллельны: у каждого свой ChatService.
+/// Медиа/аудио идут через общий GenerationService с общим
+/// счётчиком отмен, поэтому медиа-генерация одна на приложение
+/// (второй медиа-запрос честно откладывается сообщением), но
+/// навигация по чатам не блокируется никогда.
+class _ChatGeneration {
+  String kind;
+  void Function() cancel;
+  bool cancelled = false;
+
+  /// Приложение уходило в фон во время этой генерации: ошибка
+  /// соединения после возврата трактуется как прерванный ответ,
+  /// а не как «Проблема с сетью» с нуля (L41).
+  bool backgrounded = false;
+  _ChatGeneration(this.kind, this.cancel);
+}
+
 // ---------- экран чата ----------
 
 class ChatScreen extends StatefulWidget {
@@ -1112,7 +1137,6 @@ class ChatScreen extends StatefulWidget {
 class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   final TextEditingController _input = TextEditingController();
   final ScrollController _scroll = ScrollController();
-  final ChatService _chatService = ChatService();
 
   // Щипок двумя пальцами меняет размер шрифта, а не масштаб картинки.
   final Map<int, Offset> _pts = {};
@@ -1131,7 +1155,105 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   /// Сколько указатель считается живым без событий (up/cancel потерян).
   static const Duration _stalePointerTimeout = Duration(milliseconds: 2500);
 
-  bool _streaming = false;
+  /// L41: живые генерации по id чата. Раньше один глобальный
+  /// _streaming блокировал переход в другой чат и создание
+  /// нового (баг Tedd), а стрим жил в состоянии экрана.
+  final Map<String, _ChatGeneration> _generations =
+      <String, _ChatGeneration>{};
+
+  /// Идёт ли генерация в видимом чате (композер, стоп, живые
+  /// сообщения именно этого чата).
+  bool get _streaming {
+    final id = store.current?.id;
+    return id != null && _generations.containsKey(id);
+  }
+
+  bool _isGenerating(Chat? chat) =>
+      chat != null && _generations.containsKey(chat.id);
+
+  /// Есть ли живая медиа/аудио-генерация в другом чате:
+  /// GenerationService общий, параллельный медиа-запрос
+  /// отменил бы чужой при стопе, поэтому он откладывается.
+  bool _mediaBusyElsewhere(String chatId) => _generations.entries
+      .any((e) => e.key != chatId && e.value.kind != 'text');
+
+  _ChatGeneration _beginGeneration(
+      Chat chat, String kind, void Function() cancel) {
+    final gen = _ChatGeneration(kind, cancel);
+    _generations[chat.id] = gen;
+    if (mounted) setState(() {});
+    return gen;
+  }
+
+  void _updateGeneration(
+      Chat chat, String kind, void Function() cancel) {
+    final gen = _generations[chat.id];
+    if (gen == null) {
+      _beginGeneration(chat, kind, cancel);
+      return;
+    }
+    gen.kind = kind;
+    gen.cancel = cancel;
+    if (mounted) setState(() {});
+  }
+
+  void _endGeneration(Chat chat, [_ChatGeneration? gen]) {
+    if (gen != null && !identical(_generations[chat.id], gen)) return;
+    if (_generations.remove(chat.id) != null && mounted) {
+      setState(() {});
+    }
+  }
+
+  // L41: черновики по чатам — текст, вложения и выбранный
+  // инструмент не перетекают между чатами при переключении
+  // во время генерации. Ключ '' — новый ещё не созданный чат.
+  final Map<String, String> _drafts = <String, String>{};
+  final Map<String, List<AttachmentDraft>> _draftAttachments =
+      <String, List<AttachmentDraft>>{};
+  final Map<String, ChatTool?> _draftTools = <String, ChatTool?>{};
+  String _visibleChatId = '';
+
+  void _saveDraft(String chatId) {
+    _drafts[chatId] = _input.text;
+    _draftAttachments[chatId] = List<AttachmentDraft>.of(_attachments);
+    _draftTools[chatId] = selectedChatTool.value;
+  }
+
+  void _restoreDraft(String chatId) {
+    _visibleChatId = chatId;
+    final text = _drafts[chatId] ?? '';
+    _input.text = text;
+    _input.selection = TextSelection.collapsed(offset: text.length);
+    _attachments
+      ..clear()
+      ..addAll(_draftAttachments[chatId] ?? const <AttachmentDraft>[]);
+    selectedChatTool.value = _draftTools[chatId];
+    if (mounted) setState(() {});
+  }
+
+  /// L41: запрос отправлен из чата [chat] — его ввод и вложения
+  /// очищаются, не трогая черновик другого видимого чата.
+  void _consumeSentDraft(Chat chat) {
+    if (_visibleChatId == chat.id) {
+      _input.clear();
+      _attachments.clear();
+      _atBottom = true;
+      _userScrolledUp = false;
+      if (mounted) setState(() {});
+    } else {
+      _drafts[chat.id] = '';
+      _draftAttachments[chat.id] = <AttachmentDraft>[];
+    }
+  }
+
+  /// Переключение видимого чата: черновик прежнего сохраняется,
+  /// черновик нового восстанавливается. Генерации при этом
+  /// не трогаются вообще.
+  void _switchVisibleChat(String toChatId) {
+    if (_visibleChatId == toChatId) return;
+    _saveDraft(_visibleChatId);
+    _restoreDraft(toChatId);
+  }
 
   /// Пользователь у нижнего края списка: автоскролл при стриминге
   /// разрешён, кнопка «Вниз» скрыта.
@@ -1186,8 +1308,6 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   /// в композер и в снимок запроса TTS.
   AudioVoiceCapabilities? _audioCapabilities;
 
-  /// Активный исполнитель генерации изображений (для кнопки «стоп»).
-  ImagesApiExecutor? _imageExecutor;
 
   /// V7-2: фасад генерации (`_genService`) и подписка восстановления
   /// (`_restoreSub`) подняты на верхний уровень библиотеки (см. начало
@@ -1298,6 +1418,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
+    _visibleChatId = store.current?.id ?? '';
     // V7-2: наблюдаем жизненный цикл приложения — при возврате из фона
     // живые видео-задачи возобновляются автоматически (без карточки
     // ошибки и без ручного «Повторить»).
@@ -1320,6 +1441,23 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       // записи (> 24 ч) выбрасываются. Холодный старт сам по себе НЕ
       // переотправляет ни одного запроса (L4-T-NO-SILENT-RESEND).
       unawaited(restoreInterruptedSyncImages());
+      // L41: текстовый стрим, убитый вместе с процессом в фоне,
+      // остаётся с маркером 'streaming' на сообщении — честно
+      // помечаем прерванным, частичный текст уже сохранён.
+      var repaired = false;
+      for (final chat in store.chats) {
+        for (final m in chat.messages) {
+          if (m.errorCode.trim() == 'streaming') {
+            m
+              ..errorCode = 'interrupted'
+              ..errorText = 'Ответ прервался, пока приложение было '
+                  'свёрнуто. Частичный текст сохранён; '
+                  '«Продолжить» отправит запрос заново.';
+            repaired = true;
+          }
+        }
+      }
+      if (repaired) unawaited(store.save());
       startRestoreSubscription();
     });
     // Контроллер возможностей активной модели: параметры, vision, reasoning.
@@ -1469,9 +1607,11 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     _uiTimer?.cancel();
     _scrollBtnTimer?.cancel();
     _scrollUpBtnTimer?.cancel();
-    _imageExecutor?.cancel();
-    _chatService.cancel();
-    _genService.cancel();
+    for (final gen in _generations.values) {
+      gen.cancelled = true;
+      gen.cancel();
+    }
+    _generations.clear();
     ttsService.stop();
     _input.dispose();
     _scroll.removeListener(_onScroll);
@@ -1493,7 +1633,22 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       unawaited(_resumePendingVideoJobsOnForeground());
+      // L41: возврат из фона — стрим, переживший сворачивание,
+      // просто продолжается на экране; перерисовка покажет
+      // накопленное, пока приложения не было видно.
+      if (mounted) setState(() {});
     } else {
+      // L41: генерации в фоне НЕ отменяются. Помечаем их: если
+      // соединение всё же умрёт в фоне (система заморозила
+      // процесс/сокет), ответ станет честно прерванным с
+      // частичным текстом и «Продолжить», а не карточкой
+      // «Проблема с сетью» (баг Tedd со скрином 37321).
+      if (state == AppLifecycleState.paused ||
+          state == AppLifecycleState.hidden) {
+        for (final gen in _generations.values) {
+          gen.backgrounded = true;
+        }
+      }
       _resetPinchState();
       // L35-keyboard-resume (живой баг Tedd 2026-12-25): свернули
       // приложение с открытой клавиатурой, вернулись — клавиатуры
@@ -1538,13 +1693,19 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   /// файлы недоступны, предупреждение «повтор без референсов»
   /// показывается ДО отправки (молчаливого text-to-image нет).
   Future<void> _resumePendingJobById(String jobId) async {
-    if (_streaming) return;
-    setState(() => _streaming = true);
+    final chat = store.current;
+    if (chat == null || _isGenerating(chat)) return;
+    if (_mediaBusyElsewhere(chat.id)) {
+      _snack('В другом чате идёт генерация — дождитесь её '
+          'завершения, чтобы продолжить эту задачу.');
+      return;
+    }
+    final gen = _beginGeneration(chat, 'media', _genService.cancel);
     try {
       await _warnSyncRetryWithoutRefs(jobId);
       await resumePendingJobById(jobId);
     } finally {
-      if (mounted) setState(() => _streaming = false);
+      _endGeneration(chat, gen);
     }
   }
 
@@ -1553,8 +1714,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   /// Чат, в который пойдёт генерация, с записанной активной моделью.
   /// L6a: модель фиксируется на чате при КАЖДОМ использовании —
   /// открытие чата из истории восстанавливает модель этого чата.
-  Chat _chatForGeneration() {
-    final chat = store.current ?? store.createChat();
+  Chat _chatForGeneration([Chat? target]) {
+    final chat = target ?? store.current ?? store.createChat();
     final model = effectiveConfig().model.trim();
     if (model.isNotEmpty && chat.modelId.trim() != model) {
       chat.modelId = model;
@@ -1585,6 +1746,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   /// Чат без модели ('' — новые и старые чаты) — на него фиксируется
   /// текущая активная модель (миграция), активная модель не меняется.
   Future<void> _onChatActivated(Chat chat) async {
+    // L41: черновики по чатам; генерация прежнего чата живёт
+    // дальше в своём чате и навигацию не блокирует.
+    _switchVisibleChat(chat.id);
     final id = chat.modelId.trim();
     if (id.isEmpty) {
       _recordChatModel(chat);
@@ -1997,7 +2161,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   /// уровни не выставляются: уровень не меняется, показывается короткое
   /// уведомление (капсула в панели ввода остаётся неактивной).
   void _cycleReasoning() {
-    final caps = _activeModel.current;
+    final caps = capsSnapshot ?? _activeModel.current;
     // L12-routerai-reasoning-toggle: тумблер RouterAI вкл/выкл.
     if (caps.reasoningToggle) {
       HapticFeedback.lightImpact();
@@ -2033,18 +2197,58 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
 
   // ---------- отправка ----------
 
+  /// L41: отправка захватывает контекст запроса в момент нажатия:
+  /// чат, подключение/модель, возможности модели, вложения,
+  /// инструмент и медиа-параметры. Дальше пользователь свободно
+  /// уходит в другой чат или создаёт новый — генерация живёт в
+  /// своём чате, ответ и стоимость не перетекают в чужой.
   Future<void> _send() async {
     final txt = _input.text.trim();
     final hasReady =
         _attachments.any((a) => a.status == AttachmentStatus.ready);
     if ((txt.isEmpty && !hasReady) || _streaming) return;
     if (_attachments.any((a) => a.isBusy)) return;
-    if (effectiveConfig().apiKey.isEmpty) {
+    final cfg = effectiveConfig();
+    if (cfg.apiKey.isEmpty) {
       _snack('Создайте и выберите профиль модели в настройках');
       return;
     }
+    final target = _chatForGeneration();
+    if (_visibleChatId.isEmpty) _visibleChatId = target.id;
+    final gen = _beginGeneration(target, 'text', () {});
+    try {
+      await _sendCaptured(
+        txt,
+        target: target,
+        cfg: cfg,
+        caps: _activeModel.current,
+        attachmentsSnapshot: List<AttachmentDraft>.of(_attachments),
+        toolSnapshot: selectedChatTool.value,
+        aspectRatio: _aspectRatio,
+        videoDuration: _videoDuration,
+        mediaResolution: _mediaResolution,
+        mediaQuality: _mediaQuality,
+        mediaSeed: _mediaSeed,
+      );
+    } finally {
+      _endGeneration(target, gen);
+    }
+  }
 
-    final modelId = effectiveConfig().model.trim();
+  Future<void> _sendCaptured(
+    String txt, {
+    required Chat target,
+    required EffectiveConfig cfg,
+    required ActiveModelCapabilities caps,
+    required List<AttachmentDraft> attachmentsSnapshot,
+    required ChatTool? toolSnapshot,
+    required String aspectRatio,
+    required int? videoDuration,
+    required String? mediaResolution,
+    required String? mediaQuality,
+    required int? mediaSeed,
+  }) async {
+    final modelId = cfg.model.trim();
     String genType;
     try {
       genType = await ModelTypeOverrideStore.instance.resolveType(modelId);
@@ -2053,6 +2257,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       await _addGenErrorBubble(
         'Не удалось определить тип модели по каталогу. '
         'Обновите каталог и повторите запрос.',
+        target,
       );
       return;
     }
@@ -2063,12 +2268,24 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     // tts — озвучка (POST /audio/speech с голосом/форматом из панели),
     // stt — распознавание речи (POST /audio/transcriptions).
     final audioRoute = audioSendRouteFor(genType);
+    // L41: медиа/аудио — одна генерация на приложение (общий
+    // GenerationService), текстовые стримы параллельны. Второй
+    // медиа-запрос не блокирует навигацию и не теряется:
+    // черновик остаётся, честное сообщение объясняет.
+    if (genType != ModelTypes.text && _mediaBusyElsewhere(target.id)) {
+      _snack('В другом чате идёт генерация — дождитесь её '
+          'завершения для медиа-запроса. Текстовые чаты работают '
+          'параллельно.');
+      return;
+    }
     if (audioRoute == ModelTypes.tts) {
-      await _sendAudioSpeech(txt);
+      await _sendAudioSpeech(txt,
+          target: target, cfg: cfg, attachmentsSnapshot: attachmentsSnapshot);
       return;
     }
     if (audioRoute == ModelTypes.stt) {
-      await _sendAudioTranscription();
+      await _sendAudioTranscription(txt,
+          target: target, cfg: cfg, attachmentsSnapshot: attachmentsSnapshot);
       return;
     }
 
@@ -2080,7 +2297,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     // guard остался только для по-настоящему неподдерживаемых типов.
     final manualTypeOverride = await _typeOverrideFor(modelId);
     if (manualTypeOverride == null && _unsupportedCatalogType(genType)) {
-      await _addGenErrorBubble(unsupportedChatTypeMessage(genType));
+      await _addGenErrorBubble(unsupportedChatTypeMessage(genType), target);
       return;
     }
 
@@ -2088,35 +2305,53 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       if (!await _validateGenParams(
         modelId,
         isVideo: false,
-        aspectRatio: _aspectRatio,
+        aspectRatio: aspectRatio,
       )) {
         return;
       }
-      await _sendImage(txt);
+      await _sendImage(txt,
+          target: target,
+          cfg: cfg,
+          caps: caps,
+          attachmentsSnapshot: attachmentsSnapshot,
+          aspectRatio: aspectRatio,
+          mediaResolution: mediaResolution,
+          mediaQuality: mediaQuality,
+          mediaSeed: mediaSeed);
       return;
     }
     if (genType == ModelTypes.video) {
       if (!await _validateGenParams(
         modelId,
         isVideo: true,
-        aspectRatio: _aspectRatio,
-        duration: _videoDuration,
+        aspectRatio: aspectRatio,
+        duration: videoDuration,
       )) {
         return;
       }
-      await _sendVideo(txt);
+      await _sendVideo(txt,
+          target: target,
+          cfg: cfg,
+          caps: caps,
+          attachmentsSnapshot: attachmentsSnapshot,
+          aspectRatio: aspectRatio,
+          videoDuration: videoDuration,
+          mediaResolution: mediaResolution,
+          mediaQuality: mediaQuality,
+          mediaSeed: mediaSeed);
       return;
     }
     if (genType != ModelTypes.text) {
       await _addGenErrorBubble(
         'Не удалось определить тип модели по каталогу. '
         'Обновите каталог и повторите запрос.',
+        target,
       );
       return;
     }
 
     final picked = <PickedFileRef>[
-      for (final a in _attachments)
+      for (final a in attachmentsSnapshot)
         if (a.status == AttachmentStatus.ready)
           PickedFileRef(
             attachmentName(a.file.path),
@@ -2134,7 +2369,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     // ушли выше по _send, здесь уже только текстовая модель.
     // Сомнение правил = обычный ответ, страховка — кнопка «Сделать
     // файлом» под ним.
-    final explicitTool = selectedChatTool.value;
+    final explicitTool = toolSnapshot;
     final fileIntent = explicitTool == null
         ? detectFileIntent(txt, hasAttachments: picked.isNotEmpty)
         : null;
@@ -2164,8 +2399,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     final toolUrls =
         (tool?.needsFetch ?? false) ? extractChatToolUrls(txt) : const <String>[];
     if (tool?.id == 'link_summary' && toolUrls.isNotEmpty) {
-      if (mounted) setState(() => _streaming = true);
-      _snack('Читаю страницу…');
+      if (store.current?.id == target.id) _snack('Читаю страницу…');
       try {
         final results = await LocalPageFetcher().fetchAll(toolUrls);
         final plan = planLinkSummaryLocalFetch(results);
@@ -2186,8 +2420,6 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
           promptSuffix: '',
           providerFetchUrls: toolUrls,
         );
-      } finally {
-        if (mounted) setState(() => _streaming = false);
       }
       if (!mounted) return;
     }
@@ -2203,10 +2435,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     // веб-поиск провайдера.
     Map<String, dynamic>? preliminaryUsage;
     if (tool?.id == 'deep_research' && txt.trim().isNotEmpty) {
-      if (mounted) setState(() => _streaming = true);
-      _snack('Выбираю источники…');
+      if (store.current?.id == target.id) _snack('Выбираю источники…');
       try {
-        final cfg = effectiveConfig();
         final result = await ResearchSourcesFetcher().fetchForTopic(
           topic: txt,
           onSourcesChosen: (sources) {
@@ -2269,8 +2499,6 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         preliminaryUsage = result.translationUsage;
       } catch (_) {
         // Базы — дополнение, а не условие отправки.
-      } finally {
-        if (mounted) setState(() => _streaming = false);
       }
       if (!mounted) return;
     }
@@ -2282,9 +2510,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     }
     if (!mounted) return;
 
-    // L6a: чат получает активную модель — переход в этот чат из истории
-    // восстановит её.
-    final chat = _chatForGeneration();
+    // L41: чат запроса захвачен при отправке, а не текущий.
+    final chat = target;
     final shown = txt.isEmpty
         ? 'Вложения: ${picked.map((f) => f.name).join(', ')}'
         : txt;
@@ -2292,15 +2519,25 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     if (chat.title == 'Новый чат') {
       chat.title = shown.length > 40 ? '${shown.substring(0, 40)}…' : shown;
     }
-    _input.clear();
-    // L23-tools-multiturn: экзамен и план/смета остаются активными
-    // на следующие ходы, остальные инструменты — один запрос.
-    if (shouldResetChatToolAfterSend(tool)) {
-      selectedChatTool.value = null;
+    // L41: очищаем ввод/вложения/инструмент только видимого чата;
+    // если пользователь уже в другом чате, чистится черновик
+    // чата запроса, чужой черновик не трогается.
+    if (_visibleChatId == chat.id) {
+      _input.clear();
+      _attachments.clear();
+      if (shouldResetChatToolAfterSend(tool)) {
+        selectedChatTool.value = null;
+      }
+      _atBottom = true;
+      _userScrolledUp = false;
+      if (mounted) setState(() {});
+    } else {
+      _drafts[chat.id] = '';
+      _draftAttachments[chat.id] = <AttachmentDraft>[];
+      if (shouldResetChatToolAfterSend(tool)) {
+        _draftTools[chat.id] = null;
+      }
     }
-    setState(() => _attachments.clear());
-    _atBottom = true;
-    _userScrolledUp = false;
     final reply = await _runCompletion(
       chat,
       userApiContent: apiContent,
@@ -2315,6 +2552,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       preliminaryUsage: preliminaryUsage,
       chatToolId: tool?.id ?? '',
       requestedFileFormat: requestedFileFormat ?? '',
+      cfgSnapshot: cfg,
+      capsSnapshot: caps,
     );
     // L34: документ с запрошенным форматом — приложение само
     // собирает файл локально и кладёт карточку под ответ, ещё до
@@ -2477,12 +2716,13 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   /// повтор перекодирует пути обратно в data-URI). Неготовые,
   /// нечитаемые и не-изображения пропускаются.
   Future<(List<String>, List<String>)> _mediaReferenceSelection(
-    int maxRefs,
-  ) async {
+    int maxRefs, [
+    List<AttachmentDraft>? attachments,
+  ]) async {
     final uris = <String>[];
     final paths = <String>[];
     if (maxRefs <= 0) return (uris, paths);
-    for (final a in _attachments) {
+    for (final a in attachments ?? _attachments) {
       if (uris.length >= maxRefs) break;
       if (a.status != AttachmentStatus.ready) continue;
       final uri = await mediaReferenceDataUri(a.file);
@@ -2528,34 +2768,48 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
 
   /// Генерация изображения: результат попадает в чат как сообщение
   /// ассистента с markdown-ссылкой на изображение.
-  Future<void> _sendImage(String txt) async {
+  Future<void> _sendImage(
+    String txt, {
+    Chat? target,
+    EffectiveConfig? cfgSnapshot,
+    ActiveModelCapabilities? capsSnapshot,
+    List<AttachmentDraft>? attachmentsSnapshot,
+    String? aspectRatio,
+    String? mediaResolution,
+    String? mediaQuality,
+    int? mediaSeed,
+  }) async {
     if (txt.isEmpty) {
       _snack('Опишите изображение');
       return;
     }
     // L6a: чат получает активную модель (Flux Klein и т.п.) — переход
     // в этот чат из истории восстановит её.
-    final chat = _chatForGeneration();
-    final cfg = effectiveConfig();
+    final chat = _chatForGeneration(target);
+    final cfg = cfgSnapshot ?? effectiveConfig();
     final modelId = cfg.model.trim();
-    final ratio = _aspectRatio.trim();
+    final ratio = (aspectRatio ?? _aspectRatio).trim();
     // G2-media-references: готовые вложения кодируются в data-URI
     // (data:<mime>;base64,...) и уходят в params['images'] тела
     // POST /v1/media — не больше maxReferenceImages каталога модели.
   // A2-8-T-GIF: GIF — первым кадром в PNG.
-    final caps = _activeModel.current;
+    final caps = capsSnapshot ?? _activeModel.current;
     final maxRefs =
         caps.supportsReferenceImages ? (caps.maxReferenceImages ?? 0) : 0;
-    final (refs, refPaths) = await _mediaReferenceSelection(maxRefs);
+    final (refs, refPaths) =
+        await _mediaReferenceSelection(maxRefs, attachmentsSnapshot);
+    final resolution = mediaResolution ?? _mediaResolution;
+    final quality = mediaQuality ?? _mediaQuality;
+    final seed = mediaSeed ?? _mediaSeed;
     final params = <String, dynamic>{
       if (ratio.isNotEmpty) ParamKeys.aspectRatio: ratio,
-      if ((_mediaResolution ?? '').trim().isNotEmpty)
-        ParamKeys.resolution: _mediaResolution!.trim(),
-      if ((_mediaQuality ?? '').trim().isNotEmpty)
-        ParamKeys.quality: _mediaQuality!.trim(),
+      if ((resolution ?? '').trim().isNotEmpty)
+        ParamKeys.resolution: resolution!.trim(),
+      if ((quality ?? '').trim().isNotEmpty)
+        ParamKeys.quality: quality!.trim(),
       // M1-manual-params-seed: seed задаётся листом «Свои параметры
       // модели» и уходит в input.seed Polza Media API как есть.
-      if (_mediaSeed != null) ParamKeys.seed: _mediaSeed!,
+      if (seed != null) ParamKeys.seed: seed,
     };
     // A2-8-T-REFS: референсы уходят data-URI в тело запроса, а для
     // повтора сохраняются ЛОКАЛЬНЫМИ ПУТЯМИ — в снимке запроса и
@@ -2587,10 +2841,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     if (chat.title == 'Новый чат') {
       chat.title = txt.length > 40 ? '${txt.substring(0, 40)}…' : txt;
     }
-    _input.clear();
-    // G2-media-references: референсы отправлены — вложения расходуются.
-    _attachments.clear();
-    if (mounted) setState(() {});
+    _consumeSentDraft(chat);
     await _generateImage(
       chat: chat,
       prompt: txt,
@@ -2634,9 +2885,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       ],
     );
     chat.messages.add(reply);
-    setState(() => _streaming = true);
+    _updateGeneration(chat, 'media', () {});
     store.touch(chat);
-    _toEnd();
+    if (store.current?.id == chat.id) _toEnd();
 
     final model = conn.model.trim();
     final rawRatio = parameters[ParamKeys.aspectRatio]?.toString().trim() ?? '';
@@ -2653,7 +2904,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       aspectRatio: aspectRatio,
       resumeJobId: resumeJobId.isEmpty ? null : resumeJobId,
     );
-    _imageExecutor = executor;
+    _updateGeneration(chat, 'media', executor.cancel);
     final request = GenerationRequest(
       baseUrl: conn.baseUrl,
       apiKey: conn.apiKey,
@@ -2738,7 +2989,6 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     } catch (e) {
       genError = GenErrorMapper.fromException(e);
     }
-    _imageExecutor = null;
 
     _uiTimer?.cancel();
     _uiTimer = null;
@@ -2794,41 +3044,57 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       await store.save();
       return;
     }
-    setState(() => _streaming = false);
+    _endGeneration(chat);
     store.touch(chat);
     await store.save();
   }
 
   /// Генерация видео: асинхронная задача с PendingPart и прогрессом.
-  Future<void> _sendVideo(String txt) async {
+  Future<void> _sendVideo(
+    String txt, {
+    Chat? target,
+    EffectiveConfig? cfgSnapshot,
+    ActiveModelCapabilities? capsSnapshot,
+    List<AttachmentDraft>? attachmentsSnapshot,
+    String? aspectRatio,
+    int? videoDuration,
+    String? mediaResolution,
+    String? mediaQuality,
+    int? mediaSeed,
+  }) async {
     if (txt.isEmpty) {
       _snack('Опишите видео');
       return;
     }
     // L6a: чат получает активную модель — переход в этот чат из истории
     // восстановит её.
-    final chat = _chatForGeneration();
-    final cfg = effectiveConfig();
+    final chat = _chatForGeneration(target);
+    final cfg = cfgSnapshot ?? effectiveConfig();
     final modelId = cfg.model.trim();
-    final ratio = _aspectRatio.trim();
+    final ratio = (aspectRatio ?? _aspectRatio).trim();
     // G2-media-references: референсы image-to-video — готовые вложения
     // в data-URI, params['images'] тела POST /v1/media, не больше
     // maxReferenceImages каталога (например, 7 у grok-imagine-video-1-5).
     // A2-8-T-GIF: GIF — первым кадром в PNG.
-    final caps = _activeModel.current;
+    final caps = capsSnapshot ?? _activeModel.current;
     final maxRefs =
         caps.supportsReferenceImages ? (caps.maxReferenceImages ?? 0) : 0;
-    final (refs, refPaths) = await _mediaReferenceSelection(maxRefs);
+    final (refs, refPaths) =
+        await _mediaReferenceSelection(maxRefs, attachmentsSnapshot);
+    final duration = videoDuration ?? _videoDuration;
+    final resolution = mediaResolution ?? _mediaResolution;
+    final quality = mediaQuality ?? _mediaQuality;
+    final seed = mediaSeed ?? _mediaSeed;
     final params = <String, dynamic>{
       if (ratio.isNotEmpty) ParamKeys.aspectRatio: ratio,
-      if (_videoDuration != null) ParamKeys.duration: _videoDuration!,
-      if ((_mediaResolution ?? '').trim().isNotEmpty)
-        ParamKeys.resolution: _mediaResolution!.trim(),
-      if ((_mediaQuality ?? '').trim().isNotEmpty)
-        ParamKeys.quality: _mediaQuality!.trim(),
+      if (duration != null) ParamKeys.duration: duration,
+      if ((resolution ?? '').trim().isNotEmpty)
+        ParamKeys.resolution: resolution!.trim(),
+      if ((quality ?? '').trim().isNotEmpty)
+        ParamKeys.quality: quality!.trim(),
       // M1-manual-params-seed: seed задаётся листом «Свои параметры
       // модели» и уходит в input.seed Polza Media API как есть.
-      if (_mediaSeed != null) ParamKeys.seed: _mediaSeed!,
+      if (seed != null) ParamKeys.seed: seed,
     };
     // A2-8-T-REFS: референсы уходят data-URI в тело запроса, а для
     // повтора сохраняются ЛОКАЛЬНЫМИ ПУТЯМИ — в снимке запроса и
@@ -2860,10 +3126,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     if (chat.title == 'Новый чат') {
       chat.title = txt.length > 40 ? '${txt.substring(0, 40)}…' : txt;
     }
-    _input.clear();
-    // G2-media-references: референсы отправлены — вложения расходуются.
-    _attachments.clear();
-    if (mounted) setState(() {});
+    _consumeSentDraft(chat);
     await _generateVideo(
       chat: chat,
       prompt: txt,
@@ -2916,7 +3179,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       ],
     );
     chat.messages.add(reply);
-    setState(() => _streaming = true);
+    _updateGeneration(chat, 'media', _genService.cancel);
     store.touch(chat);
     unawaited(store.save());
     _toEnd();
@@ -3078,7 +3341,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       await store.save();
       return;
     }
-    setState(() => _streaming = false);
+    _endGeneration(chat);
     store.touch(chat);
     await store.save();
   }
@@ -3098,15 +3361,20 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   /// Образец кодируется отдельным путём (не зависит от глобального
   /// ChatService.activeModelAcceptsAudioInput); в снимок хранятся только
   /// безопасные ЛОКАЛЬНЫЕ ПУТИ, не base64.
-  Future<void> _sendAudioSpeech(String txt) async {
+  Future<void> _sendAudioSpeech(
+    String txt, {
+    Chat? target,
+    EffectiveConfig? cfgSnapshot,
+    List<AttachmentDraft>? attachmentsSnapshot,
+  }) async {
     if (txt.isEmpty) {
       _snack('Введите текст для озвучки');
       return;
     }
     // L6a: чат получает активную модель — переход в этот чат из истории
     // восстановит её.
-    final chat = _chatForGeneration();
-    final cfg = effectiveConfig();
+    final chat = _chatForGeneration(target);
+    final cfg = cfgSnapshot ?? effectiveConfig();
     final modelId = cfg.model.trim();
     final audioCaps = await _resolveAudioCaps(modelId);
     if (!mounted) return;
@@ -3116,7 +3384,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     // это подтвердили. Готовые вложения — локальные файлы-образцы.
     final samplePaths = <String>[
       if (audioCaps.supportsVoiceClone)
-        for (final a in _attachments)
+        for (final a in attachmentsSnapshot ?? _attachments)
           if (a.status == AttachmentStatus.ready &&
               a.file.path.trim().isNotEmpty)
             a.file.path,
@@ -3195,12 +3463,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     if (chat.title == 'Новый чат') {
       chat.title = txt.length > 40 ? '${txt.substring(0, 40)}…' : txt;
     }
-    _input.clear();
-    // Вложения (образец клонирования голоса) отправлены — расходуются.
-    _attachments.clear();
-    _atBottom = true;
-    _userScrolledUp = false;
-    if (mounted) setState(() {});
+    _consumeSentDraft(chat);
     await _generateAudioSpeech(
       chat: chat,
       prompt: txt,
@@ -3246,7 +3509,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       ],
     );
     chat.messages.add(reply);
-    setState(() => _streaming = true);
+    _updateGeneration(chat, 'media', _genService.cancel);
     store.touch(chat);
     _toEnd();
 
@@ -3347,7 +3610,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       await store.save();
       return;
     }
-    setState(() => _streaming = false);
+    _endGeneration(chat);
     store.touch(chat);
     await store.save();
   }
@@ -3379,16 +3642,21 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   /// аудиофайл уходит в POST /audio/transcriptions через
   /// GenerationService -> AudioTranscriptionExecutor (R-AUDIO-1);
   /// текст транскрипции появляется в чате ответом модели.
-  Future<void> _sendAudioTranscription() async {
+  Future<void> _sendAudioTranscription(
+    String capturedTxt, {
+    Chat? target,
+    EffectiveConfig? cfgSnapshot,
+    List<AttachmentDraft>? attachmentsSnapshot,
+  }) async {
     final ready = <AttachmentDraft>[
-      for (final a in _attachments)
+      for (final a in attachmentsSnapshot ?? _attachments)
         if (a.status == AttachmentStatus.ready) a,
     ];
     if (ready.isEmpty) {
       _snack('Прикрепите аудиофайл для распознавания речи');
       return;
     }
-    final txt = _input.text.trim();
+    final txt = capturedTxt;
     final picked = <PickedFileRef>[
       for (final a in ready)
         PickedFileRef(attachmentName(a.file.path), a.file.path),
@@ -3407,8 +3675,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
 
     // L6a: чат получает активную модель — переход в этот чат из истории
     // восстановит её.
-    final chat = _chatForGeneration();
-    final cfg = effectiveConfig();
+    final chat = _chatForGeneration(target);
+    final cfg = cfgSnapshot ?? effectiveConfig();
     final modelId = cfg.model.trim();
     final shown = txt.isEmpty
         ? 'Аудио: ${picked.map((f) => f.name).join(', ')}'
@@ -3432,12 +3700,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     if (chat.title == 'Новый чат') {
       chat.title = shown.length > 40 ? '${shown.substring(0, 40)}…' : shown;
     }
-    _input.clear();
-    // Аудиовложение отправлено — расходуется.
-    _attachments.clear();
-    _atBottom = true;
-    _userScrolledUp = false;
-    if (mounted) setState(() {});
+    _consumeSentDraft(chat);
     await _generateAudioTranscription(
       chat: chat,
       apiContent: apiContent,
@@ -3470,7 +3733,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       ],
     );
     chat.messages.add(reply);
-    setState(() => _streaming = true);
+    _updateGeneration(chat, 'media', _genService.cancel);
     store.touch(chat);
     _toEnd();
 
@@ -3537,7 +3800,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       await store.save();
       return;
     }
-    setState(() => _streaming = false);
+    _endGeneration(chat);
     store.touch(chat);
     await store.save();
   }
@@ -3634,10 +3897,12 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   }
 
   /// Добавляет в чат сообщение-ошибку для ErrorBubble.
-  Future<void> _addGenErrorBubble(String text) async {
+  Future<void> _addGenErrorBubble(String text, [Chat? target]) async {
     // L6a: и карточка ошибки фиксирует активную модель на чате —
     // переход в чат с ошибкой восстановит модель того запроса.
-    final chat = _chatForGeneration();
+    // L41: ошибка уходит в чат запроса, даже если пользователь
+    // уже перешёл в другой чат.
+    final chat = _chatForGeneration(target);
     chat.messages.add(ChatMessage(
       id: newId(),
       role: 'assistant',
@@ -3646,7 +3911,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     ));
     store.touch(chat);
     if (mounted) setState(() {});
-    _toEnd();
+    if (store.current?.id == chat.id) _toEnd();
     await store.save();
   }
 
@@ -3715,7 +3980,18 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   /// повтор), без падения.
   Future<void> _regenerate() async {
     final chat = store.current;
-    if (chat == null || chat.messages.isEmpty || _streaming) return;
+    if (chat == null || chat.messages.isEmpty || _isGenerating(chat)) {
+      return;
+    }
+    final gen = _beginGeneration(chat, 'text', () {});
+    try {
+      await _regenerateInner(chat);
+    } finally {
+      _endGeneration(chat, gen);
+    }
+  }
+
+  Future<void> _regenerateInner(Chat chat) async {
     if (chat.messages.last.role == 'assistant') chat.messages.removeLast();
     if (chat.messages.isEmpty) return;
     _atBottom = true;
@@ -3885,10 +4161,15 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     }
   }
 
+  /// L41: стоп останавливает генерацию только видимого чата,
+  /// стримы других чатов продолжают жить.
   void _stop() {
-    _imageExecutor?.cancel();
-    _chatService.cancel();
-    _genService.cancel();
+    final id = store.current?.id;
+    if (id == null) return;
+    final gen = _generations[id];
+    if (gen == null) return;
+    gen.cancelled = true;
+    gen.cancel();
   }
 
   Future<List<Tool>> _activeTools() async {
@@ -4066,19 +4347,27 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     Map<String, dynamic>? preliminaryUsage,
     String chatToolId = '',
     String requestedFileFormat = '',
+    EffectiveConfig? cfgSnapshot,
+    ActiveModelCapabilities? capsSnapshot,
   }) async {
     final reply = ChatMessage(
       id: newId(),
       role: 'assistant',
       chatToolId: chatToolId,
       requestedFileFormat: requestedFileFormat,
+      // L41: маркер живого стрима; снимается при завершении.
+      errorCode: 'streaming',
     );
     chat.messages.add(reply);
-    setState(() => _streaming = true);
+    // L41: у каждого текстового стрима свой ChatService — стримы
+    // разных чатов параллельны и останавливаются по отдельности.
+    final service = ChatService();
+    _updateGeneration(chat, 'text', service.cancel);
     store.touch(chat);
-    _toEnd();
+    if (store.current?.id == chat.id) _toEnd();
+    unawaited(store.save());
 
-    final cfg = effectiveConfig();
+    final cfg = cfgSnapshot ?? effectiveConfig();
     // F2-search-provider: признак «модель принимает вызов инструментов»
     // для режима поиска «провайдер» — supportsTools каталога активной
     // модели. Данных нет (null) либо каталог недоступен — инструмент
@@ -4135,6 +4424,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
 
     ChatMessage? toolMsg;
     GenError? genError;
+    var lastPartialSave = DateTime.now();
     /// jobId последнего прогресса медиа-инструмента: по нему ожидающая
     /// часть замещается результатом (или снимается при ошибке).
     String? pendingMediaJobId;
@@ -4175,7 +4465,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
 
     try {
       final tools = await _activeTools();
-      await for (final ch in _chatService.sendMessage(
+      await for (final ch in service.sendMessage(
         baseUrl: cfg.baseUrl,
         apiKey: cfg.apiKey,
         model: cfg.model,
@@ -4231,6 +4521,14 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         }
         reply.content += ch.content;
         reply.reasoning += ch.reasoning;
+        // L41: частичный ответ периодически на диск — смерть
+        // процесса в фоне не теряет уже полученный текст.
+        final now = DateTime.now();
+        if (now.difference(lastPartialSave) >
+            const Duration(seconds: 5)) {
+          lastPartialSave = now;
+          unawaited(store.save());
+        }
         if (ch.usage != null) {
           final roundCost = MessageCost.fromUsage(
             ch.usage,
@@ -4246,13 +4544,28 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         _scheduleUi();
       }
     } catch (e) {
-      if (!_chatService.wasCancelled) genError = GenErrorMapper.fromException(e);
+      if (!service.wasCancelled) genError = GenErrorMapper.fromException(e);
     }
 
     _uiTimer?.cancel();
     _uiTimer = null;
     final err = genError;
-    if (err != null) {
+    // L41: соединение умерло, пока приложение было в фоне
+    // (система заморозила процесс/сокет) — это прерванный ответ,
+    // а не «Проблема с сетью» с нуля: частичный текст остаётся,
+    // под ним честная плашка с «Продолжить». Настоящая сетевая
+    // ошибка в активном приложении показывается как раньше.
+    final gen = _generations[chat.id];
+    final interruptedInBackground = err != null &&
+        (gen?.backgrounded ?? false) &&
+        (err.code == 'network' || err.code == 'timeout');
+    if (interruptedInBackground) {
+      reply
+        ..errorCode = 'interrupted'
+        ..errorText = 'Ответ прервался, пока приложение было '
+            'свёрнуто. Частичный текст сохранён; «Продолжить» '
+            'отправит запрос заново.';
+    } else if (err != null) {
       reply
         ..errorCode = err.code
         ..errorText = GenErrorMapper.detailsOf(err);
@@ -4260,6 +4573,11 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         reply.reasoning.isEmpty &&
         reply.parts.isEmpty) {
       chat.messages.remove(reply);
+    }
+    if (err == null) {
+      reply
+        ..errorCode = ''
+        ..errorText = '';
     }
     if (err == null && chat.messages.contains(reply)) {
       // Итоговая стоимость всех раундов: токены суммируются всегда,
@@ -4296,17 +4614,18 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       await _materializeResponseFiles(reply, cfg.model.trim());
     }
     final success = err == null &&
-        !_chatService.wasCancelled &&
+        !service.wasCancelled &&
         chat.messages.contains(reply) &&
         reply.content.trim().isNotEmpty;
+    _endGeneration(chat);
     if (!mounted) {
       await store.save();
       return success ? reply : null;
     }
-    setState(() => _streaming = false);
     store.touch(chat);
     await store.save();
     if (err == null &&
+        store.current?.id == chat.id &&
         settings.autoTts &&
         reply.content.trim().isNotEmpty) {
       ttsService.speakAuto(reply.id, reply.content);
@@ -4484,15 +4803,14 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
               IconButton(
                 tooltip: 'Новый чат',
                 icon: const Icon(Icons.add_comment_outlined),
-                onPressed: _streaming
-                    ? null
-                    : () {
-                        store.startNew();
-                        // L6a: новый чат (если создан лениво) фиксирует
-                        // текущую активную модель как модель этого чата.
-                        _recordChatModel(store.current);
-                        _opened();
-                      },
+                // L41: новый чат доступен и во время генерации —
+                // стрим живёт в своём чате.
+                onPressed: () {
+                  _switchVisibleChat('');
+                  store.startNew();
+                  _recordChatModel(store.current);
+                  _opened();
+                },
               ),
               IconButton(
                 tooltip: 'Настройки',
@@ -4515,7 +4833,11 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
             ],
           ),
           drawer: HistoryDrawer(
-            enabled: !_streaming,
+            // L41: история всегда доступна; чаты с живой
+            // генерацией помечены индикатором.
+            enabled: true,
+            generatingChatIds: _generations.keys.toSet(),
+            onNewChat: () => _switchVisibleChat(''),
             onOpened: _opened,
             // L6a-perchat-model-restore: открытие чата из истории
             // восстанавливает модель этого чата (шапка быстрого доступа,
@@ -4824,9 +5146,11 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                   itemBuilder: (context, i) {
                     final m = msgs[i];
                     final isLast = i == msgs.length - 1;
-                    final live = _streaming && isLast && m.role == 'assistant';
+                    final chatGenerating = _isGenerating(chat);
+                    final live =
+                        chatGenerating && isLast && m.role == 'assistant';
                     final canRegenerate =
-                        !_streaming && isLast && m.role == 'assistant';
+                        !chatGenerating && isLast && m.role == 'assistant';
                     final view = MessageView(
                       key: ValueKey(m.id),
                       message: m,
@@ -4862,7 +5186,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                         if (mounted) setState(() {});
                       },
                     );
-                    if (isLast && !_streaming && m.role == 'user') {
+                    if (isLast && !_isGenerating(chat) && m.role == 'user') {
                       return Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
