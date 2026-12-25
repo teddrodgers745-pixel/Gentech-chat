@@ -1,12 +1,15 @@
-// L36 (Tedd, 2026-12-25): меню экспорта — выпадающее сверху
-// справа с чипами формата, «Поделиться» и «Сохранить» (не лист
-// снизу); в чате одна карточка документа и файла, тап открывает
-// встроенный просмотрщик (PDF страницами через PdfRenderer,
-// сверху название/формат и то же меню + «Открыть в Canvas»),
-// «Показать текст» просмотрщик не открывает, смена чипа
-// пересобирает файл и обновляет карточку, устаревание честно
-// помечается с пересборкой, ошибка рендера PDF — панель с
-// «Сохранить»/«Поделиться», а не пустой экран.
+// L36 + L37-form (Tedd, 2026-12-25): меню экспорта — компактное
+// выпадающее сверху справа как старое popup-меню (около 260dp,
+// чипы в одну строку, плотные пункты), не лист снизу и не
+// карточка во всю ширину; в чате одна карточка без близнецов
+// (заголовок один раз, мета одной строкой, имени файла нет),
+// тап открывает встроенный просмотрщик (PDF страницами во весь
+// экран через PdfRenderer, сверху человеческий заголовок и
+// мета, индикатор страницы маленький в правом нижнем углу и
+// прячется, зум на странице), «Показать текст» просмотрщик не
+// открывает, смена чипа пересобирает файл и обновляет
+// карточку, устаревание честно помечается с пересборкой,
+// ошибка рендера PDF — панель с «Сохранить»/«Поделиться».
 
 import 'dart:convert';
 import 'dart:io';
@@ -170,15 +173,34 @@ void main() {
     await tester.pump();
 
     expect(find.byKey(const ValueKey('file_viewer_title')), findsOneWidget);
-    expect(find.text('CRISPR-сегодня.pdf'), findsOneWidget);
-    expect(find.textContaining('PDF ·'), findsOneWidget);
+    // L37: в шапке человеческий заголовок, не имя файла-дефисами.
+    expect(find.text('CRISPR сегодня'), findsOneWidget);
+    expect(find.text('CRISPR-сегодня.pdf'), findsNothing);
+    expect(find.textContaining('PDF · 12 КБ · 3 страницы'),
+        findsOneWidget);
     await pumpUntilFound(
         tester, find.byKey(const ValueKey('file_viewer_pdf_page_0')));
     expect(find.byKey(const ValueKey('file_viewer_pdf_pages')),
         findsOneWidget);
     expect(find.byKey(const ValueKey('file_viewer_pdf_page_0')),
         findsOneWidget);
-    expect(find.text('Страница 1 / 3'), findsOneWidget);
+    // L37: зум-виджет на странице; индикатор маленький в правом
+    // нижнем углу, центральной пилюли «Страница N / M» нет.
+    expect(find.byKey(const ValueKey('file_viewer_pdf_zoom_0')),
+        findsOneWidget);
+    expect(find.byType(InteractiveViewer), findsWidgets);
+    expect(find.text('Страница 1 / 3'), findsNothing);
+    expect(find.text('1 / 3'), findsOneWidget);
+    final indicatorRect =
+        tester.getRect(find.byKey(const ValueKey('file_viewer_page_indicator')));
+    expect(indicatorRect.center.dx, greaterThan(650),
+        reason: 'индикатор в правом углу, rect=$indicatorRect');
+    expect(indicatorRect.bottom, greaterThan(520));
+    // Индикатор прячется через короткую паузу.
+    await tester.pump(const Duration(milliseconds: 1400));
+    final opacity = tester.widget<AnimatedOpacity>(
+        find.byKey(const ValueKey('file_viewer_page_indicator')));
+    expect(opacity.opacity, 0);
 
     await tester.tap(find.byKey(const ValueKey('file_viewer_actions')));
     await tester.pump(const Duration(milliseconds: 350));
@@ -186,6 +208,18 @@ void main() {
     final menu = find.byKey(const ValueKey('file_viewer_menu'));
     expect(menu, findsOneWidget);
     expect(tester.getRect(menu).top, lessThan(160));
+    // L37: компактное меню как старое popup — ширина около 260,
+    // не во весь экран; чипы в одну строку.
+    expect(tester.getRect(menu).width, lessThanOrEqualTo(260));
+    expect(tester.getRect(menu).height, lessThan(230));
+    final chipTops = [
+      for (final f in ['md', 'pdf', 'txt'])
+        tester
+            .getRect(find.byKey(ValueKey('file_viewer_format_$f')))
+            .top,
+    ];
+    expect(chipTops.toSet(), hasLength(1),
+        reason: 'чипы в одну строку, tops=$chipTops');
     expect(find.byKey(const ValueKey('file_viewer_format_md')),
         findsOneWidget);
     expect(find.byKey(const ValueKey('file_viewer_format_pdf')),
@@ -205,7 +239,9 @@ void main() {
     expect(changed?.format, 'md');
     expect(find.byKey(const ValueKey('file_viewer_markdown')),
         findsOneWidget);
-    expect(find.text('CRISPR-сегодня.md'), findsOneWidget);
+    // Заголовок человеческий и после конвертации, имени файла нет.
+    expect(find.text('CRISPR сегодня'), findsWidgets);
+    expect(find.text('CRISPR-сегодня.md'), findsNothing);
 
     await tester.tap(find.byKey(const ValueKey('file_viewer_save')));
     await tester.pump();
@@ -297,6 +333,14 @@ void main() {
     expect(find.byType(BottomSheet), findsNothing);
     expect(tester.getRect(find.byKey(const ValueKey('canvas_menu'))).top,
         lessThan(160));
+    // То же компактное меню, что в просмотрщике: около 260dp,
+    // чипы в одну строку.
+    expect(
+        tester.getRect(find.byKey(const ValueKey('canvas_menu'))).width,
+        lessThanOrEqualTo(260));
+    expect(
+        tester.getRect(find.byKey(const ValueKey('canvas_format_html'))).top,
+        tester.getRect(find.byKey(const ValueKey('canvas_format_txt'))).top);
     expect(find.byKey(const ValueKey('canvas_format_html')),
         findsOneWidget);
     expect(find.byKey(const ValueKey('canvas_format_txt')),
@@ -346,6 +390,14 @@ void main() {
     expect(find.byKey(const ValueKey('make_file_open')), findsNothing);
     expect(find.byKey(const ValueKey('canvas_open')), findsNothing);
     expect(find.text('Открыть в Canvas'), findsOneWidget);
+    // L37-no-twins: заголовок один раз, мета одна строка, имени
+    // файла с дефисами на карточке нет.
+    expect(find.text('CRISPR сегодня'), findsOneWidget);
+    expect(find.text('CRISPR-сегодня.pdf'), findsNothing);
+    expect(find.byKey(const ValueKey('document_file_meta')),
+        findsOneWidget);
+    expect(find.textContaining('PDF · 12 КБ · 3 страницы'),
+        findsOneWidget);
 
     // Кнопка ведёт в редактор, просмотрщик не открывает.
     await tester

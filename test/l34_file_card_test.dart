@@ -384,7 +384,7 @@ void main() {
       await tester.pump();
     }
 
-    testWidgets('свежая карточка: одна карточка, имя, формат, размер, '
+    testWidgets('свежая карточка: без близнецов, заголовок, мета, '
         'страницы, без кнопок экспорта и «Сделать файлом»',
         (tester) async {
       final content = _longMarkdown();
@@ -407,7 +407,13 @@ void main() {
           findsOneWidget);
       expect(find.byKey(const ValueKey('generated_file_card')),
           findsNothing);
-      expect(find.text('CRISPR-сегодня.pdf'), findsOneWidget);
+      // L37-no-twins: одна личность — человеческий заголовок
+      // один раз и мета одной строкой, имени файла с дефисами
+      // и дубля формата на карточке нет.
+      expect(find.text('CRISPR сегодня'), findsOneWidget);
+      expect(find.text('CRISPR-сегодня.pdf'), findsNothing);
+      expect(find.byKey(const ValueKey('document_file_meta')),
+          findsOneWidget);
       expect(find.textContaining('PDF · 12 КБ · 3 страницы'),
           findsOneWidget);
       // Действия переехали в просмотрщик (меню сверху справа).

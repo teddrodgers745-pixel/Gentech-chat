@@ -378,8 +378,13 @@ void main() {
           findsOneWidget);
       expect(find.byKey(const ValueKey('generated_file_card')),
           findsNothing);
+      // L37-no-twins: заголовок один раз, имени файла-дефисами нет.
       expect(find.textContaining('CRISPR: главные новости'),
-          findsWidgets);
+          findsOneWidget);
+      expect(find.textContaining('CRISPR-главные-новости'),
+          findsNothing);
+      expect(find.byKey(const ValueKey('document_file_meta')),
+          findsOneWidget);
       final cardTop = tester
           .getRect(find.byKey(const ValueKey('document_file_card')))
           .top;

@@ -1,9 +1,14 @@
 // Copyright (c) 2026 Minkail. All rights reserved.
 
-// L36-one-card (Tedd, 2026-12-25): в чате ОДНА карточка вместо
-// двух (компактный блок документа + карточка файла). Заголовок,
-// начало текста, «Показать текст»/«Скрыть текст», внизу строка
-// файла: иконка, имя, формат, размер, страницы. Кнопок
+// L36-one-card + L37-no-twins (Tedd, 2026-12-25): в чате ОДНА
+// карточка и одна личность документа, без «близнецов»
+// (заголовок документа сверху + тот же файл именем-дефисами
+// снизу). Шапка: иконка текущего формата + человеческий
+// заголовок, под ним мета одной строкой «PDF · 24 КБ ·
+// 2 страницы», начало текста максимум 2 строки,
+// «Показать текст»/«Скрыть текст». Имя файла в чате не
+// показывается: оно живёт в просмотрщике при сохранении/
+// шаринге и в снеке пути. Кнопок
 // «Открыть документ»/«Сохранить»/«Поделиться» на карточке нет:
 // тап по телу карточки открывает встроенный просмотрщик, где
 // сверху формат чипами и действия. Явная кнопка «Открыть в
@@ -27,7 +32,6 @@ import '../features/canvas/file_viewer_screen.dart';
 import '../features/canvas/generated_file_service.dart';
 import '../models/chat_message.dart';
 import '../models/generated_file.dart';
-import '../theme.dart';
 import 'generated_file_card.dart' show generatedFileFormatIcon;
 
 /// Открывает просмотрщик файла этого сообщения. Источник —
@@ -224,29 +228,60 @@ class _DocumentFileCardState extends State<DocumentFileCard> {
                   Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Icon(Icons.description_rounded,
-                          size: 20, color: p.accent),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          title,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: widget.size,
-                            fontWeight: FontWeight.w600,
-                            color: p.text,
-                            height: 1.3,
-                          ),
+                      Container(
+                        width: 36,
+                        height: 36,
+                        decoration: BoxDecoration(
+                          color: p.accent.withValues(alpha: 0.14),
+                          shape: BoxShape.circle,
+                        ),
+                        child: Icon(
+                          meta != null
+                              ? generatedFileFormatIcon(meta.format)
+                              : Icons.description_rounded,
+                          size: 18,
+                          color: p.accent,
                         ),
                       ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              title,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: widget.size,
+                                fontWeight: FontWeight.w600,
+                                color: p.text,
+                                height: 1.3,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              _metaLine(meta),
+                              key: ValueKey(widget.unavailableFormat != null && meta == null
+                                  ? 'document_file_unavailable'
+                                  : 'document_file_meta'),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style:
+                                  TextStyle(fontSize: 12.5, color: p.muted),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Icon(Icons.chevron_right_rounded,
+                          size: 20, color: p.muted),
                     ],
                   ),
                   if (widget.excerpt.isNotEmpty) ...[
                     const SizedBox(height: 6),
                     Text(
                       widget.excerpt,
-                      maxLines: 4,
+                      maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         fontSize: (widget.size * 0.85).clamp(12.5, 16.0),
@@ -292,49 +327,39 @@ class _DocumentFileCardState extends State<DocumentFileCard> {
                         ),
                     ],
                   ),
-                  Divider(height: 14, color: p.divider),
-                  if (meta != null)
-                    _fileRow(p, meta)
-                  else if (widget.unavailableFormat != null)
-                    Text(
-                      'Формат ${generatedFileFormatLabel(widget.unavailableFormat!)} '
-                      'пока не собирается. Тап — открыть документ в '
-                      'доступном формате.',
-                      key: const ValueKey('document_file_unavailable'),
-                      style: TextStyle(
-                          fontSize: 12.5, color: p.muted, height: 1.35),
-                    )
-                  else
-                    Text(
-                      'Файл ещё не собран. Тап — просмотр и выбор формата.',
-                      style: TextStyle(fontSize: 12.5, color: p.muted),
-                    ),
                   if (meta != null && (_missing || _stale)) ...[
-                    const SizedBox(height: 8),
-                    Text(
-                      _missing
-                          ? 'Файл не найден на устройстве. Документ на '
-                              'месте, файл можно пересобрать.'
-                          : 'Документ в Canvas изменён после сборки '
-                              'файла. Карточка хранит прежнюю версию.',
-                      style: TextStyle(
-                          fontSize: 12.5, color: p.muted, height: 1.35),
-                    ),
-                    if (widget.onRebuild != null)
-                      Align(
-                        alignment: Alignment.centerLeft,
-                        child: TextButton.icon(
-                          key: const ValueKey('generated_file_rebuild'),
-                          style: TextButton.styleFrom(
-                            visualDensity: VisualDensity.compact,
-                            padding:
-                                const EdgeInsets.symmetric(horizontal: 6),
+                    const SizedBox(height: 4),
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Expanded(
+                          child: Text(
+                            _missing
+                                ? 'Файл не найден на устройстве, '
+                                    'документ на месте.'
+                                : 'Документ изменён после сборки '
+                                    'файла.',
+                            style: TextStyle(
+                                fontSize: 12.5,
+                                color: p.muted,
+                                height: 1.35),
                           ),
-                          onPressed: _busy ? null : _rebuild,
-                          icon: const Icon(Icons.refresh_rounded, size: 17),
-                          label: const Text('Пересобрать'),
                         ),
-                      ),
+                        if (widget.onRebuild != null)
+                          TextButton.icon(
+                            key: const ValueKey('generated_file_rebuild'),
+                            style: TextButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 6),
+                            ),
+                            onPressed: _busy ? null : _rebuild,
+                            icon: const Icon(Icons.refresh_rounded,
+                                size: 17),
+                            label: const Text('Пересобрать'),
+                          ),
+                      ],
+                    ),
                   ],
                 ],
               ),
@@ -349,50 +374,22 @@ class _DocumentFileCardState extends State<DocumentFileCard> {
     );
   }
 
-  Widget _fileRow(Palette p, GeneratedFileMeta meta) {
-    final metaLine = <String>[
-      generatedFileFormatLabel(meta.format),
-      generatedFileSizeLabel(meta.sizeBytes),
-      if (meta.pageCount != null) generatedFilePagesLabel(meta.pageCount!),
-    ].join(' · ');
-    return Row(
-      children: [
-        Container(
-          width: 36,
-          height: 36,
-          decoration: BoxDecoration(
-            color: p.accent.withValues(alpha: 0.14),
-            shape: BoxShape.circle,
-          ),
-          child: Icon(generatedFileFormatIcon(meta.format),
-              size: 18, color: p.accent),
-        ),
-        const SizedBox(width: 10),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                meta.fileName,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 14,
-                  fontWeight: FontWeight.w600,
-                  color: p.text,
-                  height: 1.3,
-                ),
-              ),
-              const SizedBox(height: 2),
-              Text(
-                metaLine,
-                style: TextStyle(fontSize: 12.5, color: p.muted),
-              ),
-            ],
-          ),
-        ),
-        Icon(Icons.chevron_right_rounded, size: 20, color: p.muted),
-      ],
-    );
+  /// Мета одной строкой под заголовком. Несобираемый формат —
+  /// честная пометка здесь же, без второй личности файла.
+  String _metaLine(GeneratedFileMeta? meta) {
+    if (meta != null) {
+      return <String>[
+        generatedFileFormatLabel(meta.format),
+        generatedFileSizeLabel(meta.sizeBytes),
+        if (meta.pageCount != null)
+          generatedFilePagesLabel(meta.pageCount!),
+      ].join(' · ');
+    }
+    final unavailable = widget.unavailableFormat;
+    if (unavailable != null) {
+      return 'Формат ${generatedFileFormatLabel(unavailable)} '
+          'пока не собирается';
+    }
+    return 'Файл ещё не собран';
   }
 }

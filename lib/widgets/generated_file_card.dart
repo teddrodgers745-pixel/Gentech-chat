@@ -1,10 +1,12 @@
 // Copyright (c) 2026 Minkail. All rights reserved.
 
-// L34-file-card + L36-one-card (Tedd, 2026-12-25): карточка
-// готового файла в чате для коротких документов (длинные
-// документные сообщения показывает одна объединённая карточка
-// DocumentFileCard). Кнопок экспорта на карточке нет: тап
-// открывает встроенный просмотрщик, где сверху формат чипами и
+// L34-file-card + L36-one-card + L37-no-twins (Tedd,
+// 2026-12-25): карточка готового файла в чате для коротких
+// документов (длинные документные сообщения показывает одна
+// объединённая карточка DocumentFileCard). Одна личность:
+// иконка формата + человеческий заголовок, мета одной строкой;
+// имени файла с дефисами в чате нет. Кнопок экспорта на
+// карточке нет: тап открывает встроенный просмотрщик, где сверху формат чипами и
 // «Поделиться»/«Сохранить»/«Открыть в Canvas».
 //
 // Если документ в Canvas изменили после сборки, карточка честно
@@ -80,6 +82,23 @@ class _GeneratedFileCardState extends State<GeneratedFileCard> {
       force: widget.message.chatToolId == 'create_document',
     );
     return candidate?.text ?? widget.message.content;
+  }
+
+  /// Человеческий заголовок документа, а не имя файла с
+  /// дефисами (L37-no-twins): имя живёт в просмотрщике при
+  /// сохранении/шаринге и в снеке пути.
+  String get _title {
+    final candidate = canvasCandidateFor(
+      widget.message.content,
+      force: widget.message.chatToolId == 'create_document',
+    );
+    final title = candidate?.title.trim() ?? '';
+    if (title.isNotEmpty) return title;
+    final name = _meta.fileName;
+    final dot = name.lastIndexOf('.');
+    final stem = dot > 0 ? name.substring(0, dot) : name;
+    final human = stem.replaceAll(RegExp(r'[-_]+'), ' ').trim();
+    return human.isEmpty ? 'Документ' : human;
   }
 
   @override
@@ -187,7 +206,7 @@ class _GeneratedFileCardState extends State<GeneratedFileCard> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      meta.fileName,
+                      _title,
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
@@ -214,8 +233,7 @@ class _GeneratedFileCardState extends State<GeneratedFileCard> {
               _missing
                   ? 'Файл не найден на устройстве. Документ на месте, '
                       'файл можно пересобрать.'
-                  : 'Документ в Canvas изменён после сборки файла. '
-                      'Карточка хранит прежнюю версию.',
+                  : 'Документ изменён после сборки файла.',
               style: TextStyle(fontSize: 12.5, color: p.muted, height: 1.35),
             ),
           ],

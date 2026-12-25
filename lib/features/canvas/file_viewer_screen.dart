@@ -1,11 +1,16 @@
 // Copyright (c) 2026 Minkail. All rights reserved.
 
-// L36-file-viewer (Tedd, 2026-12-25): встроенный просмотрщик
-// готового файла по тапу на карточку в чате. Не Canvas (там
-// правки) и не внешнее приложение: сверху название файла и
-// формат, справа сверху иконка действий с выпадающим меню, как в
-// Canvas, — чипы форматов (конвертация там же), «Поделиться»,
-// «Сохранить», «Открыть в Canvas». Никакого меню снизу.
+// L36-file-viewer + L37-viewer-form (Tedd, 2026-12-25):
+// встроенный просмотрщик готового файла по тапу на карточку в
+// чате. Не Canvas (там правки) и не внешнее приложение: сверху
+// человеческий заголовок документа и мета «PDF · 24 КБ ·
+// 2 страницы», справа сверху иконка действий с компактным
+// выпадающим меню, как в Canvas, — чипы форматов (конвертация
+// там же), «Поделиться», «Сохранить», «Открыть в Canvas».
+// Никакого меню снизу. PDF — страницами во весь экран: поля
+// около 12dp, без белых плит со скруглениями на чёрном,
+// индикатор страницы маленький в правом нижнем углу и прячется,
+// зум щипком и двойным тапом.
 //
 // PDF показывается настоящими страницами системным PdfRenderer
 // через локальный плагин gentech_downloads, локально, файл
@@ -18,6 +23,7 @@
 // честно показывает прежний файл с пометкой и «Пересобрать», а
 // не подменяет его молча.
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -328,18 +334,36 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
     }
   }
 
-  String get _title =>
-      _data?.fileName ?? _meta?.fileName ?? _source.title;
+  /// Человеческий заголовок документа, а не имя файла с
+  /// дефисами (L37): имя файла показывается при сохранении/
+  /// шаринге и в снеке пути, в шапке ему не место.
+  String get _title {
+    final title = _source.title.trim();
+    if (title.isNotEmpty) return title;
+    final name = _data?.fileName ?? _meta?.fileName ?? 'Документ';
+    final dot = name.lastIndexOf('.');
+    final stem = dot > 0 ? name.substring(0, dot) : name;
+    final human = stem.replaceAll(RegExp(r'[-_]+'), ' ').trim();
+    return human.isEmpty ? 'Документ' : human;
+  }
+
+  bool get _isPdf => (_data?.format ?? _format) == 'pdf';
+
+  /// Фон просмотрщика PDF: нейтральный серый, на котором белая
+  /// страница читается как страница, а не плита на чёрном.
+  Color _viewerBackground(Palette p) {
+    if (!_isPdf) return p.bg;
+    return p.isDark ? const Color(0xFF2B2B2B) : const Color(0xFFE9E5DE);
+  }
 
   String get _subtitle {
-    final size = _data?.bytes.length ??
-        (_meta != null && _meta!.format == _format
-            ? _meta!.sizeBytes
-            : null);
-    final pages = _data?.pageCount ??
-        (_meta != null && _meta!.format == _format
-            ? _meta!.pageCount
-            : null);
+    // Мета показанного файла: размер/страницы из метаданных
+    // карточки, когда формат совпадает, — подзаголовок не прыгает
+    // между загрузкой байтов и конвертацией.
+    final shownFormat = _data?.format ?? _format;
+    final metaMatches = _meta != null && _meta!.format == shownFormat;
+    final size = metaMatches ? _meta!.sizeBytes : _data?.bytes.length;
+    final pages = metaMatches ? _meta!.pageCount : _data?.pageCount;
     final parts = <String>[
       generatedFileFormatLabel(_data?.format ?? _format),
       if (size != null) generatedFileSizeLabel(size),
@@ -354,10 +378,11 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
       listenable: settings,
       builder: (context, _) {
         final p = settings.palette;
+        final background = _viewerBackground(p);
         return Scaffold(
-          backgroundColor: p.bg,
+          backgroundColor: background,
           appBar: AppBar(
-            backgroundColor: p.bg,
+            backgroundColor: background,
             foregroundColor: p.text,
             elevation: 0,
             titleSpacing: 0,
@@ -417,7 +442,11 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
                     actionKey: 'file_viewer_rebuild',
                     onAction: _busy ? null : () => _convert(_format),
                   ),
-                Expanded(child: _buildBody(p)),
+                Expanded(
+                  child: _isPdf
+                      ? _buildBody(p)
+                      : ColoredBox(color: p.bg, child: _buildBody(p)),
+                ),
               ],
             ),
           ),
@@ -597,10 +626,16 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
   }
 }
 
-/// Страницы PDF вертикальным списком: рендер по ширине экрана
-/// лениво по страницам, кэш будущих PNG, индикатор «Страница N / M»
-/// и зум щипком на странице. Ошибка рендера — честная панель с
-/// «Сохранить»/«Поделиться», а не пустой экран.
+/// Страницы PDF непрерывной прокруткой во весь экран (L37):
+/// страница во всю ширину с полями около 12dp, без скруглений-
+/// плит, лёгкая тень, небольшой зазор между страницами.
+/// Индикатор страницы маленький в правом нижнем углу,
+/// полупрозрачный, появляется при прокрутке и прячется через
+/// короткую паузу; текст по центру не закрывает. Зум щипком и
+/// двойным тапом на странице, повторный двойной тап — обратно
+/// к fit-width. Ошибка рендера — честная панель с
+/// «Сохранить»/«Поделиться», а не пустой экран. Ссылки внутри
+/// PDF — картинка страницы, не нажимаются.
 class _PdfPagesView extends StatefulWidget {
   final String path;
   final PdfPageRenderer renderer;
@@ -622,34 +657,54 @@ class _PdfPagesView extends StatefulWidget {
 }
 
 class _PdfPagesViewState extends State<_PdfPagesView> {
+  static const double _margin = 12;
+  static const double _gap = 12;
+
   final ScrollController _scroll = ScrollController();
   final Map<int, Future<Uint8List>> _cache = <int, Future<Uint8List>>{};
   final Map<int, double> _heights = <int, double>{};
   late final Future<int> _pageCount;
   int _currentPage = 1;
   double _pageWidth = 360;
+  bool _indicatorVisible = true;
+  Timer? _indicatorTimer;
 
   @override
   void initState() {
     super.initState();
     _pageCount = widget.renderer.pageCount(widget.path);
     _scroll.addListener(_onScroll);
+    _scheduleIndicatorHide();
   }
 
   @override
   void dispose() {
+    _indicatorTimer?.cancel();
     _scroll.removeListener(_onScroll);
     _scroll.dispose();
     super.dispose();
   }
 
+  void _scheduleIndicatorHide() {
+    _indicatorTimer?.cancel();
+    _indicatorTimer = Timer(const Duration(milliseconds: 1200), () {
+      if (mounted && _indicatorVisible) {
+        setState(() => _indicatorVisible = false);
+      }
+    });
+  }
+
   void _onScroll() {
+    if (!_indicatorVisible && mounted) {
+      setState(() => _indicatorVisible = true);
+    }
+    _scheduleIndicatorHide();
     if (!_scroll.hasClients) return;
     final probe = _scroll.offset + _scroll.position.viewportDimension / 3;
-    var acc = 16.0;
+    var acc = _margin;
     var page = 1;
     while (true) {
-      final h = (_heights[page - 1] ?? _pageWidth * 1.414) + 12;
+      final h = (_heights[page - 1] ?? _pageWidth * 1.414) + _gap;
       if (probe < acc + h) break;
       acc += h;
       page++;
@@ -680,6 +735,24 @@ class _PdfPagesViewState extends State<_PdfPagesView> {
     final h = be32(20);
     if (w <= 0 || h <= 0) return null;
     return h / w;
+  }
+
+  Widget _pageShell(Palette p, Widget child) {
+    return Container(
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(2),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.28),
+            blurRadius: 8,
+            offset: const Offset(0, 2),
+          ),
+        ],
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: child,
+    );
   }
 
   @override
@@ -738,7 +811,8 @@ class _PdfPagesViewState extends State<_PdfPagesView> {
         final current = _currentPage.clamp(1, count);
         return LayoutBuilder(
           builder: (context, constraints) {
-            _pageWidth = (constraints.maxWidth - 32).clamp(200.0, 900.0);
+            _pageWidth =
+                (constraints.maxWidth - _margin * 2).clamp(200.0, 1100.0);
             final dpr = MediaQuery.devicePixelRatioOf(context);
             final renderWidth =
                 (_pageWidth * dpr).round().clamp(600, 1600);
@@ -747,11 +821,12 @@ class _PdfPagesViewState extends State<_PdfPagesView> {
                 ListView.builder(
                   key: const ValueKey('file_viewer_pdf_pages'),
                   controller: _scroll,
-                  padding: const EdgeInsets.fromLTRB(16, 16, 16, 56),
+                  padding: const EdgeInsets.fromLTRB(
+                      _margin, _margin, _margin, 28),
                   itemCount: count,
                   itemBuilder: (context, page) {
                     return Padding(
-                      padding: const EdgeInsets.only(bottom: 12),
+                      padding: const EdgeInsets.only(bottom: _gap),
                       child: FutureBuilder<Uint8List>(
                         future: _pageBytes(page, renderWidth),
                         builder: (context, pageSnapshot) {
@@ -761,49 +836,34 @@ class _PdfPagesViewState extends State<_PdfPagesView> {
                                 pageSnapshot.connectionState ==
                                         ConnectionState.done &&
                                     pageSnapshot.hasError;
-                            return Container(
-                              height: _pageWidth * 1.414,
-                              alignment: Alignment.center,
-                              decoration: BoxDecoration(
+                            return _pageShell(
+                              p,
+                              Container(
+                                height: _pageWidth * 1.414,
+                                alignment: Alignment.center,
                                 color: p.card,
-                                borderRadius: BorderRadius.circular(8),
-                                border: Border.all(color: p.border),
+                                child: failed
+                                    ? Text(
+                                        'Страница ${page + 1} не '
+                                        'отрисовалась.',
+                                        style: TextStyle(color: p.muted),
+                                      )
+                                    : const CircularProgressIndicator(
+                                        strokeWidth: 2),
                               ),
-                              child: failed
-                                  ? Text(
-                                      'Страница ${page + 1} не '
-                                      'отрисовалась.',
-                                      style: TextStyle(color: p.muted),
-                                    )
-                                  : const CircularProgressIndicator(
-                                      strokeWidth: 2),
                             );
                           }
                           final aspect = _pngAspect(bytes) ?? 1.414;
                           _heights[page] = _pageWidth * aspect;
-                          return InteractiveViewer(
-                            minScale: 1,
-                            maxScale: 4,
-                            child: ClipRRect(
-                              borderRadius: BorderRadius.circular(8),
-                              child: Image.memory(
-                                bytes,
-                                key: ValueKey('file_viewer_pdf_page_$page'),
-                                width: _pageWidth,
-                                fit: BoxFit.fitWidth,
-                                gaplessPlayback: true,
-                                errorBuilder: (context, error, stack) =>
-                                    Container(
-                                  height: _pageWidth * 1.414,
-                                  alignment: Alignment.center,
-                                  color: p.card,
-                                  child: Text(
-                                    'Страница ${page + 1} не '
-                                    'отрисовалась.',
-                                    style: TextStyle(color: p.muted),
-                                  ),
-                                ),
-                              ),
+                          return _pageShell(
+                            p,
+                            _ZoomablePdfPage(
+                              key: ValueKey('file_viewer_pdf_zoom_$page'),
+                              bytes: bytes,
+                              page: page,
+                              width: _pageWidth,
+                              aspect: aspect,
+                              palette: p,
                             ),
                           );
                         },
@@ -812,22 +872,25 @@ class _PdfPagesViewState extends State<_PdfPagesView> {
                   },
                 ),
                 Positioned(
-                  left: 0,
-                  right: 0,
-                  bottom: 12,
-                  child: Center(
-                    child: Container(
+                  right: 16,
+                  bottom: 16,
+                  child: IgnorePointer(
+                    child: AnimatedOpacity(
                       key: const ValueKey('file_viewer_page_indicator'),
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 12, vertical: 5),
-                      decoration: BoxDecoration(
-                        color: p.surface.withValues(alpha: 0.88),
-                        borderRadius: BorderRadius.circular(20),
-                        border: Border.all(color: p.border),
-                      ),
-                      child: Text(
-                        'Страница $current / $count',
-                        style: TextStyle(fontSize: 12, color: p.text),
+                      opacity: _indicatorVisible ? 1 : 0,
+                      duration: const Duration(milliseconds: 200),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 8, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: Colors.black.withValues(alpha: 0.55),
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Text(
+                          '$current / $count',
+                          style: const TextStyle(
+                              fontSize: 11.5, color: Colors.white),
+                        ),
                       ),
                     ),
                   ),
@@ -837,6 +900,179 @@ class _PdfPagesViewState extends State<_PdfPagesView> {
           },
         );
       },
+    );
+  }
+}
+
+/// Одна страница PDF с зумом: щипок через InteractiveViewer,
+/// двойной тап — зум к точке, повторный — обратно к fit-width.
+/// Панорама включена только в увеличенном состоянии, чтобы в
+/// исходном масштабе вертикальная прокрутка между страницами
+/// не конкурировала с жестом страницы.
+class _ZoomablePdfPage extends StatefulWidget {
+  final Uint8List bytes;
+  final int page;
+  final double width;
+  final double aspect;
+  final Palette palette;
+
+  const _ZoomablePdfPage({
+    super.key,
+    required this.bytes,
+    required this.page,
+    required this.width,
+    required this.aspect,
+    required this.palette,
+  });
+
+  @override
+  State<_ZoomablePdfPage> createState() => _ZoomablePdfPageState();
+}
+
+class _ZoomablePdfPageState extends State<_ZoomablePdfPage>
+    with SingleTickerProviderStateMixin {
+  static const double _doubleTapScale = 2.5;
+
+  final TransformationController _transform = TransformationController();
+  late final AnimationController _anim = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 220),
+  );
+  Animation<Matrix4>? _matrixAnim;
+  bool _zoomed = false;
+
+  int _activePointers = 0;
+  bool _multiTouch = false;
+  Offset? _downPosition;
+  Offset? _lastTapPosition;
+  Duration? _lastTapTime;
+
+  @override
+  void initState() {
+    super.initState();
+    _anim.addListener(_applyAnimation);
+    _transform.addListener(_onTransformChanged);
+  }
+
+  void _applyAnimation() {
+    final animation = _matrixAnim;
+    if (animation != null) _transform.value = animation.value;
+  }
+
+  void _onTransformChanged() {
+    final zoomed = _transform.value.getMaxScaleOnAxis() > 1.01;
+    if (zoomed != _zoomed && mounted) {
+      setState(() => _zoomed = zoomed);
+    }
+  }
+
+  @override
+  void dispose() {
+    _anim.dispose();
+    _transform.dispose();
+    super.dispose();
+  }
+
+  // Сырые события Listener вместо GestureDetector.onDoubleTap:
+  // они приходят независимо от того, кто победил в жестовой
+  // арене (пан/скейл InteractiveViewer или скролл списка), —
+  // тот же приём, что в fullscreen_image_viewer.
+  void _handlePointerDown(Offset position, Duration timeStamp) {
+    _activePointers += 1;
+    if (_activePointers > 1) {
+      _multiTouch = true;
+      return;
+    }
+    _downPosition = position;
+    final lastPos = _lastTapPosition;
+    final lastTime = _lastTapTime;
+    _lastTapPosition = null;
+    _lastTapTime = null;
+    if (lastPos == null || lastTime == null) return;
+    final delta = timeStamp - lastTime;
+    if (delta < const Duration(milliseconds: 40) ||
+        delta > const Duration(milliseconds: 300)) {
+      return;
+    }
+    if ((position - lastPos).distance > 100) return;
+    _zoomAt(position);
+  }
+
+  void _handlePointerUp(Offset position, Duration timeStamp) {
+    if (_activePointers > 0) _activePointers -= 1;
+    if (_activePointers > 0) return;
+    final wasMultiTouch = _multiTouch;
+    _multiTouch = false;
+    if (wasMultiTouch) return;
+    final down = _downPosition;
+    _downPosition = null;
+    if (down == null || (position - down).distance > 18) return;
+    _lastTapPosition = position;
+    _lastTapTime = timeStamp;
+  }
+
+  void _handlePointerCancel() {
+    _activePointers = 0;
+    _multiTouch = false;
+    _downPosition = null;
+  }
+
+  void _zoomAt(Offset position) {
+    final current = _transform.value;
+    final zoomIn = current.getMaxScaleOnAxis() <= 1.01;
+    final Matrix4 target;
+    if (zoomIn) {
+      // Точка под пальцем остаётся на месте: s * p + t = p.
+      target = Matrix4.identity()
+        ..translateByDouble(
+          position.dx * (1 - _doubleTapScale),
+          position.dy * (1 - _doubleTapScale),
+          0,
+          1,
+        )
+        ..scaleByDouble(_doubleTapScale, _doubleTapScale, 1, 1);
+    } else {
+      target = Matrix4.identity();
+    }
+    _matrixAnim = Matrix4Tween(begin: current, end: target).animate(
+      CurvedAnimation(parent: _anim, curve: Curves.easeOutCubic),
+    );
+    _anim.forward(from: 0);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = widget.palette;
+    return Listener(
+      onPointerDown: (event) =>
+          _handlePointerDown(event.localPosition, event.timeStamp),
+      onPointerUp: (event) =>
+          _handlePointerUp(event.localPosition, event.timeStamp),
+      onPointerCancel: (_) => _handlePointerCancel(),
+      child: InteractiveViewer(
+        transformationController: _transform,
+        minScale: 1,
+        maxScale: 4,
+        panEnabled: _zoomed,
+        scaleEnabled: true,
+        child: Image.memory(
+          widget.bytes,
+          key: ValueKey('file_viewer_pdf_page_${widget.page}'),
+          width: widget.width,
+          height: widget.width * widget.aspect,
+          fit: BoxFit.fill,
+          gaplessPlayback: true,
+          errorBuilder: (context, error, stack) => Container(
+            height: widget.width * 1.414,
+            alignment: Alignment.center,
+            color: p.card,
+            child: Text(
+              'Страница ${widget.page + 1} не отрисовалась.',
+              style: TextStyle(color: p.muted),
+            ),
+          ),
+        ),
+      ),
     );
   }
 }
