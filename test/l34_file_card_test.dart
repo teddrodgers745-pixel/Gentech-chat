@@ -376,7 +376,12 @@ void main() {
         ),
       );
       await tester.pump();
-      await tester.pump(const Duration(milliseconds: 50));
+      // Карточка проверяет устаревание реальным async IO (файл на
+      // диске + CanvasStore): в fake-async зоне виджет-теста он сам
+      // не завершается, даём ему настоящее время.
+      await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 100)));
+      await tester.pump();
     }
 
     testWidgets('свежая карточка: имя, формат, размер, страницы, кнопки',
