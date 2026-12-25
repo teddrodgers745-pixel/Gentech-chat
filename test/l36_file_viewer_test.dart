@@ -187,11 +187,18 @@ void main() {
         findsOneWidget);
     expect(find.byKey(const ValueKey('file_viewer_pdf_page_0')),
         findsOneWidget);
-    // L37: зум-виджет на странице; индикатор маленький в правом
+    // L39: зум один общий на документ, не по странице:
+    // InteractiveViewer на страницах нет, область зума одна,
+    // страницы одинаковой ширины. Индикатор маленький в правом
     // нижнем углу, центральной пилюли «Страница N / M» нет.
-    expect(find.byKey(const ValueKey('file_viewer_pdf_zoom_0')),
+    expect(find.byKey(const ValueKey('file_viewer_pdf_zoom')),
         findsOneWidget);
-    expect(find.byType(InteractiveViewer), findsWidgets);
+    expect(find.byType(InteractiveViewer), findsNothing);
+    final page0Width =
+        tester.getRect(find.byKey(const ValueKey('file_viewer_pdf_page_0'))).width;
+    expect(
+        tester.getRect(find.byKey(const ValueKey('file_viewer_pdf_page_1'))).width,
+        page0Width);
     expect(find.text('Страница 1 / 3'), findsNothing);
     expect(find.text('1 / 3'), findsOneWidget);
     final indicatorRect =
@@ -204,6 +211,33 @@ void main() {
     final opacity = tester.widget<AnimatedOpacity>(
         find.byKey(const ValueKey('file_viewer_page_indicator')));
     expect(opacity.opacity, 0);
+
+    // Двойной тап увеличивает весь документ: первая и вторая
+    // страницы шире в одном масштабе; повторный двойной тап
+    // возвращает fit-width.
+    // Центр экрана просмотрщика: центр самой страницы в тесте
+    // ниже видимой области, страница выше экрана.
+    const zoomCenter = Offset(400, 300);
+    await tester.tapAt(zoomCenter);
+    await tester.pump(const Duration(milliseconds: 90));
+    await tester.tapAt(zoomCenter);
+    await tester.pump(const Duration(milliseconds: 350));
+    final zoomedWidth =
+        tester.getRect(find.byKey(const ValueKey('file_viewer_pdf_page_0'))).width;
+    expect(zoomedWidth, greaterThan(page0Width * 2),
+        reason: 'двойной тап должен увеличить документ целиком');
+    expect(
+        tester.getRect(find.byKey(const ValueKey('file_viewer_pdf_page_1'))).width,
+        zoomedWidth,
+        reason: 'вторая страница в том же масштабе, что первая');
+    await tester.tapAt(zoomCenter);
+    await tester.pump(const Duration(milliseconds: 90));
+    await tester.tapAt(zoomCenter);
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(
+        tester.getRect(find.byKey(const ValueKey('file_viewer_pdf_page_0'))).width,
+        closeTo(page0Width, 1),
+        reason: 'повторный двойной тап возвращает fit-width');
 
     await tester.tap(find.byKey(const ValueKey('file_viewer_actions')));
     await tester.pump(const Duration(milliseconds: 350));

@@ -631,9 +631,15 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
 /// плит, лёгкая тень, небольшой зазор между страницами.
 /// Индикатор страницы маленький в правом нижнем углу,
 /// полупрозрачный, появляется при прокрутке и прячется через
-/// короткую паузу; текст по центру не закрывает. Зум щипком и
-/// двойным тапом на странице, повторный двойной тап — обратно
-/// к fit-width. Ошибка рендера — честная панель с
+/// короткую паузу; текст по центру не закрывает. Зум — один
+/// общий масштаб на весь документ (L39, живой баг Tedd:
+/// страницы жили отдельными листами в разном масштабе): щипок
+/// и двойной тап увеличивают документ целиком, все страницы
+/// одной ширины, переход к следующей сохраняет масштаб и
+/// горизонтальную позицию; повторный двойной тап — обратно
+/// к fit-width. После зума страницы перерендериваются в
+/// повышенном разрешении, чтобы текст не был мыльным.
+/// Ошибка рендера — честная панель с
 /// «Сохранить»/«Поделиться», а не пустой экран. Ссылки внутри
 /// PDF — картинка страницы, не нажимаются.
 class _PdfPagesView extends StatefulWidget {
@@ -656,32 +662,81 @@ class _PdfPagesView extends StatefulWidget {
   State<_PdfPagesView> createState() => _PdfPagesViewState();
 }
 
-class _PdfPagesViewState extends State<_PdfPagesView> {
+class _PdfPagesViewState extends State<_PdfPagesView>
+    with SingleTickerProviderStateMixin {
   static const double _margin = 12;
   static const double _gap = 12;
+  static const double _minScale = 1;
+  static const double _maxScale = 4;
+  static const double _doubleTapScale = 2.5;
 
-  final ScrollController _scroll = ScrollController();
-  final Map<int, Future<Uint8List>> _cache = <int, Future<Uint8List>>{};
+  final ScrollController _vScroll = ScrollController();
+  final ScrollController _hScroll = ScrollController();
+  // Кэш рендера по странице и ширине: при зуме страница
+  // перерендеривается шире, прежние байты показываются, пока
+  // новые не готовы, — без спиннера и мигания.
+  final Map<String, Future<Uint8List>> _cache =
+      <String, Future<Uint8List>>{};
+  final Map<int, Uint8List> _lastBytes = <int, Uint8List>{};
   final Map<int, double> _heights = <int, double>{};
   late final Future<int> _pageCount;
   int _currentPage = 1;
   double _pageWidth = 360;
+  Size _viewport = Size.zero;
   bool _indicatorVisible = true;
   Timer? _indicatorTimer;
+
+  // Один общий масштаб документа. Страницы в списке имеют
+  // ширину _pageWidth * _scale; горизонталь при зуме — отдельный
+  // скролл вокруг списка, вертикаль — сам список. Поэтому все
+  // страницы всегда одного масштаба и выровнены, а листание
+  // вниз сохраняет зум и горизонтальную позицию.
+  double _scale = 1;
+  double _renderScale = 1;
+  Timer? _renderTimer;
+
+  // Сырые указатели Listener: щипок считаем сами по двум
+  // пальцам, двойной тап — по времени и месту. GestureDetector
+  // с onScale воровал бы одно-пальцевую прокрутку у списка.
+  final Map<int, Offset> _pointers = <int, Offset>{};
+  bool _pinching = false;
+  double _pinchStartDistance = 1;
+  double _pinchStartScale = 1;
+  Offset _pinchStartFocal = Offset.zero;
+  double _pinchStartH = 0;
+  double _pinchStartV = 0;
+  Offset? _downPosition;
+  Offset? _lastTapPosition;
+  Duration? _lastTapTime;
+
+  late final AnimationController _anim = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 220),
+  );
+  double _animFromScale = 1;
+  double _animToScale = 1;
+  double _animFromH = 0;
+  double _animToH = 0;
+  double _animFromV = 0;
+  double _animToV = 0;
 
   @override
   void initState() {
     super.initState();
     _pageCount = widget.renderer.pageCount(widget.path);
-    _scroll.addListener(_onScroll);
+    _vScroll.addListener(_onScroll);
+    _anim.addListener(_applyAnimation);
     _scheduleIndicatorHide();
   }
 
   @override
   void dispose() {
     _indicatorTimer?.cancel();
-    _scroll.removeListener(_onScroll);
-    _scroll.dispose();
+    _renderTimer?.cancel();
+    _anim.dispose();
+    _vScroll.removeListener(_onScroll);
+    _vScroll.dispose();
+    _hScroll.dispose();
     super.dispose();
   }
 
@@ -694,17 +749,21 @@ class _PdfPagesViewState extends State<_PdfPagesView> {
     });
   }
 
-  void _onScroll() {
+  void _showIndicator() {
     if (!_indicatorVisible && mounted) {
       setState(() => _indicatorVisible = true);
     }
     _scheduleIndicatorHide();
-    if (!_scroll.hasClients) return;
-    final probe = _scroll.offset + _scroll.position.viewportDimension / 3;
+  }
+
+  void _onScroll() {
+    _showIndicator();
+    if (!_vScroll.hasClients) return;
+    final probe = _vScroll.offset + _vScroll.position.viewportDimension / 3;
     var acc = _margin;
     var page = 1;
     while (true) {
-      final h = (_heights[page - 1] ?? _pageWidth * 1.414) + _gap;
+      final h = (_heights[page - 1] ?? _pageWidth * 1.414) * _scale + _gap;
       if (probe < acc + h) break;
       acc += h;
       page++;
@@ -717,7 +776,7 @@ class _PdfPagesViewState extends State<_PdfPagesView> {
 
   Future<Uint8List> _pageBytes(int page, int width) {
     return _cache.putIfAbsent(
-      page,
+      '$page@$width',
       () => widget.renderer.renderPage(widget.path, page, width),
     );
   }
@@ -737,6 +796,182 @@ class _PdfPagesViewState extends State<_PdfPagesView> {
     return h / w;
   }
 
+  double get _contentWidth => _margin * 2 + _pageWidth * _scale;
+
+  double _clampH(double h, double scale) {
+    final maxH = (_margin * 2 + _pageWidth * scale - _viewport.width)
+        .clamp(0.0, double.infinity);
+    return h.clamp(0.0, maxH);
+  }
+
+  double _clampV(double v) {
+    if (!_vScroll.hasClients) return v.clamp(0.0, double.infinity);
+    return v.clamp(0.0, _vScroll.position.maxScrollExtent);
+  }
+
+  /// Смещение скроллов, при котором точка документа под [focal]
+  /// остаётся под пальцем при смене масштаба [from] -> [to].
+  (double, double) _anchoredOffsets({
+    required Offset focal,
+    required double from,
+    required double to,
+    required double h,
+    required double v,
+  }) {
+    final x = (focal.dx + h - _margin) / from;
+    final y = (focal.dy + v - _margin) / from;
+    return (
+      _clampH(_margin + x * to - focal.dx, to),
+      (_margin + y * to - focal.dy).clamp(0.0, double.infinity),
+    );
+  }
+
+  void _jumpTo(double h, double v) {
+    if (_hScroll.hasClients) _hScroll.jumpTo(_clampH(h, _scale));
+    if (_vScroll.hasClients) _vScroll.jumpTo(_clampV(v));
+  }
+
+  /// После смены масштаба перерендерить страницы шире (резкость),
+  /// с дебаунсом: во время щипка картинка тянется, чёткий рендер
+  /// догоняет после паузы. Ступени, чтобы кэш не плодил ширины.
+  void _scheduleRenderScale() {
+    _renderTimer?.cancel();
+    _renderTimer = Timer(const Duration(milliseconds: 250), () {
+      if (!mounted) return;
+      final bucket = _scale <= 1.05
+          ? 1.0
+          : _scale <= 1.6
+              ? 1.6
+              : _scale <= 2.6
+                  ? 2.6
+                  : 3.2;
+      if (bucket != _renderScale) {
+        setState(() => _renderScale = bucket);
+      }
+    });
+  }
+
+  void _setScaleAnchored(double newScale, Offset focal,
+      {required double fromScale, required double fromH, required double fromV}) {
+    final clamped = newScale.clamp(_minScale, _maxScale);
+    final (h, v) = _anchoredOffsets(
+        focal: focal, from: fromScale, to: clamped, h: fromH, v: fromV);
+    setState(() => _scale = clamped);
+    _showIndicator();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _jumpTo(h, v);
+    });
+  }
+
+  // --- Указатели: щипок двумя пальцами и двойной тап ---
+
+  void _onPointerDown(PointerDownEvent event) {
+    _pointers[event.pointer] = event.localPosition;
+    if (_pointers.length == 2) {
+      final pts = _pointers.values.toList();
+      _anim.stop();
+      _pinching = true;
+      _pinchStartDistance = (pts[0] - pts[1]).distance.clamp(1, 10000);
+      _pinchStartScale = _scale;
+      _pinchStartFocal = (pts[0] + pts[1]) / 2;
+      _pinchStartH = _hScroll.hasClients ? _hScroll.offset : 0;
+      _pinchStartV = _vScroll.hasClients ? _vScroll.offset : 0;
+      _downPosition = null;
+      _lastTapPosition = null;
+      _lastTapTime = null;
+      // На время щипка скроллы заморожены: масштаб ведём сами,
+      // иначе список уезжает под пальцами в другую сторону.
+      setState(() {});
+      return;
+    }
+    if (_pointers.length > 2) return;
+    _downPosition = event.localPosition;
+    final lastPos = _lastTapPosition;
+    final lastTime = _lastTapTime;
+    _lastTapPosition = null;
+    _lastTapTime = null;
+    if (lastPos == null || lastTime == null) return;
+    final delta = event.timeStamp - lastTime;
+    if (delta < const Duration(milliseconds: 40) ||
+        delta > const Duration(milliseconds: 300)) {
+      return;
+    }
+    if ((event.localPosition - lastPos).distance > 100) return;
+    _doubleTapZoom(event.localPosition);
+  }
+
+  void _onPointerMove(PointerMoveEvent event) {
+    if (!_pointers.containsKey(event.pointer)) return;
+    _pointers[event.pointer] = event.localPosition;
+    if (!_pinching || _pointers.length < 2) return;
+    final pts = _pointers.values.take(2).toList();
+    final distance = (pts[0] - pts[1]).distance.clamp(1, 10000);
+    final focal = (pts[0] + pts[1]) / 2;
+    // Якорь — стартовая точка щипка; сдвиг фокуса двумя
+    // пальцами дополнительно панорамирует документ.
+    final pan = focal - _pinchStartFocal;
+    _setScaleAnchored(
+      _pinchStartScale * distance / _pinchStartDistance,
+      _pinchStartFocal,
+      fromScale: _pinchStartScale,
+      fromH: _pinchStartH - pan.dx,
+      fromV: _pinchStartV - pan.dy,
+    );
+  }
+
+  void _onPointerUp(PointerUpEvent event) {
+    final wasPinching = _pinching;
+    _pointers.remove(event.pointer);
+    if (_pointers.length < 2 && _pinching) {
+      _pinching = false;
+      _scheduleRenderScale();
+      if (mounted) setState(() {});
+    }
+    if (wasPinching || _pointers.isNotEmpty) return;
+    final down = _downPosition;
+    _downPosition = null;
+    if (down == null || (event.localPosition - down).distance > 18) return;
+    _lastTapPosition = event.localPosition;
+    _lastTapTime = event.timeStamp;
+  }
+
+  void _onPointerCancel(PointerCancelEvent event) {
+    _pointers.remove(event.pointer);
+    if (_pointers.length < 2 && _pinching) {
+      _pinching = false;
+      _scheduleRenderScale();
+      if (mounted) setState(() {});
+    }
+    _downPosition = null;
+  }
+
+  void _doubleTapZoom(Offset focal) {
+    final zoomIn = _scale <= 1.01;
+    final target = zoomIn ? _doubleTapScale : _minScale;
+    final h = _hScroll.hasClients ? _hScroll.offset : 0.0;
+    final v = _vScroll.hasClients ? _vScroll.offset : 0.0;
+    final (toH, toV) = _anchoredOffsets(
+        focal: focal, from: _scale, to: target, h: h, v: v);
+    _animFromScale = _scale;
+    _animToScale = target;
+    _animFromH = h;
+    _animToH = toH;
+    _animFromV = v;
+    _animToV = toV;
+    _anim.forward(from: 0).whenComplete(_scheduleRenderScale);
+  }
+
+  void _applyAnimation() {
+    final t = Curves.easeOutCubic.transform(_anim.value);
+    double lerp(double a, double b) => a + (b - a) * t;
+    setState(() => _scale = lerp(_animFromScale, _animToScale));
+    final h = lerp(_animFromH, _animToH);
+    final v = lerp(_animFromV, _animToV);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _jumpTo(h, v);
+    });
+  }
+
   Widget _pageShell(Palette p, Widget child) {
     return Container(
       decoration: BoxDecoration(
@@ -752,6 +987,63 @@ class _PdfPagesViewState extends State<_PdfPagesView> {
       ),
       clipBehavior: Clip.antiAlias,
       child: child,
+    );
+  }
+
+  Widget _page(Palette p, int page, int renderWidth) {
+    final width = _pageWidth * _scale;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: _gap),
+      child: FutureBuilder<Uint8List>(
+        future: _pageBytes(page, renderWidth),
+        builder: (context, snapshot) {
+          final fresh = snapshot.data;
+          if (fresh != null) _lastBytes[page] = fresh;
+          final bytes = fresh ?? _lastBytes[page];
+          if (bytes == null) {
+            final failed = snapshot.connectionState == ConnectionState.done &&
+                snapshot.hasError;
+            return _pageShell(
+              p,
+              Container(
+                width: width,
+                height: width * 1.414,
+                alignment: Alignment.center,
+                color: p.card,
+                child: failed
+                    ? Text(
+                        'Страница ${page + 1} не отрисовалась.',
+                        style: TextStyle(color: p.muted),
+                      )
+                    : const CircularProgressIndicator(strokeWidth: 2),
+              ),
+            );
+          }
+          final aspect = _pngAspect(bytes) ?? 1.414;
+          _heights[page] = _pageWidth * aspect;
+          return _pageShell(
+            p,
+            Image.memory(
+              bytes,
+              key: ValueKey('file_viewer_pdf_page_$page'),
+              width: width,
+              height: width * aspect,
+              fit: BoxFit.fill,
+              gaplessPlayback: true,
+              errorBuilder: (context, error, stack) => Container(
+                width: width,
+                height: width * 1.414,
+                alignment: Alignment.center,
+                color: p.card,
+                child: Text(
+                  'Страница ${page + 1} не отрисовалась.',
+                  style: TextStyle(color: p.muted),
+                ),
+              ),
+            ),
+          );
+        },
+      ),
     );
   }
 
@@ -811,65 +1103,49 @@ class _PdfPagesViewState extends State<_PdfPagesView> {
         final current = _currentPage.clamp(1, count);
         return LayoutBuilder(
           builder: (context, constraints) {
+            _viewport = constraints.biggest;
             _pageWidth =
                 (constraints.maxWidth - _margin * 2).clamp(200.0, 1100.0);
             final dpr = MediaQuery.devicePixelRatioOf(context);
-            final renderWidth =
-                (_pageWidth * dpr).round().clamp(600, 1600);
+            // Резкость под масштаб: в fit-width прежняя ширина,
+            // при зуме шире (потолок — лимит битмапа плагина).
+            final renderWidth = (_pageWidth * dpr * _renderScale)
+                .round()
+                .clamp(600, 2600);
+            final frozen = _pinching;
             return Stack(
               children: [
-                ListView.builder(
-                  key: const ValueKey('file_viewer_pdf_pages'),
-                  controller: _scroll,
-                  padding: const EdgeInsets.fromLTRB(
-                      _margin, _margin, _margin, 28),
-                  itemCount: count,
-                  itemBuilder: (context, page) {
-                    return Padding(
-                      padding: const EdgeInsets.only(bottom: _gap),
-                      child: FutureBuilder<Uint8List>(
-                        future: _pageBytes(page, renderWidth),
-                        builder: (context, pageSnapshot) {
-                          final bytes = pageSnapshot.data;
-                          if (bytes == null) {
-                            final failed =
-                                pageSnapshot.connectionState ==
-                                        ConnectionState.done &&
-                                    pageSnapshot.hasError;
-                            return _pageShell(
-                              p,
-                              Container(
-                                height: _pageWidth * 1.414,
-                                alignment: Alignment.center,
-                                color: p.card,
-                                child: failed
-                                    ? Text(
-                                        'Страница ${page + 1} не '
-                                        'отрисовалась.',
-                                        style: TextStyle(color: p.muted),
-                                      )
-                                    : const CircularProgressIndicator(
-                                        strokeWidth: 2),
-                              ),
-                            );
-                          }
-                          final aspect = _pngAspect(bytes) ?? 1.414;
-                          _heights[page] = _pageWidth * aspect;
-                          return _pageShell(
-                            p,
-                            _ZoomablePdfPage(
-                              key: ValueKey('file_viewer_pdf_zoom_$page'),
-                              bytes: bytes,
-                              page: page,
-                              width: _pageWidth,
-                              aspect: aspect,
-                              palette: p,
-                            ),
-                          );
-                        },
+                Listener(
+                  key: const ValueKey('file_viewer_pdf_zoom'),
+                  behavior: HitTestBehavior.translucent,
+                  onPointerDown: _onPointerDown,
+                  onPointerMove: _onPointerMove,
+                  onPointerUp: _onPointerUp,
+                  onPointerCancel: _onPointerCancel,
+                  child: SingleChildScrollView(
+                    controller: _hScroll,
+                    scrollDirection: Axis.horizontal,
+                    physics: frozen || _scale <= 1.01
+                        ? const NeverScrollableScrollPhysics()
+                        : const ClampingScrollPhysics(),
+                    child: SizedBox(
+                      width: _contentWidth,
+                      height: constraints.maxHeight,
+                      child: ListView.builder(
+                        key: const ValueKey('file_viewer_pdf_pages'),
+                        controller: _vScroll,
+                        physics: frozen
+                            ? const NeverScrollableScrollPhysics()
+                            : const ClampingScrollPhysics(),
+                        padding: const EdgeInsets.fromLTRB(
+                            _margin, _margin, _margin, 28),
+                        cacheExtent: 600,
+                        itemCount: count,
+                        itemBuilder: (context, page) =>
+                            _page(p, page, renderWidth),
                       ),
-                    );
-                  },
+                    ),
+                  ),
                 ),
                 Positioned(
                   right: 16,
@@ -900,179 +1176,6 @@ class _PdfPagesViewState extends State<_PdfPagesView> {
           },
         );
       },
-    );
-  }
-}
-
-/// Одна страница PDF с зумом: щипок через InteractiveViewer,
-/// двойной тап — зум к точке, повторный — обратно к fit-width.
-/// Панорама включена только в увеличенном состоянии, чтобы в
-/// исходном масштабе вертикальная прокрутка между страницами
-/// не конкурировала с жестом страницы.
-class _ZoomablePdfPage extends StatefulWidget {
-  final Uint8List bytes;
-  final int page;
-  final double width;
-  final double aspect;
-  final Palette palette;
-
-  const _ZoomablePdfPage({
-    super.key,
-    required this.bytes,
-    required this.page,
-    required this.width,
-    required this.aspect,
-    required this.palette,
-  });
-
-  @override
-  State<_ZoomablePdfPage> createState() => _ZoomablePdfPageState();
-}
-
-class _ZoomablePdfPageState extends State<_ZoomablePdfPage>
-    with SingleTickerProviderStateMixin {
-  static const double _doubleTapScale = 2.5;
-
-  final TransformationController _transform = TransformationController();
-  late final AnimationController _anim = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 220),
-  );
-  Animation<Matrix4>? _matrixAnim;
-  bool _zoomed = false;
-
-  int _activePointers = 0;
-  bool _multiTouch = false;
-  Offset? _downPosition;
-  Offset? _lastTapPosition;
-  Duration? _lastTapTime;
-
-  @override
-  void initState() {
-    super.initState();
-    _anim.addListener(_applyAnimation);
-    _transform.addListener(_onTransformChanged);
-  }
-
-  void _applyAnimation() {
-    final animation = _matrixAnim;
-    if (animation != null) _transform.value = animation.value;
-  }
-
-  void _onTransformChanged() {
-    final zoomed = _transform.value.getMaxScaleOnAxis() > 1.01;
-    if (zoomed != _zoomed && mounted) {
-      setState(() => _zoomed = zoomed);
-    }
-  }
-
-  @override
-  void dispose() {
-    _anim.dispose();
-    _transform.dispose();
-    super.dispose();
-  }
-
-  // Сырые события Listener вместо GestureDetector.onDoubleTap:
-  // они приходят независимо от того, кто победил в жестовой
-  // арене (пан/скейл InteractiveViewer или скролл списка), —
-  // тот же приём, что в fullscreen_image_viewer.
-  void _handlePointerDown(Offset position, Duration timeStamp) {
-    _activePointers += 1;
-    if (_activePointers > 1) {
-      _multiTouch = true;
-      return;
-    }
-    _downPosition = position;
-    final lastPos = _lastTapPosition;
-    final lastTime = _lastTapTime;
-    _lastTapPosition = null;
-    _lastTapTime = null;
-    if (lastPos == null || lastTime == null) return;
-    final delta = timeStamp - lastTime;
-    if (delta < const Duration(milliseconds: 40) ||
-        delta > const Duration(milliseconds: 300)) {
-      return;
-    }
-    if ((position - lastPos).distance > 100) return;
-    _zoomAt(position);
-  }
-
-  void _handlePointerUp(Offset position, Duration timeStamp) {
-    if (_activePointers > 0) _activePointers -= 1;
-    if (_activePointers > 0) return;
-    final wasMultiTouch = _multiTouch;
-    _multiTouch = false;
-    if (wasMultiTouch) return;
-    final down = _downPosition;
-    _downPosition = null;
-    if (down == null || (position - down).distance > 18) return;
-    _lastTapPosition = position;
-    _lastTapTime = timeStamp;
-  }
-
-  void _handlePointerCancel() {
-    _activePointers = 0;
-    _multiTouch = false;
-    _downPosition = null;
-  }
-
-  void _zoomAt(Offset position) {
-    final current = _transform.value;
-    final zoomIn = current.getMaxScaleOnAxis() <= 1.01;
-    final Matrix4 target;
-    if (zoomIn) {
-      // Точка под пальцем остаётся на месте: s * p + t = p.
-      target = Matrix4.identity()
-        ..translateByDouble(
-          position.dx * (1 - _doubleTapScale),
-          position.dy * (1 - _doubleTapScale),
-          0,
-          1,
-        )
-        ..scaleByDouble(_doubleTapScale, _doubleTapScale, 1, 1);
-    } else {
-      target = Matrix4.identity();
-    }
-    _matrixAnim = Matrix4Tween(begin: current, end: target).animate(
-      CurvedAnimation(parent: _anim, curve: Curves.easeOutCubic),
-    );
-    _anim.forward(from: 0);
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final p = widget.palette;
-    return Listener(
-      onPointerDown: (event) =>
-          _handlePointerDown(event.localPosition, event.timeStamp),
-      onPointerUp: (event) =>
-          _handlePointerUp(event.localPosition, event.timeStamp),
-      onPointerCancel: (_) => _handlePointerCancel(),
-      child: InteractiveViewer(
-        transformationController: _transform,
-        minScale: 1,
-        maxScale: 4,
-        panEnabled: _zoomed,
-        scaleEnabled: true,
-        child: Image.memory(
-          widget.bytes,
-          key: ValueKey('file_viewer_pdf_page_${widget.page}'),
-          width: widget.width,
-          height: widget.width * widget.aspect,
-          fit: BoxFit.fill,
-          gaplessPlayback: true,
-          errorBuilder: (context, error, stack) => Container(
-            height: widget.width * 1.414,
-            alignment: Alignment.center,
-            color: p.card,
-            child: Text(
-              'Страница ${widget.page + 1} не отрисовалась.',
-              style: TextStyle(color: p.muted),
-            ),
-          ),
-        ),
-      ),
     );
   }
 }

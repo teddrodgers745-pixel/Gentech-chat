@@ -93,7 +93,7 @@ class GentechDownloadsPlugin : FlutterPlugin, MethodCallHandler {
         }
         val pageIndex = call.argument<Int>("page") ?: 0
         val wantedWidth = (call.argument<Int>("width") ?: 1080)
-            .coerceIn(240, 2048)
+            .coerceIn(240, 2600)
         Thread {
             val main = Handler(Looper.getMainLooper())
             try {
