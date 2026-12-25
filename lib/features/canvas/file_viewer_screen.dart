@@ -34,6 +34,9 @@ import 'package:flutter_highlight/themes/atom-one-dark.dart';
 import 'package:flutter_highlight/themes/github.dart';
 import 'package:gentech_downloads/gentech_downloads.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:read_pdf_text/read_pdf_text.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../app_state.dart';
 import '../../models/generated_file.dart';
@@ -45,6 +48,7 @@ import 'canvas_screen.dart'
         canvasInitialExportFormat;
 import 'export_menu.dart';
 import 'generated_file_service.dart';
+import 'pdf_link_annotations.dart';
 
 /// Рендер страниц PDF для просмотрщика. Боевая реализация — канал
 /// локального плагина (Android PdfRenderer); в тестах подменяется
@@ -92,6 +96,10 @@ class FileViewerScreen extends StatefulWidget {
 
   final PdfPageRenderer? pdfRenderer;
 
+  /// Текст PDF по страницам для поиска; по умолчанию канал
+  /// read_pdf_text (PDFBox), в тестах подменяется фейком.
+  final Future<List<String>> Function(String path)? pdfTextLoader;
+
   const FileViewerScreen({
     super.key,
     required this.source,
@@ -103,6 +111,7 @@ class FileViewerScreen extends StatefulWidget {
     this.onResolveSource,
     this.onMetaChanged,
     this.pdfRenderer,
+    this.pdfTextLoader,
   });
 
   @override
@@ -131,6 +140,56 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
   PdfPageRenderer get _renderer =>
       widget.pdfRenderer ?? const ChannelPdfPageRenderer();
 
+  // L40-просмотрщик: миниатюры, поиск, запоминание страницы,
+  // ссылки-аннотации. Ключ страниц-вью нужен для прыжков поиска
+  // и миниатюр извне.
+  final GlobalKey<_PdfPagesViewState> _pdfViewKey =
+      GlobalKey<_PdfPagesViewState>();
+  List<PdfLinkAnnotation> _links = const <PdfLinkAnnotation>[];
+  int _initialPage = 1;
+  bool _searchOpen = false;
+  final TextEditingController _searchController = TextEditingController();
+  List<String>? _searchPagesText;
+  bool _searchBusy = false;
+  String _searchQuery = '';
+  // Совпадения: (страница с нуля, число вхождений на странице).
+  List<(int, int)> _searchHits = const <(int, int)>[];
+  int _searchHitIndex = -1;
+
+  int get _searchTotal =>
+      _searchHits.fold<int>(0, (sum, hit) => sum + hit.$2);
+
+  String get _resumeKey =>
+      'pdf_viewer_page_${widget.messageId}_${_previewHash ?? ''}';
+
+  Future<void> _loadResumePage() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final page = prefs.getInt(_resumeKey) ?? 1;
+      if (mounted && page != _initialPage) {
+        setState(() => _initialPage = page);
+      }
+    } catch (_) {
+      // Нет хранилища — просто открываем с первой страницы.
+    }
+  }
+
+  Future<void> _saveResumePage(int page) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setInt(_resumeKey, page);
+    } catch (_) {}
+  }
+
+  void _refreshLinks(Uint8List? bytes) {
+    _links = bytes == null
+        ? const <PdfLinkAnnotation>[]
+        : parsePdfLinkAnnotations(bytes);
+    _searchPagesText = null;
+    _searchHits = const <(int, int)>[];
+    _searchHitIndex = -1;
+  }
+
   @override
   void initState() {
     super.initState();
@@ -148,6 +207,13 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
       _pdfPath = _format == 'pdf' ? _meta!.localPath : null;
     }
     _loadInitial();
+    _loadResumePage();
+  }
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
   }
 
   Future<void> _loadInitial() async {
@@ -168,7 +234,9 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
           );
           _previewHash = meta.sourceHash;
           _pdfPath = meta.format == 'pdf' ? meta.localPath : null;
+          _refreshLinks(meta.format == 'pdf' ? bytes : null);
         });
+        _loadResumePage();
         return;
       } catch (_) {
         // Файл пропал с устройства: пересобираем из документа ниже.
@@ -234,7 +302,10 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
         _pdfPath = pdfPath;
         _previewHash = meta.sourceHash;
         _busy = false;
+        _initialPage = 1;
+        _refreshLinks(data.format == 'pdf' ? data.bytes : null);
       });
+      _loadResumePage();
       widget.onMetaChanged?.call(meta);
     } catch (_) {
       if (!mounted) return;
@@ -307,6 +378,122 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
     if (fresh.text != _source.text) {
       setState(() => _source = fresh);
     }
+  }
+
+  /// L40: поиск по тексту PDF. Текст извлекается локально по
+  /// страницам тем же PDFBox, что чтение вложений. Подсветка
+  /// слов на битмапе недоступна без координат — честно прыгаем
+  /// на страницу и показываем число совпадений на ней.
+  Future<void> _runSearch(String query) async {
+    final q = query.trim().toLowerCase();
+    setState(() {
+      _searchQuery = query.trim();
+      _searchHitIndex = -1;
+    });
+    if (q.isEmpty) {
+      setState(() => _searchHits = const <(int, int)>[]);
+      return;
+    }
+    final path = _pdfPath;
+    if (path == null) return;
+    setState(() => _searchBusy = true);
+    try {
+      _searchPagesText ??=
+          await (widget.pdfTextLoader ?? ReadPdfText.getPDFtextPaginated)(
+              path);
+      if (!mounted) return;
+      final hits = <(int, int)>[];
+      for (var i = 0; i < _searchPagesText!.length; i++) {
+        final count =
+            q.allMatches(_searchPagesText![i].toLowerCase()).length;
+        if (count > 0) hits.add((i, count));
+      }
+      setState(() {
+        _searchBusy = false;
+        _searchHits = hits;
+        _searchHitIndex = hits.isEmpty ? -1 : 0;
+      });
+      if (hits.isNotEmpty) {
+        _pdfViewKey.currentState?.jumpToPage(hits.first.$1 + 1);
+      }
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _searchBusy = false);
+      _snack('Не удалось прочитать текст PDF для поиска.');
+    }
+  }
+
+  void _searchStep(int delta) {
+    if (_searchHits.isEmpty) return;
+    final next =
+        (_searchHitIndex + delta) % _searchHits.length;
+    setState(() => _searchHitIndex =
+        next < 0 ? next + _searchHits.length : next);
+    _pdfViewKey.currentState
+        ?.jumpToPage(_searchHits[_searchHitIndex].$1 + 1);
+  }
+
+  Widget _searchBar(Palette p) {
+    final label = _searchBusy
+        ? 'Ищу…'
+        : _searchQuery.isEmpty
+            ? ''
+            : _searchHits.isEmpty
+                ? 'Не найдено'
+                : 'Найдено: $_searchTotal · стр. '
+                    '${_searchHits[_searchHitIndex.clamp(0, _searchHits.length - 1)].$1 + 1} '
+                    '(${_searchHits[_searchHitIndex.clamp(0, _searchHits.length - 1)].$2} на странице)';
+    return Container(
+      color: p.surface,
+      padding: const EdgeInsets.fromLTRB(12, 6, 4, 6),
+      child: Row(
+        children: [
+          Expanded(
+            child: TextField(
+              key: const ValueKey('file_viewer_search_field'),
+              controller: _searchController,
+              autofocus: true,
+              textInputAction: TextInputAction.search,
+              onSubmitted: _runSearch,
+              decoration: const InputDecoration(
+                hintText: 'Найти в документе',
+                isDense: true,
+                border: InputBorder.none,
+              ),
+              style: TextStyle(fontSize: 14, color: p.text),
+            ),
+          ),
+          if (label.isNotEmpty)
+            Flexible(
+              child: Text(
+                label,
+                key: const ValueKey('file_viewer_search_result'),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 11.5, color: p.muted),
+              ),
+            ),
+          IconButton(
+            key: const ValueKey('file_viewer_search_prev'),
+            tooltip: 'Предыдущее совпадение',
+            icon: const Icon(Icons.keyboard_arrow_up_rounded),
+            onPressed: _searchHits.isEmpty ? null : () => _searchStep(-1),
+          ),
+          IconButton(
+            key: const ValueKey('file_viewer_search_next'),
+            tooltip: 'Следующее совпадение',
+            icon: const Icon(Icons.keyboard_arrow_down_rounded),
+            onPressed: _searchHits.isEmpty ? null : () => _searchStep(1),
+          ),
+          IconButton(
+            key: const ValueKey('file_viewer_search_close'),
+            tooltip: 'Закрыть поиск',
+            icon: const Icon(Icons.close_rounded),
+            onPressed: () => setState(() => _searchOpen = false),
+          ),
+        ],
+      ),
+    );
   }
 
   Future<void> _showActionsMenu() async {
@@ -411,6 +598,22 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
               ],
             ),
             actions: [
+              if (_isPdf)
+                IconButton(
+                  key: const ValueKey('file_viewer_search'),
+                  tooltip: 'Найти в документе',
+                  icon: const Icon(Icons.search_rounded),
+                  onPressed: () =>
+                      setState(() => _searchOpen = !_searchOpen),
+                ),
+              if (_isPdf)
+                IconButton(
+                  key: const ValueKey('file_viewer_thumbnails'),
+                  tooltip: 'Миниатюры страниц',
+                  icon: const Icon(Icons.grid_view_rounded),
+                  onPressed: () =>
+                      _pdfViewKey.currentState?.showThumbnails(),
+                ),
               KeyedSubtree(
                 key: _actionsAnchorKey,
                 child: IconButton(
@@ -426,6 +629,7 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
             child: Column(
               children: [
                 if (_busy) const LinearProgressIndicator(minHeight: 2),
+                if (_searchOpen && _isPdf) _searchBar(p),
                 if (widget.unavailableFormat != null)
                   _banner(
                     p,
@@ -493,12 +697,15 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
     if (data == null) {
       if (_format == 'pdf' && _pdfPath != null) {
         return _PdfPagesView(
-          key: ValueKey('file_viewer_pdf_$_pdfPath'),
+          key: _pdfViewKey,
           path: _pdfPath!,
           renderer: _renderer,
           palette: p,
           onSave: _save,
           onShare: _share,
+          initialPage: _initialPage,
+          onPageChanged: _saveResumePage,
+          links: _links,
         );
       }
       return const Center(child: CircularProgressIndicator(strokeWidth: 2));
@@ -514,12 +721,15 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
           );
         }
         return _PdfPagesView(
-          key: ValueKey('file_viewer_pdf_$path'),
+          key: _pdfViewKey,
           path: path,
           renderer: _renderer,
           palette: p,
           onSave: _save,
           onShare: _share,
+          initialPage: _initialPage,
+          onPageChanged: _saveResumePage,
+          links: _links,
         );
       case 'html':
         return CanvasHtmlPreview(
@@ -649,6 +859,15 @@ class _PdfPagesView extends StatefulWidget {
   final VoidCallback onSave;
   final VoidCallback onShare;
 
+  /// L40: страница, с которой открыть (запоминание), и колбэк
+  /// смены страницы для сохранения позиции.
+  final int initialPage;
+  final ValueChanged<int>? onPageChanged;
+
+  /// Ссылки-аннотации PDF: тап по области ссылки на странице
+  /// открывает URI или прыгает на страницу оглавления.
+  final List<PdfLinkAnnotation> links;
+
   const _PdfPagesView({
     super.key,
     required this.path,
@@ -656,6 +875,9 @@ class _PdfPagesView extends StatefulWidget {
     required this.palette,
     required this.onSave,
     required this.onShare,
+    this.initialPage = 1,
+    this.onPageChanged,
+    this.links = const <PdfLinkAnnotation>[],
   });
 
   @override
@@ -719,13 +941,184 @@ class _PdfPagesViewState extends State<_PdfPagesView>
   double _animFromV = 0;
   double _animToV = 0;
 
+  bool _initialJumpDone = false;
+
   @override
   void initState() {
     super.initState();
+    _currentPage = widget.initialPage < 1 ? 1 : widget.initialPage;
     _pageCount = widget.renderer.pageCount(widget.path);
     _vScroll.addListener(_onScroll);
     _anim.addListener(_applyAnimation);
     _scheduleIndicatorHide();
+    // Запоминание страницы: после первой вёрстки прыгаем на
+    // сохранённую страницу без анимации.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _initialJumpDone) return;
+      _initialJumpDone = true;
+      if (_currentPage > 1) jumpToPage(_currentPage, animate: false);
+    });
+  }
+
+  @override
+  void didUpdateWidget(_PdfPagesView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.initialPage != widget.initialPage &&
+        oldWidget.path == widget.path) {
+      // Сохранённая страница подгрузилась после первой вёрстки.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && widget.initialPage > 1) {
+          jumpToPage(widget.initialPage, animate: false);
+        }
+      });
+    }
+    if (oldWidget.path != widget.path) {
+      _cache.clear();
+      _lastBytes.clear();
+      _heights.clear();
+      _currentPage = widget.initialPage < 1 ? 1 : widget.initialPage;
+      _initialJumpDone = false;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _currentPage > 1) {
+          jumpToPage(_currentPage, animate: false);
+        }
+      });
+    }
+  }
+
+  double _pageOffset(int page) {
+    var acc = _margin;
+    for (var i = 1; i < page; i++) {
+      acc += (_heights[i - 1] ?? _pageWidth * 1.414) * _scale + _gap;
+    }
+    return acc;
+  }
+
+  /// Прыжок на страницу (миниатюры, поиск, оглавление-ссылки).
+  void jumpToPage(int page, {bool animate = true}) {
+    if (!_vScroll.hasClients) return;
+    final target = _pageOffset(page).clamp(
+        0.0, _vScroll.position.maxScrollExtent);
+    setState(() => _currentPage = page);
+    widget.onPageChanged?.call(page);
+    _showIndicator();
+    if (animate) {
+      _vScroll.animateTo(target,
+          duration: const Duration(milliseconds: 300),
+          curve: Curves.easeOutCubic);
+    } else {
+      _vScroll.jumpTo(target);
+    }
+  }
+
+  /// L40: лента миниатюр страниц снизу, тап — переход.
+  Future<void> showThumbnails() async {
+    final count = await _pageCount;
+    if (!mounted || count <= 0) return;
+    final p = widget.palette;
+    final chosen = await showModalBottomSheet<int>(
+      context: context,
+      backgroundColor: p.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) {
+        final bottomInset = MediaQuery.viewPaddingOf(ctx).bottom;
+        return Padding(
+          padding: EdgeInsets.fromLTRB(12, 14, 12, 12 + bottomInset),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Страницы · $count',
+                  style: TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w600,
+                      color: p.text)),
+              const SizedBox(height: 10),
+              SizedBox(
+                height: 150,
+                child: ListView.builder(
+                  key: const ValueKey('file_viewer_thumbs'),
+                  scrollDirection: Axis.horizontal,
+                  itemCount: count,
+                  itemBuilder: (_, i) => Padding(
+                    padding: const EdgeInsets.only(right: 10),
+                    child: InkWell(
+                      key: ValueKey('file_viewer_thumb_$i'),
+                      onTap: () => Navigator.of(ctx).pop(i + 1),
+                      child: Column(
+                        children: [
+                          Container(
+                            width: 84,
+                            height: 118,
+                            decoration: BoxDecoration(
+                              color: Colors.white,
+                              borderRadius: BorderRadius.circular(4),
+                              border: Border.all(
+                                color: i + 1 == _currentPage
+                                    ? p.accent
+                                    : p.border,
+                                width: i + 1 == _currentPage ? 2 : 1,
+                              ),
+                            ),
+                            clipBehavior: Clip.antiAlias,
+                            child: FutureBuilder<Uint8List>(
+                              future: _pageBytes(i, 220),
+                              builder: (_, snap) => snap.data == null
+                                  ? const Center(
+                                      child: CircularProgressIndicator(
+                                          strokeWidth: 2))
+                                  : Image.memory(snap.data!,
+                                      fit: BoxFit.cover,
+                                      gaplessPlayback: true),
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          Text('${i + 1}',
+                              style: TextStyle(
+                                  fontSize: 11.5, color: p.muted)),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+    if (chosen != null && mounted) jumpToPage(chosen);
+  }
+
+  /// Тап по странице: если под пальцем ссылка-аннотация —
+  /// открыть URI снаружи или прыгнуть на страницу оглавления.
+  Future<void> _onPageTap(int page, Offset local, double width) async {
+    final pageLinks =
+        widget.links.where((l) => l.page == page).toList();
+    if (pageLinks.isEmpty || width <= 0) return;
+    final aspect = _heights[page] != null && _pageWidth > 0
+        ? _heights[page]! / _pageWidth
+        : 1.414;
+    final height = width * aspect;
+    for (final link in pageLinks) {
+      final x = local.dx / width * link.pageWidth;
+      final y = link.pageHeight * (1 - local.dy / height);
+      if (!link.containsPdfPoint(x, y)) continue;
+      if (link.destPage != null) {
+        jumpToPage(link.destPage! + 1);
+        return;
+      }
+      final uri = Uri.tryParse(link.uri ?? '');
+      if (uri != null &&
+          (uri.scheme == 'http' ||
+              uri.scheme == 'https' ||
+              uri.scheme == 'mailto')) {
+        await launchUrl(uri, mode: LaunchMode.externalApplication);
+      }
+      return;
+    }
   }
 
   @override
@@ -770,6 +1163,7 @@ class _PdfPagesViewState extends State<_PdfPagesView>
     }
     if (page != _currentPage && mounted) {
       setState(() => _currentPage = page);
+      widget.onPageChanged?.call(page);
     }
   }
 
@@ -997,7 +1391,11 @@ class _PdfPagesViewState extends State<_PdfPagesView>
           _heights[page] = _pageWidth * aspect;
           return _pageShell(
             p,
-            Image.memory(
+            GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTapUp: (details) =>
+                  _onPageTap(page, details.localPosition, width),
+              child: Image.memory(
               bytes,
               key: ValueKey('file_viewer_pdf_page_$page'),
               width: width,
@@ -1013,6 +1411,7 @@ class _PdfPagesViewState extends State<_PdfPagesView>
                   'Страница ${page + 1} не отрисовалась.',
                   style: TextStyle(color: p.muted),
                 ),
+              ),
               ),
             ),
           );
@@ -1129,7 +1528,8 @@ class _PdfPagesViewState extends State<_PdfPagesView>
                 Positioned(
                   right: 16,
                   bottom: 16,
-                  child: IgnorePointer(
+                  child: GestureDetector(
+                    onTap: showThumbnails,
                     child: AnimatedOpacity(
                       key: const ValueKey('file_viewer_page_indicator'),
                       opacity: _indicatorVisible ? 1 : 0,
