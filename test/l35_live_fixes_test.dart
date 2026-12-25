@@ -175,9 +175,12 @@ void main() {
     }
 
     bool chipSelected(WidgetTester tester, String format) {
-      final chip = tester.widget<ChoiceChip>(
-          find.byKey(ValueKey('canvas_format_$format')));
-      return chip.selected;
+      // L37: чип компактный кастомный, не ChoiceChip; выбранность
+      // видна по галочке и Semantics(selected).
+      final chip = find.byKey(ValueKey('canvas_format_$format'));
+      final semantics = tester.widget<Semantics>(
+          find.ancestor(of: chip, matching: find.byType(Semantics)).first);
+      return semantics.properties.selected ?? false;
     }
 
     testWidgets(
@@ -227,6 +230,13 @@ void main() {
       expect(tester.getRect(menu).top, lessThan(160),
           reason: 'меню экспорта должно выпадать сверху справа');
       expect(tester.getRect(menu).right, greaterThan(300));
+      // L37: компактное меню как старое popup, чипы в одну строку.
+      expect(tester.getRect(menu).width, lessThanOrEqualTo(260));
+      expect(
+          tester.getRect(find.byKey(const ValueKey('canvas_format_md'))).top,
+          tester
+              .getRect(find.byKey(const ValueKey('canvas_format_txt')))
+              .top);
       final saveButton =
           find.byKey(const ValueKey('canvas_export_save'));
       expect(tester.getRect(saveButton).bottom, lessThan(420));
