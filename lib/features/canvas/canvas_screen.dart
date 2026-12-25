@@ -25,36 +25,56 @@ import 'canvas_edit.dart';
 import 'canvas_store.dart';
 
 /// L35-export-menu (Tedd: «поделиться, сохранить так сохранить ещё
-/// как то, это не порядок»): меню экспорта по форматам с явными
-/// подписями — сначала готовый PDF, потом исходник с его
-/// расширением, копирование последним. HTML в PDF не предлагаем:
-/// PDF из исходника — не рендер страницы, честнее только .html.
-/// Чистая функция: состав меню по типам тестируется без экрана
-/// (HTML-превью тянет WebView, в виджет-тесте его нет).
+/// как то, это не порядок» и поправка «не должно быть после
+/// поделиться название формата файла, это и так понятно чем
+/// делимся»): формат называется один раз заголовком группы,
+/// действия под ним короткие, без повторения формата:
+/// «PDF» → «Сохранить в Download», «Поделиться»; «Исходник (.md)»
+/// → те же два действия; копирование последним. Заголовки групп
+/// не нажимаемые и визуально тише пунктов. HTML в PDF не
+/// предлагаем: PDF из исходника — не рендер страницы, честнее
+/// только .html. Чистая функция: состав меню по типам
+/// тестируется без экрана (HTML-превью тянет WebView).
 List<PopupMenuEntry<String>> canvasExportMenuItems(
   CanvasDocType type,
   String language,
 ) {
   final ext = canvasExportExtension(type, language);
+  PopupMenuItem<String> header(String value, String label) =>
+      PopupMenuItem<String>(
+        value: value,
+        enabled: false,
+        height: 32,
+        child: Text(
+          label,
+          style: const TextStyle(
+            fontSize: 12,
+            fontWeight: FontWeight.w700,
+            letterSpacing: 0.6,
+          ),
+        ),
+      );
   return <PopupMenuEntry<String>>[
     if (canvasPdfExportAvailable(type)) ...[
+      header('header_pdf', 'PDF'),
       const PopupMenuItem(
         value: 'save_pdf',
-        child: Text('Сохранить PDF в Download'),
+        child: Text('Сохранить в Download'),
       ),
       const PopupMenuItem(
         value: 'share_pdf',
-        child: Text('Поделиться PDF'),
+        child: Text('Поделиться'),
       ),
       const PopupMenuDivider(),
     ],
-    PopupMenuItem(
+    header('header_source', 'Исходник (.$ext)'),
+    const PopupMenuItem(
       value: 'save',
-      child: Text('Сохранить исходник (.$ext) в Download'),
+      child: Text('Сохранить в Download'),
     ),
-    PopupMenuItem(
+    const PopupMenuItem(
       value: 'share',
-      child: Text('Поделиться исходником (.$ext)'),
+      child: Text('Поделиться'),
     ),
     const PopupMenuDivider(),
     const PopupMenuItem(

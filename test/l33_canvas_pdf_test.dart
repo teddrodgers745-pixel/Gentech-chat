@@ -272,16 +272,16 @@ void main() {
       await tester.pump();
       await tester.tap(find.byIcon(Icons.ios_share_rounded));
       await tester.pumpAndSettle();
-      // L35-export-menu: подписи по форматам, готовый PDF первым,
-      // исходник с расширением, копирование последним.
-      expect(find.text('Сохранить PDF в Download'), findsOneWidget);
-      expect(find.text('Поделиться PDF'), findsOneWidget);
-      expect(find.text('Сохранить исходник (.md) в Download'),
-          findsOneWidget);
-      expect(find.text('Поделиться исходником (.md)'), findsOneWidget);
+      // L35-export-menu: формат один раз заголовком группы,
+      // действия короткие без формата после них (поправка Tedd).
+      expect(find.text('PDF'), findsOneWidget);
+      expect(find.text('Исходник (.md)'), findsOneWidget);
+      expect(find.text('Сохранить в Download'), findsNWidgets(2));
+      expect(find.text('Поделиться'), findsNWidgets(2));
       expect(find.text('Копировать текст'), findsOneWidget);
-      expect(find.text('Поделиться файлом'), findsNothing);
-      expect(find.text('Сохранить в Download'), findsNothing);
+      expect(find.textContaining('Поделиться '), findsNothing);
+      expect(find.textContaining('Сохранить PDF'), findsNothing);
+      expect(find.textContaining('Сохранить исходник'), findsNothing);
     });
   });
 }

@@ -140,26 +140,35 @@ void main() {
       await tester.pumpAndSettle();
     }
 
-    testWidgets('markdown: PDF первым, исходник .md, копирование '
-        'последним, старых подписей нет', (tester) async {
+    testWidgets(
+        'markdown: заголовки групп PDF и «Исходник (.md)», действия '
+        'короткие без формата, копирование последним',
+        (tester) async {
       await pumpCanvas(tester, _longDocument());
-      final labels = <String>[
-        'Сохранить PDF в Download',
-        'Поделиться PDF',
-        'Сохранить исходник (.md) в Download',
-        'Поделиться исходником (.md)',
-        'Копировать текст',
+      // Порядок сверху вниз: заголовок PDF, его два действия,
+      // заголовок исходника, его два действия, копирование.
+      final sequence = <Finder>[
+        find.text('PDF'),
+        find.text('Сохранить в Download').first,
+        find.text('Поделиться').first,
+        find.text('Исходник (.md)'),
+        find.text('Сохранить в Download').last,
+        find.text('Поделиться').last,
+        find.text('Копировать текст'),
       ];
       var previousTop = -1.0;
-      for (final label in labels) {
-        final finder = find.text(label);
-        expect(finder, findsOneWidget, reason: label);
+      for (final finder in sequence) {
+        expect(finder, findsOneWidget);
         final top = tester.getRect(finder).top;
-        expect(top, greaterThan(previousTop), reason: 'порядок: $label');
+        expect(top, greaterThan(previousTop));
         previousTop = top;
       }
-      expect(find.text('Поделиться файлом'), findsNothing);
-      expect(find.text('Сохранить в Download'), findsNothing);
+      expect(find.text('Сохранить в Download'), findsNWidgets(2));
+      expect(find.text('Поделиться'), findsNWidgets(2));
+      // Поправка Tedd: ни одного пункта с форматом после действия.
+      expect(find.textContaining('Поделиться '), findsNothing);
+      expect(find.textContaining('Сохранить PDF'), findsNothing);
+      expect(find.textContaining('Сохранить исходник'), findsNothing);
       expect(find.text('Копировать целиком'), findsNothing);
     });
 
@@ -171,17 +180,32 @@ void main() {
                 (entry.child as Text).data!,
           ];
       expect(labels(CanvasDocType.html, 'html'), <String>[
-        'Сохранить исходник (.html) в Download',
-        'Поделиться исходником (.html)',
+        'Исходник (.html)',
+        'Сохранить в Download',
+        'Поделиться',
         'Копировать текст',
       ]);
       expect(labels(CanvasDocType.code, 'dart'), <String>[
-        'Сохранить PDF в Download',
-        'Поделиться PDF',
-        'Сохранить исходник (.dart) в Download',
-        'Поделиться исходником (.dart)',
+        'PDF',
+        'Сохранить в Download',
+        'Поделиться',
+        'Исходник (.dart)',
+        'Сохранить в Download',
+        'Поделиться',
         'Копировать текст',
       ]);
+      // Ни в одном типе формат не повторяется после действия.
+      for (final type in CanvasDocType.values) {
+        for (final label in labels(type, 'dart')) {
+          expect(label.startsWith('Поделиться '), isFalse, reason: label);
+          expect(
+            label.startsWith('Сохранить ') &&
+                label != 'Сохранить в Download',
+            isFalse,
+            reason: label,
+          );
+        }
+      }
     });
   });
 
