@@ -226,13 +226,27 @@ void main() {
     // явными метками от первого down: down base, up +40,
     // второй down +160, up +200 — внутри окна распознавателя.
     Future<void> doubleTapAt(int baseMs) async {
-      final gesture = await tester.startGesture(zoomCenter,
-          timeStamp: Duration(milliseconds: baseMs));
-      await gesture.up(timeStamp: Duration(milliseconds: baseMs + 40));
+      // startGesture метку первого down не принимает, поэтому
+      // события шлём напрямую в binding с явными timeStamp.
+      void send(PointerEvent event) =>
+          tester.binding.handlePointerEvent(event);
+      send(PointerDownEvent(
+          pointer: 7,
+          position: zoomCenter,
+          timeStamp: Duration(milliseconds: baseMs)));
+      send(PointerUpEvent(
+          pointer: 7,
+          position: zoomCenter,
+          timeStamp: Duration(milliseconds: baseMs + 40)));
       await tester.pump(const Duration(milliseconds: 100));
-      await gesture.down(zoomCenter,
-          timeStamp: Duration(milliseconds: baseMs + 160));
-      await gesture.up(timeStamp: Duration(milliseconds: baseMs + 200));
+      send(PointerDownEvent(
+          pointer: 7,
+          position: zoomCenter,
+          timeStamp: Duration(milliseconds: baseMs + 160)));
+      send(PointerUpEvent(
+          pointer: 7,
+          position: zoomCenter,
+          timeStamp: Duration(milliseconds: baseMs + 200)));
       await tester.pump(const Duration(milliseconds: 350));
     }
 
