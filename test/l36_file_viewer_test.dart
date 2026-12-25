@@ -398,6 +398,16 @@ void main() {
         findsOneWidget);
     expect(find.textContaining('PDF · 12 КБ · 3 страницы'),
         findsOneWidget);
+    // Порядок действий по Tedd: «Открыть в Canvas» выше,
+    // «Показать текст» под ним.
+    expect(
+      tester
+          .getRect(find.byKey(const ValueKey('document_file_open_canvas')))
+          .top,
+      lessThan(tester
+          .getRect(find.byKey(const ValueKey('compact_document_toggle')))
+          .top),
+    );
 
     // Кнопка ведёт в редактор, просмотрщик не открывает.
     await tester

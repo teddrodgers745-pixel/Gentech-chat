@@ -6,7 +6,8 @@
 // снизу). Шапка: иконка текущего формата + человеческий
 // заголовок, под ним мета одной строкой «PDF · 24 КБ ·
 // 2 страницы», начало текста максимум 2 строки,
-// «Показать текст»/«Скрыть текст». Имя файла в чате не
+// «Открыть в Canvas», под ним «Показать текст»/«Скрыть текст»
+// (порядок по Tedd). Имя файла в чате не
 // показывается: оно живёт в просмотрщике при сохранении/
 // шаринге и в снеке пути. Кнопок
 // «Открыть документ»/«Сохранить»/«Поделиться» на карточке нет:
@@ -291,9 +292,25 @@ class _DocumentFileCardState extends State<DocumentFileCard> {
                     ),
                   ],
                   const SizedBox(height: 2),
-                  Wrap(
-                    spacing: 4,
+                  // Порядок по Tedd: «Открыть в Canvas» выше,
+                  // «Показать текст» под ним. Колонка, а не Wrap,
+                  // чтобы порядок держался на любой ширине.
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
+                      if (widget.onOpenCanvas != null)
+                        TextButton.icon(
+                          key: const ValueKey('document_file_open_canvas'),
+                          style: TextButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                            padding:
+                                const EdgeInsets.symmetric(horizontal: 6),
+                          ),
+                          onPressed: widget.onOpenCanvas,
+                          icon: const Icon(Icons.dashboard_rounded,
+                              size: 17),
+                          label: const Text('Открыть в Canvas'),
+                        ),
                       TextButton.icon(
                         key: const ValueKey('compact_document_toggle'),
                         style: TextButton.styleFrom(
@@ -312,19 +329,6 @@ class _DocumentFileCardState extends State<DocumentFileCard> {
                         label: Text(
                             _expanded ? 'Скрыть текст' : 'Показать текст'),
                       ),
-                      if (widget.onOpenCanvas != null)
-                        TextButton.icon(
-                          key: const ValueKey('document_file_open_canvas'),
-                          style: TextButton.styleFrom(
-                            visualDensity: VisualDensity.compact,
-                            padding:
-                                const EdgeInsets.symmetric(horizontal: 6),
-                          ),
-                          onPressed: widget.onOpenCanvas,
-                          icon: const Icon(Icons.dashboard_rounded,
-                              size: 17),
-                          label: const Text('Открыть в Canvas'),
-                        ),
                     ],
                   ),
                   if (meta != null && (_missing || _stale)) ...[
