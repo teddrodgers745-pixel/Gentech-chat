@@ -166,10 +166,12 @@ void main() {
     await tester.drag(list, const Offset(0, 350));
     await tester.pump();
     expect(opacity(), 1);
-    // L36: в правом нижнем углу (800x600 по умолчанию), а не по
-    // центру — по центру пилюля налезала на карточку файла.
+    // L40 (Tedd): стрелка снова внизу по центру как была, а не
+    // справа; пилюля чуть вертикальнее (выше, чем шире).
     final center = tester.getCenter(btn);
-    expect(center.dx, greaterThan(700));
+    expect(center.dx, closeTo(400, 30));
+    final pillSize = tester.getSize(btn);
+    expect(pillSize.height, greaterThan(pillSize.width));
     // Список заканчивается над композером, пилюля у его нижнего края.
     expect(center.dy, greaterThan(400));
 
@@ -201,6 +203,27 @@ void main() {
     expect(
       pos.position.pixels,
       closeTo(pos.position.maxScrollExtent, 80),
+    );
+    // L40: листание вверх по истории (палец вниз, список уходит
+    // к началу) показывает такую же стрелку по центру сверху;
+    // тап — в начало.
+    await tester.drag(list, const Offset(0, 500));
+    await tester.pump();
+    final upBtn = find.byKey(const ValueKey('l40_scroll_to_top'));
+    expect(upBtn, findsOneWidget);
+    expect(tester.widget<AnimatedOpacity>(upBtn).opacity, 1);
+    expect(tester.getCenter(upBtn).dx, closeTo(400, 30));
+    expect(tester.getCenter(upBtn).dy, lessThan(200));
+    await tester.tap(
+      find.descendant(of: upBtn, matching: find.byType(InkWell)),
+    );
+    for (int i = 0; i < 8; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(tester.widget<AnimatedOpacity>(upBtn).opacity, 0);
+    expect(
+      tester.state<ScrollableState>(scrollable).position.pixels,
+      closeTo(0, 1),
     );
     // Дожидаемся таймеров, чтобы тест не оставил pending timer.
     await tester.pump(const Duration(seconds: 2));

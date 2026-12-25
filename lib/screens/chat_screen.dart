@@ -1150,6 +1150,12 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   /// [_scrollBtnHideDelay] после последнего движения.
   bool _scrollBtnVisible = false;
   Timer? _scrollBtnTimer;
+
+  /// L40: такая же полупрозрачная стрелка вверх по центру сверху —
+  /// появляется, когда листают вверх и чат прокручен от начала,
+  /// тап уносит в начало чата, прячется сама через ту же паузу.
+  bool _scrollUpBtnVisible = false;
+  Timer? _scrollUpBtnTimer;
   static const Duration _scrollBtnHideDelay =
       Duration(milliseconds: 1400);
 
@@ -1462,6 +1468,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     cancelRestoreSubscription();
     _uiTimer?.cancel();
     _scrollBtnTimer?.cancel();
+    _scrollUpBtnTimer?.cancel();
     _imageExecutor?.cancel();
     _chatService.cancel();
     _genService.cancel();
@@ -1698,6 +1705,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     if (atBottom != _atBottom) {
       setState(() => _atBottom = atBottom);
     }
+    if (atBottom) _hideScrollButton();
+    if (pos.pixels <= 80) _hideScrollUpButton();
   }
 
   /// Слушатель пользовательской прокрутки (UserScrollNotification):
@@ -1719,6 +1728,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
           setState(() => _userScrolledUp = false);
         }
         _pokeScrollButton();
+        // Листают вверх (к началу): показать стрелку вверх сверху.
+        _pokeScrollUpButton();
       case ScrollDirection.idle:
         break;
     }
@@ -1759,6 +1770,44 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     if (_scrollBtnVisible && mounted) {
       setState(() => _scrollBtnVisible = false);
     }
+  }
+
+  void _pokeScrollUpButton() {
+    if (!_scroll.hasClients) return;
+    if (_scroll.position.pixels <= 80) {
+      _hideScrollUpButton();
+      return;
+    }
+    if (!_scrollUpBtnVisible && mounted) {
+      setState(() => _scrollUpBtnVisible = true);
+    }
+    _scrollUpBtnTimer?.cancel();
+    _scrollUpBtnTimer = Timer(_scrollBtnHideDelay, _hideScrollUpButton);
+  }
+
+  void _hideScrollUpButton() {
+    _scrollUpBtnTimer?.cancel();
+    _scrollUpBtnTimer = null;
+    if (_scrollUpBtnVisible && mounted) {
+      setState(() => _scrollUpBtnVisible = false);
+    }
+  }
+
+  /// Стрелка вверх: в начало чата. Ленивый список: minScrollExtent
+  /// всегда 0, анимации хватает; после неё дожимаем до точного 0.
+  void _scrollToTop() {
+    if (!_scroll.hasClients) return;
+    _hideScrollUpButton();
+    setState(() => _userScrolledUp = true);
+    _scroll
+        .animateTo(0,
+            duration: const Duration(milliseconds: 300),
+            curve: Curves.easeOutCubic)
+        .then((_) {
+      if (mounted && _scroll.hasClients && _scroll.position.pixels > 0) {
+        _scroll.jumpTo(0);
+      }
+    });
   }
 
   void _toEnd() {
@@ -4835,48 +4884,77 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
             ),
           ),
         ),
-        // L27: полупрозрачная пилюля прокрутки; появляется при
-        // прокрутке не у нижнего края и прячется сама (см.
-        // _pokeScrollButton). L36: в правом нижнем углу, а не по
-        // центру — по центру она налезала на карточку файла и её
-        // строку формата (живой скрин Tedd).
+        // L27+L40: полупрозрачные стрелки прокрутки по центру:
+        // вниз — внизу по центру как была до сдвига вправо
+        // (Tedd вернул её к середине), вверх — такая же по
+        // центру сверху, появляется при листании вверх. Пилюли
+        // чуть уже и выше, более вертикальные, чтобы меньше
+        // закрывали текст; прячутся сами после паузы.
         Positioned(
-          right: 14,
+          left: 0,
+          right: 0,
           bottom: 14,
-          child: IgnorePointer(
-              ignoring: !_scrollBtnVisible,
-              child: AnimatedOpacity(
-                key: const ValueKey('l27_scroll_to_bottom'),
-                opacity: _scrollBtnVisible ? 1 : 0,
-                duration: const Duration(milliseconds: 180),
-                child: Material(
-                  color: p.surface.withValues(alpha: 0.72),
-                  shape: StadiumBorder(
-                    side: BorderSide(
-                      color: p.accent.withValues(alpha: 0.45),
-                    ),
-                  ),
-                  elevation: 2,
-                  child: InkWell(
-                    customBorder: const StadiumBorder(),
-                    onTap: _scrollToBottom,
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 14,
-                        vertical: 6,
-                      ),
-                      child: Icon(
-                        Icons.arrow_downward_rounded,
-                        size: 18,
-                        color: p.accent,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
+          child: Center(
+            child: _scrollArrow(
+              p,
+              key: const ValueKey('l27_scroll_to_bottom'),
+              icon: Icons.arrow_downward_rounded,
+              visible: _scrollBtnVisible,
+              onTap: _scrollToBottom,
             ),
+          ),
+        ),
+        Positioned(
+          left: 0,
+          right: 0,
+          top: 8,
+          child: Center(
+            child: _scrollArrow(
+              p,
+              key: const ValueKey('l40_scroll_to_top'),
+              icon: Icons.arrow_upward_rounded,
+              visible: _scrollUpBtnVisible,
+              onTap: _scrollToTop,
+            ),
+          ),
         ),
       ],
+    );
+  }
+
+  /// Полупрозрачная вертикальная пилюля-стрелка прокрутки
+  /// (L40): узкая и высокая, по центру экрана; невидимая не
+  /// перехватывает жесты списка.
+  Widget _scrollArrow(
+    Palette p, {
+    required Key key,
+    required IconData icon,
+    required bool visible,
+    required VoidCallback onTap,
+  }) {
+    return IgnorePointer(
+      ignoring: !visible,
+      child: AnimatedOpacity(
+        key: key,
+        opacity: visible ? 1 : 0,
+        duration: const Duration(milliseconds: 180),
+        child: Material(
+          color: p.surface.withValues(alpha: 0.72),
+          shape: StadiumBorder(
+            side: BorderSide(color: p.accent.withValues(alpha: 0.45)),
+          ),
+          elevation: 2,
+          child: InkWell(
+            customBorder: const StadiumBorder(),
+            onTap: onTap,
+            child: SizedBox(
+              width: 34,
+              height: 46,
+              child: Icon(icon, size: 20, color: p.accent),
+            ),
+          ),
+        ),
+      ),
     );
   }
 
