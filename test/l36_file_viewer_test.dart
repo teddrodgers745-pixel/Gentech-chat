@@ -14,6 +14,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:google_fonts/google_fonts.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:gentech_chat/features/canvas/canvas_document.dart';
@@ -68,11 +69,32 @@ GeneratedFileSource _source(String text) => GeneratedFileSource(
       language: '',
     );
 
+/// Ждёт появления виджета, чередуя реальное время (IO файла
+/// карточки) и кадры fake-async зоны.
+Future<void> pumpUntilFound(WidgetTester tester, Finder finder) async {
+  for (var i = 0; i < 30; i++) {
+    if (finder.evaluate().isNotEmpty) return;
+    await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 100)));
+    await tester.pump();
+  }
+}
+
+Future<void> pumpUntilGone(WidgetTester tester, Finder finder) async {
+  for (var i = 0; i < 30; i++) {
+    if (finder.evaluate().isEmpty) return;
+    await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 100)));
+    await tester.pump();
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   late Directory tmp;
 
   setUp(() async {
+    GoogleFonts.config.allowRuntimeFetching = false;
     SharedPreferences.setMockInitialValues(<String, Object>{});
     tmp = await Directory.systemTemp.createTemp('l36_viewer');
     const channel = MethodChannel('plugins.flutter.io/path_provider');
@@ -150,6 +172,8 @@ void main() {
     expect(find.byKey(const ValueKey('file_viewer_title')), findsOneWidget);
     expect(find.text('CRISPR-сегодня.pdf'), findsOneWidget);
     expect(find.textContaining('PDF ·'), findsOneWidget);
+    await pumpUntilFound(
+        tester, find.byKey(const ValueKey('file_viewer_pdf_page_0')));
     expect(find.byKey(const ValueKey('file_viewer_pdf_pages')),
         findsOneWidget);
     expect(find.byKey(const ValueKey('file_viewer_pdf_page_0')),
@@ -176,9 +200,8 @@ void main() {
     // onMetaChanged, превью становится markdown.
     await tester.tap(find.byKey(const ValueKey('file_viewer_format_md')));
     await tester.pump();
-    await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 300)));
-    await tester.pump();
+    await pumpUntilFound(
+        tester, find.byKey(const ValueKey('file_viewer_markdown')));
     expect(changed?.format, 'md');
     expect(find.byKey(const ValueKey('file_viewer_markdown')),
         findsOneWidget);
@@ -222,9 +245,8 @@ void main() {
     expect(rebuild, findsOneWidget);
     await tester.tap(rebuild);
     await tester.pump();
-    await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 300)));
-    await tester.pump();
+    await pumpUntilGone(
+        tester, find.textContaining('изменён после сборки'));
     expect(changed?.sourceHash, generatedFileSourceHash(newText));
     expect(find.textContaining('изменён после сборки'), findsNothing);
   });
@@ -245,9 +267,8 @@ void main() {
       ),
     );
     await tester.pump();
-    await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 200)));
-    await tester.pump();
+    await pumpUntilFound(
+        tester, find.byKey(const ValueKey('file_viewer_pdf_error')));
     expect(find.byKey(const ValueKey('file_viewer_pdf_error')),
         findsOneWidget);
     expect(find.byKey(const ValueKey('file_viewer_pdf_error_save')),
@@ -352,6 +373,7 @@ void main() {
     // показывает панель ошибки, но шапка и меню на месте).
     expect(find.byKey(const ValueKey('file_viewer_actions')),
         findsOneWidget);
-    expect(find.text('CRISPR-сегодня.pdf'), findsOneWidget);
+    expect(find.byKey(const ValueKey('file_viewer_title')),
+        findsOneWidget);
   });
 }

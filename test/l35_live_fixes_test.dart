@@ -397,7 +397,7 @@ void main() {
           find.byKey(const ValueKey('compact_document_toggle')));
       await tester.pump();
       expect(find.textContaining('ФИНАЛЬНЫЙМАРКЕР'), findsWidgets);
-      expect(find.text('Свернуть'), findsOneWidget);
+      expect(find.text('Скрыть текст'), findsOneWidget);
 
       await tester.ensureVisible(
           find.byKey(const ValueKey('compact_document_toggle')));

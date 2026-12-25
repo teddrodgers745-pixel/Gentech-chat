@@ -484,11 +484,12 @@ void main() {
       await tester.runAsync(
           () => Future<void>.delayed(const Duration(milliseconds: 300)));
       await tester.pump();
-      // Просмотрщик: честная пометка DOCX и доступный формат сверху.
+      // Просмотрщик: честная пометка DOCX и доступный формат сверху
+      // (пометка есть и на карточке под просмотрщиком).
       expect(find.byKey(const ValueKey('file_viewer_actions')),
           findsOneWidget);
       expect(find.textContaining('Формат DOCX пока не собирается'),
-          findsOneWidget);
+          findsWidgets);
       expect(find.byKey(const ValueKey('file_viewer_markdown')),
           findsOneWidget);
     });

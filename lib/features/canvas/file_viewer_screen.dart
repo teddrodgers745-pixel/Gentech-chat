@@ -135,6 +135,12 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
       _source.language,
       widget.initialFormat ?? _meta?.format,
     );
+    // Показанный файл — файл карточки: устаревание и подзаголовок
+    // честны сразу, не дожидаясь чтения байтов с диска.
+    if (_meta != null && _meta!.format == _format) {
+      _previewHash = _meta!.sourceHash;
+      _pdfPath = _format == 'pdf' ? _meta!.localPath : null;
+    }
     _loadInitial();
   }
 
@@ -326,11 +332,18 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
       _data?.fileName ?? _meta?.fileName ?? _source.title;
 
   String get _subtitle {
+    final size = _data?.bytes.length ??
+        (_meta != null && _meta!.format == _format
+            ? _meta!.sizeBytes
+            : null);
+    final pages = _data?.pageCount ??
+        (_meta != null && _meta!.format == _format
+            ? _meta!.pageCount
+            : null);
     final parts = <String>[
       generatedFileFormatLabel(_format),
-      if (_data != null) generatedFileSizeLabel(_data!.bytes.length),
-      if (_data?.pageCount != null)
-        generatedFilePagesLabel(_data!.pageCount!),
+      if (size != null) generatedFileSizeLabel(size),
+      if (pages != null) generatedFilePagesLabel(pages),
     ];
     return parts.join(' · ');
   }
@@ -449,6 +462,16 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
     }
     final data = _data;
     if (data == null) {
+      if (_format == 'pdf' && _pdfPath != null) {
+        return _PdfPagesView(
+          key: ValueKey('file_viewer_pdf_$_pdfPath'),
+          path: _pdfPath!,
+          renderer: _renderer,
+          palette: p,
+          onSave: _save,
+          onShare: _share,
+        );
+      }
       return const Center(child: CircularProgressIndicator(strokeWidth: 2));
     }
     switch (_format) {

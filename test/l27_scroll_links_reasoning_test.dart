@@ -166,9 +166,10 @@ void main() {
     await tester.drag(list, const Offset(0, 350));
     await tester.pump();
     expect(opacity(), 1);
-    // По центру экрана (800x600 по умолчанию), а не справа плиткой.
+    // L36: в правом нижнем углу (800x600 по умолчанию), а не по
+    // центру — по центру пилюля налезала на карточку файла.
     final center = tester.getCenter(btn);
-    expect(center.dx, closeTo(400, 2));
+    expect(center.dx, greaterThan(700));
     // Список заканчивается над композером, пилюля у его нижнего края.
     expect(center.dy, greaterThan(400));
 
