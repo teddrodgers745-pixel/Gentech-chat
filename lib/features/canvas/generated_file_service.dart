@@ -197,7 +197,7 @@ Future<GeneratedFileMeta> generateAndStoreFile({
 }
 
 /// L36-viewer: пишет уже собранные байты (просмотрщик собрал их для
-/// превью при смене чипа формата) в приватную папку и возвращает
+/// превью при смене формата) в приватную папку и возвращает
 /// метаданные для карточки — файл не собирается второй раз.
 Future<GeneratedFileMeta> storeGeneratedFileData({
   required String messageId,

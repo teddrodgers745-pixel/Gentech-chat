@@ -1,14 +1,19 @@
 // Copyright (c) 2026 Minkail. All rights reserved.
 
-// L37-export-menu-compact (Tedd, 2026-12-25): меню экспорта —
+// L39-export-menu-format-row (Tedd, 2026-12-25): меню экспорта —
 // компактное выпадающее сверху справа, по форме как старое
-// popup-меню Canvas на скрине Tedd: узкий тёмный прямоугольник
-// около 260dp под иконкой, а не карточка во всю ширину. Внутри
-// сверху компактный ряд чипов форматов в одну строку
-// (конвертация), разделитель и плотные строки «Поделиться»,
-// «Сохранить» без названий форматов; в просмотрщике файла ещё
-// «Открыть в Canvas». Одно меню на Canvas и просмотрщик, чтобы
-// форма и порядок действий не расходились между экранами.
+// popup-меню Canvas на скрине Tedd: тёмное меню под иконкой
+// справа сверху с теми же отступами, шрифтом и скруглением,
+// не лист снизу.
+// Всё вертикально, никаких чипов и горизонтальных рядов: сверху
+// подпись «Формат», под ней название текущего формата с
+// шевроном; нажатие на название открывает выбор формата
+// вертикальным списком названий с галочкой у текущего, выбор
+// возвращает в основное меню с обновлённым названием, чтобы
+// сразу нажать «Поделиться» или «Сохранить» уже в выбранном
+// формате. В просмотрщике файла ещё «Открыть в Canvas». Одно
+// меню на Canvas и просмотрщик, чтобы форма и порядок действий
+// не расходились между экранами.
 
 import 'dart:math' as math;
 
@@ -16,12 +21,13 @@ import 'package:flutter/material.dart';
 
 import '../../app_state.dart';
 
-/// Показывает компактное выпадающее меню экспорта под иконкой
+/// Показывает выпадающее меню экспорта под иконкой
 /// [anchorKey] в правом верхнем углу. Возвращает 'share', 'save',
-/// 'canvas' или null при закрытии тапом снаружи. Выбор чипа сразу
-/// уходит в [onFormatChanged] (экран запоминает формат и
+/// 'canvas' или null при закрытии тапом снаружи. Выбор формата
+/// сразу уходит в [onFormatChanged] (экран запоминает формат и
 /// пересобирает превью), меню при этом не закрывается: человек
-/// выбирает формат и тут же жмёт действие под ним.
+/// выбирает формат в списке и возвращается в основное меню, где
+/// тут же жмёт действие под строкой формата.
 Future<String?> showExportDropdownMenu(
   BuildContext context, {
   required GlobalKey anchorKey,
@@ -42,13 +48,14 @@ Future<String?> showExportDropdownMenu(
   if (anchorContext != null && overlay != null) {
     final box = anchorContext.findRenderObject() as RenderBox?;
     if (box != null && box.hasSize) {
-      final rect = box.localToGlobal(Offset.zero, ancestor: overlay) &
-          box.size;
+      final rect =
+          box.localToGlobal(Offset.zero, ancestor: overlay) & box.size;
       top = rect.bottom + 2;
       right = (overlay.size.width - rect.right).clamp(8.0, 64.0);
     }
   }
   var selected = selectedFormat;
+  var pickingFormat = false;
   return showGeneralDialog<String>(
     context: context,
     barrierDismissible: true,
@@ -67,9 +74,10 @@ Future<String?> showExportDropdownMenu(
     },
     pageBuilder: (ctx, animation, secondaryAnimation) {
       final screen = MediaQuery.sizeOf(ctx);
-      // Как старое popup-меню: около 260dp, прижато справа под
-      // иконкой, на узком экране не шире экрана с полями.
-      final width = math.min(260.0, screen.width - right - 8);
+      // Как старое popup-меню со скрина Tedd: широкое тёмное
+      // меню под иконкой справа сверху (на телефоне около
+      // 300dp), название формата целиком, без обрезки.
+      final width = math.min(300.0, screen.width - right - 8);
       return Stack(
         children: [
           Positioned(
@@ -81,73 +89,14 @@ Future<String?> showExportDropdownMenu(
               color: p.surface,
               elevation: 10,
               shadowColor: Colors.black.withValues(alpha: 0.45),
-              borderRadius: BorderRadius.circular(10),
+              borderRadius: BorderRadius.circular(8),
               clipBehavior: Clip.antiAlias,
               child: StatefulBuilder(
                 builder: (ctx, setMenuState) {
-                  Widget chip(String format) {
-                    final isSelected = format == selected;
-                    return Expanded(
-                      child: Semantics(
-                        button: true,
-                        selected: isSelected,
-                        label: labelFor(format),
-                        child: InkWell(
-                          key: ValueKey('${keyPrefix}_format_$format'),
-                          borderRadius: BorderRadius.circular(15),
-                          onTap: () {
-                            setMenuState(() => selected = format);
-                            onFormatChanged(format);
-                          },
-                          child: Container(
-                            height: 30,
-                            alignment: Alignment.center,
-                            padding:
-                                const EdgeInsets.symmetric(horizontal: 4),
-                            decoration: BoxDecoration(
-                              color: isSelected
-                                  ? p.accent.withValues(alpha: 0.18)
-                                  : Colors.transparent,
-                              borderRadius: BorderRadius.circular(15),
-                              border: Border.all(
-                                color:
-                                    isSelected ? p.accent : p.divider,
-                              ),
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                if (isSelected) ...[
-                                  Icon(Icons.check_rounded,
-                                      size: 13, color: p.accent),
-                                  const SizedBox(width: 2),
-                                ],
-                                Flexible(
-                                  child: Text(
-                                    labelFor(format),
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      fontSize: 12.5,
-                                      fontWeight: isSelected
-                                          ? FontWeight.w600
-                                          : FontWeight.w400,
-                                      color:
-                                          isSelected ? p.accent : p.muted,
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ),
-                    );
-                  }
-
+                  // Строка старого меню: подпись от левого края,
+                  // без иконки, как прежнее popup-меню.
                   Widget action({
                     required String key,
-                    required IconData icon,
                     required String label,
                     required String value,
                   }) {
@@ -155,67 +104,180 @@ Future<String?> showExportDropdownMenu(
                       key: ValueKey(key),
                       onTap: () => Navigator.of(ctx).pop(value),
                       child: SizedBox(
-                        height: 44,
+                        height: 48,
                         child: Padding(
                           padding:
-                              const EdgeInsets.symmetric(horizontal: 14),
-                          child: Row(
-                            children: [
-                              Icon(icon, size: 18, color: p.accent),
-                              const SizedBox(width: 12),
-                              Expanded(
-                                child: Text(
-                                  label,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                      fontSize: 14, color: p.text),
-                                ),
-                              ),
-                            ],
+                              const EdgeInsets.symmetric(horizontal: 16),
+                          child: Align(
+                            alignment: Alignment.centerLeft,
+                            child: Text(
+                              label,
+                              maxLines: 1,
+                              style: TextStyle(
+                                  fontSize: 15, color: p.text),
+                            ),
                           ),
                         ),
                       ),
                     );
                   }
 
+                  // Основное меню: «Формат» подписью, под ней
+                  // название текущего формата с шевроном — весь
+                  // блок нажимаемый и открывает выбор. Ниже
+                  // разделитель и действия вертикально.
+                  List<Widget> mainMenu() => [
+                        InkWell(
+                          key: ValueKey('${keyPrefix}_format_row'),
+                          onTap: () =>
+                              setMenuState(() => pickingFormat = true),
+                          child: Padding(
+                            padding:
+                                const EdgeInsets.fromLTRB(16, 12, 12, 12),
+                            child: Column(
+                              crossAxisAlignment:
+                                  CrossAxisAlignment.stretch,
+                              children: [
+                                Text(
+                                  'Формат',
+                                  style: TextStyle(
+                                      fontSize: 12.5, color: p.muted),
+                                ),
+                                const SizedBox(height: 2),
+                                Row(
+                                  children: [
+                                    Expanded(
+                                      child: Text(
+                                        labelFor(selected),
+                                        maxLines: 1,
+                                        style: TextStyle(
+                                          fontSize: 16,
+                                          fontWeight: FontWeight.w600,
+                                          color: p.text,
+                                        ),
+                                      ),
+                                    ),
+                                    Icon(Icons.chevron_right_rounded,
+                                        size: 20, color: p.muted),
+                                  ],
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                        Divider(
+                            height: 1, thickness: 1, color: p.divider),
+                        action(
+                          key: shareKey ?? '${keyPrefix}_share',
+                          label: 'Поделиться',
+                          value: 'share',
+                        ),
+                        action(
+                          key: saveKey ?? '${keyPrefix}_save',
+                          label: 'Сохранить',
+                          value: 'save',
+                        ),
+                        if (includeOpenCanvas)
+                          action(
+                            key: '${keyPrefix}_open_canvas',
+                            label: 'Открыть в Canvas',
+                            value: 'canvas',
+                          ),
+                        const SizedBox(height: 4),
+                      ];
+
+                  // Выбор формата: вертикальный список названий
+                  // с галочкой у текущего. Первая строка —
+                  // назад в основное меню без смены формата.
+                  // Выбор названия тоже возвращает в основное
+                  // меню, уже с новым форматом в строке.
+                  List<Widget> formatPicker() => [
+                        InkWell(
+                          key: ValueKey('${keyPrefix}_format_back'),
+                          onTap: () =>
+                              setMenuState(() => pickingFormat = false),
+                          child: SizedBox(
+                            height: 48,
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 12),
+                              child: Row(
+                                children: [
+                                  Icon(Icons.chevron_left_rounded,
+                                      size: 20, color: p.muted),
+                                  const SizedBox(width: 4),
+                                  Text(
+                                    'Формат',
+                                    style: TextStyle(
+                                        fontSize: 15, color: p.text),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                        Divider(
+                            height: 1, thickness: 1, color: p.divider),
+                        for (final format in formats)
+                          Semantics(
+                            button: true,
+                            selected: format == selected,
+                            label: labelFor(format),
+                            child: InkWell(
+                              key: ValueKey(
+                                  '${keyPrefix}_format_$format'),
+                              onTap: () {
+                                setMenuState(() {
+                                  selected = format;
+                                  pickingFormat = false;
+                                });
+                                onFormatChanged(format);
+                              },
+                              child: SizedBox(
+                                height: 48,
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 16),
+                                  child: Row(
+                                    children: [
+                                      SizedBox(
+                                        width: 18,
+                                        child: format == selected
+                                            ? Icon(Icons.check_rounded,
+                                                size: 18, color: p.accent)
+                                            : null,
+                                      ),
+                                      const SizedBox(width: 12),
+                                      Expanded(
+                                        child: Text(
+                                          labelFor(format),
+                                          maxLines: 1,
+                                          style: TextStyle(
+                                            fontSize: 15,
+                                            fontWeight:
+                                                format == selected
+                                                    ? FontWeight.w600
+                                                    : FontWeight.w400,
+                                            color: format == selected
+                                                ? p.accent
+                                                : p.text,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        const SizedBox(height: 4),
+                      ];
+
                   return Column(
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(10, 10, 10, 8),
-                        child: Row(
-                          children: [
-                            for (var i = 0; i < formats.length; i++) ...[
-                              if (i > 0) const SizedBox(width: 6),
-                              chip(formats[i]),
-                            ],
-                          ],
-                        ),
-                      ),
-                      Divider(height: 1, thickness: 1, color: p.divider),
-                      action(
-                        key: shareKey ?? '${keyPrefix}_share',
-                        icon: Icons.share_rounded,
-                        label: 'Поделиться',
-                        value: 'share',
-                      ),
-                      action(
-                        key: saveKey ?? '${keyPrefix}_save',
-                        icon: Icons.download_rounded,
-                        label: 'Сохранить',
-                        value: 'save',
-                      ),
-                      if (includeOpenCanvas)
-                        action(
-                          key: '${keyPrefix}_open_canvas',
-                          icon: Icons.dashboard_rounded,
-                          label: 'Открыть в Canvas',
-                          value: 'canvas',
-                        ),
-                      const SizedBox(height: 4),
-                    ],
+                    children:
+                        pickingFormat ? formatPicker() : mainMenu(),
                   );
                 },
               ),

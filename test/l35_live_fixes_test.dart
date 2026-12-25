@@ -139,7 +139,7 @@ void main() {
     });
   });
 
-  group('L35-MENU: лист экспорта, чипы форматов, поделиться/сохранить',
+  group('L35-MENU + L39: меню экспорта вертикально, строка формата, поделиться/сохранить',
       () {
     Future<void> pumpCanvas(
       WidgetTester tester,
@@ -174,19 +174,25 @@ void main() {
       await tester.pump();
     }
 
-    bool chipSelected(WidgetTester tester, String format) {
-      // L37: чип компактный кастомный, не ChoiceChip; выбранность
-      // видна по галочке и Semantics(selected).
-      final chip = find.byKey(ValueKey('canvas_format_$format'));
+    bool formatSelected(WidgetTester tester, String format) {
+      // L39: выбор формата — вертикальный список названий,
+      // выбранность видна по галочке и Semantics(selected).
+      final row = find.byKey(ValueKey('canvas_format_$format'));
       final semantics = tester.widget<Semantics>(
-          find.ancestor(of: chip, matching: find.byType(Semantics)).first);
+          find.ancestor(of: row, matching: find.byType(Semantics)).first);
       return semantics.properties.selected ?? false;
     }
 
+    Future<void> openFormatPicker(WidgetTester tester) async {
+      await tester.tap(find.byKey(const ValueKey('canvas_format_row')));
+      await tester.pump(const Duration(milliseconds: 150));
+    }
+
     testWidgets(
-        'меню сверху справа: чипы Markdown/PDF/Текст, ровно '
-        '«Поделиться» и «Сохранить», не лист снизу; чип PDF '
-        'сохраняет %PDF, чип Markdown — исходник',
+        'меню сверху справа всё вертикально: строка «Формат» с '
+        'названием, выбор списком, ровно «Поделиться» и '
+        '«Сохранить», не лист снизу; PDF сохраняет %PDF, '
+        'Markdown — исходник',
         (tester) async {
       final saved = <Map<dynamic, dynamic>>[];
       const channel = MethodChannel('app.gentech/downloads');
@@ -210,14 +216,18 @@ void main() {
 
       await tester.tap(find.byKey(const ValueKey('canvas_export')));
       await tester.pump(const Duration(milliseconds: 350));
+      // L39: чипов нет; подпись «Формат», под ней название
+      // текущего формата целиком, список выбора ещё закрыт.
+      expect(find.text('Формат'), findsOneWidget);
+      expect(find.byKey(const ValueKey('canvas_format_row')),
+          findsOneWidget);
+      expect(find.text('Markdown'), findsOneWidget);
       expect(find.byKey(const ValueKey('canvas_format_md')),
-          findsOneWidget);
+          findsNothing);
       expect(find.byKey(const ValueKey('canvas_format_pdf')),
-          findsOneWidget);
+          findsNothing);
       expect(find.byKey(const ValueKey('canvas_format_txt')),
-          findsOneWidget);
-      expect(chipSelected(tester, 'md'), isTrue);
-      expect(chipSelected(tester, 'pdf'), isFalse);
+          findsNothing);
       expect(find.text('Поделиться'), findsOneWidget);
       expect(find.text('Сохранить'), findsOneWidget);
       expect(find.textContaining('Поделиться '), findsNothing);
@@ -230,21 +240,61 @@ void main() {
       expect(tester.getRect(menu).top, lessThan(160),
           reason: 'меню экспорта должно выпадать сверху справа');
       expect(tester.getRect(menu).right, greaterThan(300));
-      // L37: компактное меню как старое popup, чипы в одну строку.
-      expect(tester.getRect(menu).width, lessThanOrEqualTo(260));
-      expect(
-          tester.getRect(find.byKey(const ValueKey('canvas_format_md'))).top,
-          tester
-              .getRect(find.byKey(const ValueKey('canvas_format_txt')))
-              .top);
+      // L39: узкое меню старого popup, всё вертикально:
+      // строка формата выше «Поделиться», та выше «Сохранить».
+      expect(tester.getRect(menu).width, lessThanOrEqualTo(300));
+      final formatRowRect =
+          tester.getRect(find.byKey(const ValueKey('canvas_format_row')));
+      final shareRect =
+          tester.getRect(find.byKey(const ValueKey('canvas_export_share')));
       final saveButton =
           find.byKey(const ValueKey('canvas_export_save'));
+      expect(formatRowRect.bottom, lessThanOrEqualTo(shareRect.top));
+      expect(shareRect.bottom,
+          lessThanOrEqualTo(tester.getRect(saveButton).top));
       expect(tester.getRect(saveButton).bottom, lessThan(420));
 
-      // Чип PDF → сохранение даёт настоящий PDF в Download/GenTech.
+      // Нажатие на название открывает выбор вертикальным
+      // списком с галочкой у текущего; назад — без смены.
+      await openFormatPicker(tester);
+      expect(find.byKey(const ValueKey('canvas_format_md')),
+          findsOneWidget);
+      expect(find.byKey(const ValueKey('canvas_format_pdf')),
+          findsOneWidget);
+      expect(find.byKey(const ValueKey('canvas_format_txt')),
+          findsOneWidget);
+      expect(find.text('Markdown'), findsOneWidget);
+      expect(find.text('Текст'), findsOneWidget);
+      expect(formatSelected(tester, 'md'), isTrue);
+      expect(formatSelected(tester, 'pdf'), isFalse);
+      // Список именно вертикальный: строки одна под другой.
+      expect(
+          tester.getRect(find.byKey(const ValueKey('canvas_format_md'))).bottom,
+          lessThanOrEqualTo(
+              tester.getRect(find.byKey(const ValueKey('canvas_format_pdf'))).top));
+      expect(
+          tester.getRect(find.byKey(const ValueKey('canvas_format_pdf'))).bottom,
+          lessThanOrEqualTo(
+              tester.getRect(find.byKey(const ValueKey('canvas_format_txt'))).top));
+      await tester.tap(find.byKey(const ValueKey('canvas_format_back')));
+      await tester.pump(const Duration(milliseconds: 150));
+      expect(find.byKey(const ValueKey('canvas_format_row')),
+          findsOneWidget);
+      expect(find.text('Markdown'), findsOneWidget);
+      expect(find.byKey(const ValueKey('canvas_format_pdf')),
+          findsNothing);
+
+      // Выбор PDF в списке возвращает в основное меню с
+      // названием PDF в строке формата; сохранение даёт
+      // настоящий PDF в Download/GenTech.
+      await openFormatPicker(tester);
       await tester.tap(find.byKey(const ValueKey('canvas_format_pdf')));
       await tester.pump(const Duration(milliseconds: 150));
-      expect(chipSelected(tester, 'pdf'), isTrue);
+      expect(find.byKey(const ValueKey('canvas_format_row')),
+          findsOneWidget);
+      expect(find.text('PDF'), findsOneWidget);
+      expect(find.byKey(const ValueKey('canvas_format_pdf')),
+          findsNothing);
       await tester.tap(saveButton);
       await tester.pump(const Duration(milliseconds: 400));
       await tester.runAsync(
@@ -258,13 +308,16 @@ void main() {
       expect(find.textContaining('Сохранено: Download/GenTech/'),
           findsOneWidget);
 
-      // Повторное открытие помнит чип PDF; чип Markdown сохраняет
-      // исходник.
+      // Повторное открытие помнит формат PDF в строке; выбор
+      // Markdown в списке сохраняет исходник.
       await tester.tap(find.byKey(const ValueKey('canvas_export')));
       await tester.pump(const Duration(milliseconds: 350));
-      expect(chipSelected(tester, 'pdf'), isTrue);
+      expect(find.text('PDF'), findsOneWidget);
+      await openFormatPicker(tester);
+      expect(formatSelected(tester, 'pdf'), isTrue);
       await tester.tap(find.byKey(const ValueKey('canvas_format_md')));
       await tester.pump(const Duration(milliseconds: 150));
+      expect(find.text('Markdown'), findsOneWidget);
       await tester.tap(saveButton);
       await tester.pump(const Duration(milliseconds: 400));
       await tester.runAsync(
@@ -276,15 +329,18 @@ void main() {
       expect(String.fromCharCodes(mdBytes.take(2)), '# ');
     });
 
-    testWidgets('предвыбор PDF из карточки файла: чип PDF выбран, '
-        'шапка по-прежнему Markdown', (tester) async {
+    testWidgets('предвыбор PDF из карточки файла: в строке формата '
+        'PDF, шапка по-прежнему Markdown', (tester) async {
       await pumpCanvas(tester, _longDocument(),
           initialExportFormat: 'pdf');
       expect(find.textContaining('Markdown · версий:'), findsOneWidget);
       await tester.tap(find.byKey(const ValueKey('canvas_export')));
       await tester.pump(const Duration(milliseconds: 350));
-      expect(chipSelected(tester, 'pdf'), isTrue);
-      expect(chipSelected(tester, 'md'), isFalse);
+      expect(find.text('Формат'), findsOneWidget);
+      expect(find.text('PDF'), findsOneWidget);
+      await openFormatPicker(tester);
+      expect(formatSelected(tester, 'pdf'), isTrue);
+      expect(formatSelected(tester, 'md'), isFalse);
     });
 
     test('форматы по типам: HTML без PDF, код с расширением языка',

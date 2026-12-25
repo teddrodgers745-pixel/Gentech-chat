@@ -1,13 +1,15 @@
-// L36 + L37-form (Tedd, 2026-12-25): меню экспорта — компактное
-// выпадающее сверху справа как старое popup-меню (около 260dp,
-// чипы в одну строку, плотные пункты), не лист снизу и не
+// L36 + L37-form + L39-menu-vertical (Tedd, 2026-12-25): меню
+// экспорта — компактное выпадающее сверху справа как старое
+// popup-меню, всё вертикально: подпись «Формат», под ней
+// название текущего формата, выбор списком с галочкой,
+// плотные пункты; не лист снизу и не
 // карточка во всю ширину; в чате одна карточка без близнецов
 // (заголовок один раз, мета одной строкой, имени файла нет),
 // тап открывает встроенный просмотрщик (PDF страницами во весь
 // экран через PdfRenderer, сверху человеческий заголовок и
 // мета, индикатор страницы маленький в правом нижнем углу и
 // прячется, зум на странице), «Показать текст» просмотрщик не
-// открывает, смена чипа пересобирает файл и обновляет
+// открывает, смена формата пересобирает файл и обновляет
 // карточку, устаревание честно помечается с пересборкой,
 // ошибка рендера PDF — панель с «Сохранить»/«Поделиться».
 
@@ -133,8 +135,9 @@ void main() {
   }
 
   testWidgets(
-      'просмотрщик PDF: страницы и индикатор, меню сверху с чипами, '
-      'смена чипа пересобирает и обновляет карточку, сохранить — .md',
+      'просмотрщик PDF: страницы и индикатор, меню сверху всё '
+      'вертикально, смена формата пересобирает и обновляет '
+      'карточку, сохранить — .md',
       (tester) async {
     final content = _longMarkdown();
     final meta = (await tester.runAsync(
@@ -208,30 +211,62 @@ void main() {
     final menu = find.byKey(const ValueKey('file_viewer_menu'));
     expect(menu, findsOneWidget);
     expect(tester.getRect(menu).top, lessThan(160));
-    // L37: компактное меню как старое popup — ширина около 260,
-    // не во весь экран; чипы в одну строку.
-    expect(tester.getRect(menu).width, lessThanOrEqualTo(260));
+    // L39: компактное меню как старое popup, всё вертикально:
+    // подпись «Формат», под ней название текущего формата,
+    // список выбора закрыт, чипов нет.
+    expect(tester.getRect(menu).width, lessThanOrEqualTo(300));
     expect(tester.getRect(menu).height, lessThan(230));
-    final chipTops = [
-      for (final f in ['md', 'pdf', 'txt'])
+    expect(find.text('Формат'), findsOneWidget);
+    expect(find.byKey(const ValueKey('file_viewer_format_row')),
+        findsOneWidget);
+    expect(find.byKey(const ValueKey('file_viewer_format_md')),
+        findsNothing);
+    expect(find.byKey(const ValueKey('file_viewer_format_pdf')),
+        findsNothing);
+    expect(find.byKey(const ValueKey('file_viewer_format_txt')),
+        findsNothing);
+    expect(find.text('Поделиться'), findsOneWidget);
+    expect(find.text('Сохранить'), findsOneWidget);
+    expect(find.text('Открыть в Canvas'), findsOneWidget);
+    // Действия вертикально одно под другим.
+    expect(
         tester
-            .getRect(find.byKey(ValueKey('file_viewer_format_$f')))
-            .top,
-    ];
-    expect(chipTops.toSet(), hasLength(1),
-        reason: 'чипы в одну строку, tops=$chipTops');
+            .getRect(find.byKey(const ValueKey('file_viewer_format_row')))
+            .bottom,
+        lessThanOrEqualTo(
+            tester.getRect(find.byKey(const ValueKey('file_viewer_share'))).top));
+    expect(
+        tester.getRect(find.byKey(const ValueKey('file_viewer_share'))).bottom,
+        lessThanOrEqualTo(
+            tester.getRect(find.byKey(const ValueKey('file_viewer_save'))).top));
+    expect(
+        tester.getRect(find.byKey(const ValueKey('file_viewer_save'))).bottom,
+        lessThanOrEqualTo(tester
+            .getRect(find.byKey(const ValueKey('file_viewer_open_canvas')))
+            .top));
+
+    // Нажатие на название формата открывает вертикальный
+    // список выбора с галочкой у текущего PDF.
+    await tester.tap(find.byKey(const ValueKey('file_viewer_format_row')));
+    await tester.pump(const Duration(milliseconds: 150));
     expect(find.byKey(const ValueKey('file_viewer_format_md')),
         findsOneWidget);
     expect(find.byKey(const ValueKey('file_viewer_format_pdf')),
         findsOneWidget);
     expect(find.byKey(const ValueKey('file_viewer_format_txt')),
         findsOneWidget);
-    expect(find.text('Поделиться'), findsOneWidget);
-    expect(find.text('Сохранить'), findsOneWidget);
-    expect(find.text('Открыть в Canvas'), findsOneWidget);
+    expect(
+        tester.getRect(find.byKey(const ValueKey('file_viewer_format_md'))).bottom,
+        lessThanOrEqualTo(
+            tester.getRect(find.byKey(const ValueKey('file_viewer_format_pdf'))).top));
+    expect(
+        tester.getRect(find.byKey(const ValueKey('file_viewer_format_pdf'))).bottom,
+        lessThanOrEqualTo(
+            tester.getRect(find.byKey(const ValueKey('file_viewer_format_txt'))).top));
 
-    // Смена чипа: файл пересобирается, карточка обновляется через
-    // onMetaChanged, превью становится markdown.
+    // Выбор Markdown: файл пересобирается, карточка обновляется
+    // через onMetaChanged, превью становится markdown, а меню
+    // возвращается в основное с названием Markdown в строке.
     await tester.tap(find.byKey(const ValueKey('file_viewer_format_md')));
     await tester.pump();
     await pumpUntilFound(
@@ -239,6 +274,10 @@ void main() {
     expect(changed?.format, 'md');
     expect(find.byKey(const ValueKey('file_viewer_markdown')),
         findsOneWidget);
+    expect(find.byKey(const ValueKey('file_viewer_format_row')),
+        findsOneWidget);
+    expect(find.byKey(const ValueKey('file_viewer_format_md')),
+        findsNothing);
     // Заголовок человеческий и после конвертации, имени файла нет.
     expect(find.text('CRISPR сегодня'), findsWidgets);
     expect(find.text('CRISPR-сегодня.md'), findsNothing);
@@ -313,7 +352,7 @@ void main() {
         findsOneWidget);
   });
 
-  testWidgets('Canvas HTML: меню сверху без чипа PDF', (tester) async {
+  testWidgets('Canvas HTML: меню сверху, в выборе формата нет PDF', (tester) async {
     final store = CanvasStore(_FakeBackend());
     final doc = await store.openOrCreate(
       chatId: 'c',
@@ -333,19 +372,35 @@ void main() {
     expect(find.byType(BottomSheet), findsNothing);
     expect(tester.getRect(find.byKey(const ValueKey('canvas_menu'))).top,
         lessThan(160));
-    // То же компактное меню, что в просмотрщике: около 260dp,
-    // чипы в одну строку.
+    // То же вертикальное меню, что в просмотрщике: строка
+    // «Формат» с названием HTML, список выбора закрыт.
     expect(
         tester.getRect(find.byKey(const ValueKey('canvas_menu'))).width,
-        lessThanOrEqualTo(260));
-    expect(
-        tester.getRect(find.byKey(const ValueKey('canvas_format_html'))).top,
-        tester.getRect(find.byKey(const ValueKey('canvas_format_txt'))).top);
+        lessThanOrEqualTo(300));
+    expect(find.text('Формат'), findsOneWidget);
+    expect(find.text('HTML'), findsOneWidget);
+    expect(find.byKey(const ValueKey('canvas_format_html')),
+        findsNothing);
+    expect(find.text('Поделиться'), findsOneWidget);
+    expect(find.text('Сохранить'), findsOneWidget);
+    // Выбор формата списком: HTML и Текст, PDF нет; назад
+    // возвращает в основное меню без смены формата.
+    await tester.tap(find.byKey(const ValueKey('canvas_format_row')));
+    await tester.pump(const Duration(milliseconds: 150));
     expect(find.byKey(const ValueKey('canvas_format_html')),
         findsOneWidget);
     expect(find.byKey(const ValueKey('canvas_format_txt')),
         findsOneWidget);
     expect(find.byKey(const ValueKey('canvas_format_pdf')), findsNothing);
+    expect(
+        tester.getRect(find.byKey(const ValueKey('canvas_format_html'))).bottom,
+        lessThanOrEqualTo(
+            tester.getRect(find.byKey(const ValueKey('canvas_format_txt'))).top));
+    await tester.tap(find.byKey(const ValueKey('canvas_format_back')));
+    await tester.pump(const Duration(milliseconds: 150));
+    expect(find.byKey(const ValueKey('canvas_format_row')),
+        findsOneWidget);
+    expect(find.text('HTML'), findsOneWidget);
     expect(find.text('Поделиться'), findsOneWidget);
     expect(find.text('Сохранить'), findsOneWidget);
   });
