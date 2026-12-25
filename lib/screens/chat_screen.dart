@@ -931,11 +931,6 @@ Future<Chat?> _restorePendingForJob(
       if (resolvedKind != AsyncJobRecord.kindImage &&
           resolvedKind != AsyncJobRecord.kindVideo) {
         final route = snap.route.trim().toLowerCase();
-    if (route != ModelTypes.text && _mediaBusyElsewhere(chat.id)) {
-      _snack('В другом чате идёт генерация — дождитесь её '
-          'завершения для медиа-запроса.');
-      return;
-    }
         if (existingIdx >= 0 && reply != null) {
           resolvedKind =
               _mediaKindFromPendingName((reply.parts[existingIdx]
@@ -2161,7 +2156,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   /// уровни не выставляются: уровень не меняется, показывается короткое
   /// уведомление (капсула в панели ввода остаётся неактивной).
   void _cycleReasoning() {
-    final caps = capsSnapshot ?? _activeModel.current;
+    final caps = _activeModel.current;
     // L12-routerai-reasoning-toggle: тумблер RouterAI вкл/выкл.
     if (caps.reasoningToggle) {
       HapticFeedback.lightImpact();
@@ -2280,12 +2275,12 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     }
     if (audioRoute == ModelTypes.tts) {
       await _sendAudioSpeech(txt,
-          target: target, cfg: cfg, attachmentsSnapshot: attachmentsSnapshot);
+          target: target, cfgSnapshot: cfg, attachmentsSnapshot: attachmentsSnapshot);
       return;
     }
     if (audioRoute == ModelTypes.stt) {
       await _sendAudioTranscription(txt,
-          target: target, cfg: cfg, attachmentsSnapshot: attachmentsSnapshot);
+          target: target, cfgSnapshot: cfg, attachmentsSnapshot: attachmentsSnapshot);
       return;
     }
 
@@ -2311,8 +2306,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       }
       await _sendImage(txt,
           target: target,
-          cfg: cfg,
-          caps: caps,
+          cfgSnapshot: cfg,
+          capsSnapshot: caps,
           attachmentsSnapshot: attachmentsSnapshot,
           aspectRatio: aspectRatio,
           mediaResolution: mediaResolution,
@@ -2331,8 +2326,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       }
       await _sendVideo(txt,
           target: target,
-          cfg: cfg,
-          caps: caps,
+          cfgSnapshot: cfg,
+          capsSnapshot: caps,
           attachmentsSnapshot: attachmentsSnapshot,
           aspectRatio: aspectRatio,
           videoDuration: videoDuration,
@@ -4011,6 +4006,11 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     }
 
     final route = snap.route.trim().toLowerCase();
+    if (route != ModelTypes.text && _mediaBusyElsewhere(chat.id)) {
+      _snack('В другом чате идёт генерация — дождитесь её '
+          'завершения для медиа-запроса.');
+      return;
+    }
     if (route.isEmpty) {
       await _addGenErrorBubble(
         'Не удалось восстановить маршрут запроса из снимка. '
@@ -4395,7 +4395,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     // обязательно «выключено»). Модель без заявленных размышлений —
     // блок не отправляется вовсе. Адаптивный reasoning (type/
     // effort_level) каталог не выражает — ничего не выдумываем.
-    final caps = _activeModel.current;
+    final caps = capsSnapshot ?? _activeModel.current;
     // L12-routerai-reasoning-toggle: у RouterAI-модели без уровней
     // каталога effort даёт тумблер (вкл — medium, выкл — none);
     // 'none' уходит как есть, а не через ReasoningMapper (он
