@@ -181,6 +181,12 @@ void main() {
     expect(find.text('CRISPR-сегодня.pdf'), findsNothing);
     expect(find.textContaining('PDF · 12 КБ · 3 страницы'),
         findsOneWidget);
+    // Короткое описание — до 4 строк, как было до урезания
+    // до 2 в переделке без близнецов (Tedd по скрину).
+    final excerptText = tester.widget<Text>(
+        find.byKey(const ValueKey('document_file_excerpt')));
+    expect(excerptText.maxLines, 4);
+    expect(excerptText.overflow, TextOverflow.ellipsis);
     await pumpUntilFound(
         tester, find.byKey(const ValueKey('file_viewer_pdf_page_0')));
     expect(find.byKey(const ValueKey('file_viewer_pdf_pages')),
