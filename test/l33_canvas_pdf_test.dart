@@ -284,8 +284,8 @@ void main() {
           findsOneWidget);
       expect(find.text('PDF'), findsOneWidget);
       expect(find.text('Текст'), findsOneWidget);
-      // Markdown дважды: шапка и чип.
-      expect(find.text('Markdown'), findsNWidgets(2));
+      // Точный «Markdown» — чип; шапка одним текстом с версиями.
+      expect(find.text('Markdown'), findsOneWidget);
       expect(find.textContaining('Markdown · версий:'), findsOneWidget);
       expect(find.text('Поделиться'), findsOneWidget);
       expect(find.text('Сохранить'), findsOneWidget);
