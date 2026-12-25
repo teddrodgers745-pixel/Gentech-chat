@@ -223,11 +223,11 @@ void main() {
       );
       final md = await buildGeneratedFileData(
           source: source, requestedFormat: 'md');
-      expect(md.fileName, 'CRISPR-сегодня.md');
+      expect(md.fileName, 'crispr-segodnya.md');
       expect(String.fromCharCodes(md.bytes), contains('CRISPR'));
       final txt = await buildGeneratedFileData(
           source: source, requestedFormat: 'txt');
-      expect(txt.fileName, 'CRISPR-сегодня.txt');
+      expect(txt.fileName, 'crispr-segodnya.txt');
 
       const htmlSource = GeneratedFileSource(
         title: 'Страница',
@@ -251,7 +251,7 @@ void main() {
         fontsLoader: _fonts,
       );
       expect(pdf.format, 'pdf');
-      expect(pdf.fileName, 'CRISPR-сегодня.pdf');
+      expect(pdf.fileName, 'crispr-segodnya.pdf');
       expect(String.fromCharCodes(pdf.bytes.take(5)), '%PDF-');
       expect(pdf.pageCount, isNotNull);
       expect(pdf.pageCount, greaterThanOrEqualTo(1));

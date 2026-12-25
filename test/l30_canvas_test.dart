@@ -110,11 +110,11 @@ void main() {
     test('расширение по типу и языку, слаг заголовка', () {
       expect(
         canvasExportFileName('План запуска', CanvasDocType.markdown, ''),
-        'План-запуска.md',
+        'plan-zapuska.md',
       );
       expect(
         canvasExportFileName('Игра', CanvasDocType.html, 'html'),
-        'Игра.html',
+        'igra.html',
       );
       expect(
         canvasExportFileName('index.html', CanvasDocType.html, 'html'),
@@ -122,7 +122,7 @@ void main() {
       );
       expect(
         canvasExportFileName('Код · dart', CanvasDocType.code, 'dart'),
-        'Код-·-dart.dart',
+        'kod-dart.dart',
       );
       expect(
         canvasExportFileName('', CanvasDocType.code, 'python'),

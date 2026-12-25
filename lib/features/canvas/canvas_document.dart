@@ -309,6 +309,41 @@ String canvasExportExtension(CanvasDocType type, String language) {
 /// Имя файла экспорта: слаг заголовка (кириллица сохраняется,
 /// запрещённые для ФС символы убираются) + расширение по типу.
 /// Заголовок-имя файла (index.html) не двоит расширение.
+/// L40: имя файла slug-ом латиницей. Кириллическое имя по пути
+/// сохранения/отправки через мессенджеры и файловые менеджеры
+/// превращалось в подчёркивания (живой файл Tedd
+/// «CRISPR-_______-__-...pdf»); человеческий заголовок живёт
+/// внутри документа и в метаданных, а имя файла — транслит.
+String canvasFileSlug(String title) {
+  const translit = <String, String>{
+    'а': 'a', 'б': 'b', 'в': 'v', 'г': 'g', 'д': 'd', 'е': 'e',
+    'ё': 'yo', 'ж': 'zh', 'з': 'z', 'и': 'i', 'й': 'y', 'к': 'k',
+    'л': 'l', 'м': 'm', 'н': 'n', 'о': 'o', 'п': 'p', 'р': 'r',
+    'с': 's', 'т': 't', 'у': 'u', 'ф': 'f', 'х': 'h', 'ц': 'ts',
+    'ч': 'ch', 'ш': 'sh', 'щ': 'shch', 'ъ': '', 'ы': 'y', 'ь': '',
+    'э': 'e', 'ю': 'yu', 'я': 'ya',
+  };
+  final buf = StringBuffer();
+  for (final ch in title.toLowerCase().split('')) {
+    final mapped = translit[ch];
+    if (mapped != null) {
+      buf.write(mapped);
+    } else if (RegExp(r'[a-z0-9]').hasMatch(ch)) {
+      buf.write(ch);
+    } else {
+      buf.write('-');
+    }
+  }
+  var slug = buf
+      .toString()
+      .replaceAll(RegExp(r'-+'), '-')
+      .replaceAll(RegExp(r'^-+|-+$'), '');
+  if (slug.length > 60) {
+    slug = slug.substring(0, 60).replaceAll(RegExp(r'-+$'), '');
+  }
+  return slug;
+}
+
 String canvasExportFileName(
     String title, CanvasDocType type, String language) {
   final ext = canvasExportExtension(type, language);
@@ -317,11 +352,7 @@ String canvasExportFileName(
   if (dot > 0 && base.substring(dot + 1).toLowerCase() == ext) {
     base = base.substring(0, dot);
   }
-  base = base
-      .replaceAll(RegExp(r'[\\/:*?"<>|]'), ' ')
-      .replaceAll(RegExp(r'\s+'), '-')
-      .replaceAll(RegExp(r'^-+|-+$'), '');
-  if (base.length > 60) base = base.substring(0, 60);
+  base = canvasFileSlug(base);
   if (base.isEmpty) base = 'canvas-document';
   return '$base.$ext';
 }
