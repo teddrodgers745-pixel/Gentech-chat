@@ -151,6 +151,10 @@ class _CanvasScreenState extends State<CanvasScreen> {
   _CanvasMode _mode = _CanvasMode.preview;
   bool _busy = false;
 
+  /// L40: добавленные фрагменты мультиправки (несколько участков,
+  /// одна общая инструкция). Пусто — прежний одиночный сценарий.
+  final List<CanvasFragment> _fragments = <CanvasFragment>[];
+
   /// Выбранный формат в меню экспорта: с ним работают
   /// «Поделиться» и «Сохранить».
   late String _exportFormat;
@@ -469,19 +473,71 @@ class _CanvasScreenState extends State<CanvasScreen> {
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
+          if (_fragments.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 6),
+              child: Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: [
+                  for (var i = 0; i < _fragments.length; i++)
+                    InputChip(
+                      key: ValueKey('canvas_fragment_chip_$i'),
+                      label: Text(
+                        'Фрагмент ${i + 1} · '
+                        '${_fragments[i].text.length} симв. · '
+                        '${_fragments[i].excerpt}',
+                        style: const TextStyle(fontSize: 11.5),
+                      ),
+                      onPressed: _busy
+                          ? null
+                          : () => _controller.selection = TextSelection(
+                                baseOffset: _fragments[i].start
+                                    .clamp(0, _controller.text.length),
+                                extentOffset: _fragments[i].end
+                                    .clamp(0, _controller.text.length),
+                              ),
+                      onDeleted: _busy
+                          ? null
+                          : () => setState(() => _fragments.removeAt(i)),
+                    ),
+                ],
+              ),
+            ),
           ValueListenableBuilder<TextEditingValue>(
             valueListenable: _controller,
             builder: (context, value, _) {
               final sel = value.selection;
               final hasFragment = sel.isValid && !sel.isCollapsed;
-              return Text(
-                runner == null
-                    ? 'Переписать не получится: нет подключения.'
-                    : hasFragment
-                        ? 'Перепишется выделенный фрагмент '
-                            '(${sel.end - sel.start} симв.).'
-                        : 'Без выделения перепишется весь документ.',
-                style: TextStyle(fontSize: 11.5, color: p.muted),
+              return Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      runner == null
+                          ? 'Переписать не получится: нет подключения.'
+                          : _fragments.isNotEmpty
+                              ? 'Перепишутся фрагменты: '
+                                  '${_fragments.length} одной инструкцией.'
+                              : hasFragment
+                                  ? 'Перепишется выделенный фрагмент '
+                                      '(${sel.end - sel.start} симв.).'
+                                  : 'Без выделения перепишется весь '
+                                      'документ.',
+                      style: TextStyle(fontSize: 11.5, color: p.muted),
+                    ),
+                  ),
+                  if (hasFragment && runner != null)
+                    TextButton.icon(
+                      key: const ValueKey('canvas_add_fragment'),
+                      onPressed: _busy ? null : _addFragment,
+                      icon: const Icon(Icons.add_rounded, size: 16),
+                      label: const Text('Добавить фрагмент'),
+                      style: TextButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(horizontal: 6),
+                      ),
+                    ),
+                ],
               );
             },
           ),
@@ -531,6 +587,33 @@ class _CanvasScreenState extends State<CanvasScreen> {
     );
   }
 
+  /// L40: закрепить текущее выделение фрагментом мультиправки.
+  void _addFragment() {
+    final text = _controller.text;
+    final sel = _controller.selection;
+    if (!sel.isValid || sel.isCollapsed) return;
+    final start = sel.start.clamp(0, text.length);
+    final end = sel.end.clamp(0, text.length);
+    if (end <= start) return;
+    final candidate = CanvasFragment(
+      start: start,
+      end: end,
+      text: text.substring(start, end),
+    );
+    final error = validateCanvasFragment(_fragments, candidate);
+    if (error != null) {
+      _snack(error);
+      return;
+    }
+    setState(() {
+      _fragments.add(candidate);
+      _fragments.sort((a, b) => a.start.compareTo(b.start));
+    });
+    // Схлопнуть выделение в конец участка: следующее выделение
+    // человек делает заново, а не расширяет это.
+    _controller.selection = TextSelection.collapsed(offset: end);
+  }
+
   Future<void> _runModelEdit() async {
     final runner = widget.editRunner;
     final instruction = _instruction.text.trim();
@@ -549,13 +632,27 @@ class _CanvasScreenState extends State<CanvasScreen> {
         sel.end <= baseText.length;
     final fragment =
         hasFragment ? baseText.substring(sel.start, sel.end) : null;
+    // Добавленные фрагменты сверяем с текущим текстом до запроса:
+    // документ могли править руками после добавления.
+    if (_fragments.isNotEmpty) {
+      final stale = _fragments.any((f) =>
+          f.end > baseText.length ||
+          baseText.substring(f.start, f.end) != f.text);
+      if (stale) {
+        _snack('Документ изменился после добавления фрагментов: '
+            'выделите участки заново.');
+        setState(() => _fragments.clear());
+        return;
+      }
+    }
     final request = CanvasEditRequest(
       instruction: instruction,
       type: _doc.type,
       language: _doc.language,
       title: _doc.title,
       documentText: baseText,
-      fragment: fragment,
+      fragment: _fragments.isEmpty ? fragment : null,
+      fragments: List<CanvasFragment>.of(_fragments),
     );
     setState(() => _busy = true);
     CanvasEditOutcome outcome;
@@ -572,6 +669,22 @@ class _CanvasScreenState extends State<CanvasScreen> {
     setState(() => _busy = false);
     if (outcome.text.trim().isEmpty) {
       _snack('Модель вернула пустой текст, документ не изменён.');
+      return;
+    }
+    if (request.isMultiFragment) {
+      final replacements = parseCanvasMultiEditResult(
+          outcome.text, request.fragments.length);
+      if (replacements == null) {
+        _snack('Модель вернула фрагменты не по форме '
+            '(${request.fragments.length} шт. с разделителями), '
+            'документ не изменён.');
+        return;
+      }
+      await _showMultiEditPreview(
+        request: request,
+        replacements: replacements,
+        costLabel: outcome.costLabel,
+      );
       return;
     }
     await _showEditPreview(
@@ -750,6 +863,195 @@ class _CanvasScreenState extends State<CanvasScreen> {
     _snack(outcome.costLabel.isEmpty
         ? 'Правка принята, создана версия.'
         : 'Правка принята · ${outcome.costLabel}');
+  }
+
+  /// L40: дифф мультиправки по каждому фрагменту с галочками.
+  /// Принятые применяются одной версией; изменившийся фрагмент
+  /// честно пропускается с пометкой в снеке.
+  Future<void> _showMultiEditPreview({
+    required CanvasEditRequest request,
+    required List<String> replacements,
+    required String costLabel,
+  }) async {
+    final p = settings.palette;
+    final accepted = await showModalBottomSheet<Set<int>>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: p.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) {
+        final bottomInset = MediaQuery.viewPaddingOf(ctx).bottom;
+        final chosen = <int>{
+          for (var i = 0; i < request.fragments.length; i++) i
+        };
+        Widget lines(List<String> ls, Color color, String sign) {
+          const cap = 20;
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              for (final l in ls.take(cap))
+                Text('$sign $l',
+                    style: fontStyle(settings.codeFont,
+                        size: 12.5, color: color, height: 1.4)),
+              if (ls.length > cap)
+                Text('… и ещё ${ls.length - cap} строк',
+                    style: TextStyle(fontSize: 12, color: p.muted)),
+            ],
+          );
+        }
+
+        return StatefulBuilder(
+          builder: (ctx, setSheetState) => Padding(
+            padding: EdgeInsets.fromLTRB(20, 16, 20, 16 + bottomInset),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Переписанные фрагменты · ${request.fragments.length}',
+                  style: TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w600,
+                      color: p.text),
+                ),
+                if (costLabel.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 2),
+                    child: Text(costLabel,
+                        style: TextStyle(fontSize: 12, color: p.muted)),
+                  ),
+                const SizedBox(height: 12),
+                Flexible(
+                  child: SingleChildScrollView(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        for (var i = 0;
+                            i < request.fragments.length;
+                            i++) ...[
+                          CheckboxListTile(
+                            key: ValueKey('canvas_fragment_accept_$i'),
+                            dense: true,
+                            contentPadding: EdgeInsets.zero,
+                            controlAffinity:
+                                ListTileControlAffinity.leading,
+                            value: chosen.contains(i),
+                            onChanged: (v) => setSheetState(() {
+                              if (v ?? false) {
+                                chosen.add(i);
+                              } else {
+                                chosen.remove(i);
+                              }
+                            }),
+                            title: Text(
+                              'Фрагмент ${i + 1} · '
+                              '${request.fragments[i].excerpt}',
+                              style: TextStyle(
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: p.text),
+                            ),
+                          ),
+                          Builder(builder: (_) {
+                            final diff = canvasLineDiff(
+                                request.fragments[i].text,
+                                replacements[i]);
+                            return Column(
+                              crossAxisAlignment:
+                                  CrossAxisAlignment.start,
+                              children: [
+                                if (diff.removed.isNotEmpty)
+                                  lines(diff.removed,
+                                      const Color(0xFFB3261E), '−'),
+                                if (diff.added.isNotEmpty)
+                                  lines(diff.added,
+                                      const Color(0xFF2E7D32), '+'),
+                                if (diff.removed.isEmpty &&
+                                    diff.added.isEmpty)
+                                  Text('Модель вернула тот же текст.',
+                                      style:
+                                          TextStyle(color: p.muted)),
+                              ],
+                            );
+                          }),
+                          const SizedBox(height: 10),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 16),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton(
+                        key: const ValueKey('canvas_multi_reject'),
+                        onPressed: () => Navigator.of(ctx).pop(null),
+                        child: const Text('Отклонить'),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: FilledButton(
+                        key: const ValueKey('canvas_multi_accept'),
+                        onPressed: chosen.isEmpty
+                            ? null
+                            : () => Navigator.of(ctx)
+                                .pop(Set<int>.of(chosen)),
+                        child: const Text('Принять выбранные'),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+    if (accepted == null || accepted.isEmpty || !mounted) return;
+    final result = applyCanvasFragments(
+      currentText: _controller.text,
+      fragments: request.fragments,
+      replacements: replacements,
+      accepted: accepted,
+    );
+    final applied = accepted.length - result.skipped.length;
+    if (applied <= 0) {
+      _snack('Документ изменился, пока модель работала: '
+          'фрагменты больше не совпадают, правки не применены.');
+      return;
+    }
+    try {
+      await widget.store.appendVersion(
+        _doc,
+        text: result.text,
+        origin: 'Правка: ${request.instruction} '
+            '(фрагментов: ${request.fragments.length})',
+      );
+    } on CanvasTooLargeException catch (e) {
+      _snack(e.toString());
+      return;
+    } catch (_) {
+      _snack('Не удалось сохранить правку.');
+      return;
+    }
+    if (!mounted) return;
+    _controller.value = TextEditingValue(
+      text: result.text,
+      selection: const TextSelection.collapsed(offset: 0),
+    );
+    _instruction.clear();
+    setState(() => _fragments.clear());
+    final skippedNote = result.skipped.isEmpty
+        ? ''
+        : ' Не применены изменившиеся фрагменты: '
+            '${result.skipped.map((i) => i + 1).join(', ')}.';
+    _snack('Принято фрагментов: $applied, создана одна версия.'
+        '$skippedNote'
+        '${costLabel.isEmpty ? '' : ' · $costLabel'}');
   }
 
   void _showVersions(Palette p) {

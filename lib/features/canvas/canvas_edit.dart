@@ -24,6 +24,11 @@ class CanvasEditRequest {
   /// документу.
   final String? fragment;
 
+  /// L40: несколько выделенных участков одной общей инструкцией.
+  /// Непустой список важнее [fragment]: один запрос, фрагменты
+  /// пронумерованы разделителями, дифф по каждому.
+  final List<CanvasFragment> fragments;
+
   const CanvasEditRequest({
     required this.instruction,
     required this.type,
@@ -31,9 +36,118 @@ class CanvasEditRequest {
     required this.title,
     required this.documentText,
     this.fragment,
+    this.fragments = const <CanvasFragment>[],
   });
 
   bool get isFragment => fragment != null;
+  bool get isMultiFragment => fragments.isNotEmpty;
+}
+
+/// Один выделенный участок документа для мультиправки L40:
+/// диапазон в тексте на момент добавления и сам текст участка
+/// для сверки перед применением.
+class CanvasFragment {
+  final int start;
+  final int end;
+  final String text;
+
+  const CanvasFragment({
+    required this.start,
+    required this.end,
+    required this.text,
+  });
+
+  /// Короткое начало для чипа над полем инструкции.
+  String get excerpt {
+    final flat = text.replaceAll(RegExp(r'\s+'), ' ').trim();
+    return flat.length <= 28 ? flat : '${flat.substring(0, 28)}…';
+  }
+}
+
+const int kCanvasMaxFragments = 10;
+const int kCanvasMaxFragmentsChars = 60000;
+
+/// Проверка добавления фрагмента: null — можно, иначе честная
+/// причина отказа для снека. Пересечения и дубли не добавляются:
+/// применение по диапазонам с пересечением испортило бы текст.
+String? validateCanvasFragment(
+  List<CanvasFragment> existing,
+  CanvasFragment candidate,
+) {
+  if (candidate.text.trim().isEmpty || candidate.end <= candidate.start) {
+    return 'Выделите текст фрагмента.';
+  }
+  if (existing.length >= kCanvasMaxFragments) {
+    return 'Больше $kCanvasMaxFragments фрагментов за раз нельзя.';
+  }
+  for (final f in existing) {
+    if (f.start == candidate.start && f.end == candidate.end) {
+      return 'Этот фрагмент уже добавлен.';
+    }
+    if (candidate.start < f.end && f.start < candidate.end) {
+      return 'Фрагмент пересекается с уже добавленным.';
+    }
+  }
+  final total = existing.fold<int>(0, (sum, f) => sum + f.text.length) +
+      candidate.text.length;
+  if (total > kCanvasMaxFragmentsChars) {
+    return 'Фрагменты слишком большие суммарно '
+        '(больше $kCanvasMaxFragmentsChars симв.).';
+  }
+  return null;
+}
+
+/// Строгий разбор ответа мультиправки: ровно [count] блоков
+/// <<<FRAGMENT N>>> ... <<<END FRAGMENT N>>> по порядку, вне
+/// блоков только пробелы, каждый блок непустой. Любое
+/// несовпадение — null, документ не трогается.
+List<String>? parseCanvasMultiEditResult(String raw, int count) {
+  final re = RegExp(
+    r'<<<FRAGMENT (\d+)>>>\s*([\s\S]*?)\s*<<<END FRAGMENT \1>>>',
+  );
+  final matches = re.allMatches(raw).toList();
+  if (matches.length != count) return null;
+  var cursor = 0;
+  final out = <String>[];
+  for (var i = 0; i < matches.length; i++) {
+    final m = matches[i];
+    if (raw.substring(cursor, m.start).trim().isNotEmpty) return null;
+    if (int.parse(m.group(1)!) != i + 1) return null;
+    final text = m.group(2)!.trim();
+    if (text.isEmpty) return null;
+    out.add(text);
+    cursor = m.end;
+  }
+  if (raw.substring(cursor).trim().isNotEmpty) return null;
+  return out;
+}
+
+/// Применяет принятые замены фрагментов к текущему тексту по
+/// диапазонам с конца документа. Фрагмент, чей текст по диапазону
+/// больше не совпадает (документ изменился), честно пропускается
+/// и попадает в skipped, остальные применяются.
+({String text, List<int> skipped}) applyCanvasFragments({
+  required String currentText,
+  required List<CanvasFragment> fragments,
+  required List<String> replacements,
+  required Set<int> accepted,
+}) {
+  final order = accepted.toList()
+    ..sort((a, b) => fragments[b].start.compareTo(fragments[a].start));
+  var text = currentText;
+  final skipped = <int>[];
+  for (final i in order) {
+    final f = fragments[i];
+    if (f.start < 0 ||
+        f.end > text.length ||
+        text.substring(f.start, f.end) != f.text) {
+      skipped.add(i);
+      continue;
+    }
+    text = text.substring(0, f.start) + replacements[i] + text.substring(f.end);
+  }
+  skipped.sort();
+  return (text: text, skipped: skipped);
 }
 
 class CanvasEditOutcome {
@@ -64,6 +178,26 @@ List<Map<String, dynamic>> buildCanvasEditMessages(CanvasEditRequest req) {
       req.language.isEmpty ? 'код' : 'код на языке ${req.language}',
     CanvasDocType.markdown => 'markdown-документ',
   };
+  if (req.isMultiFragment) {
+    final system = 'Ты редактируешь $kind «${req.title}» в Canvas. '
+        'Дано ${req.fragments.length} фрагментов одного документа и одна '
+        'общая инструкция. Перепиши каждый фрагмент по инструкции и верни '
+        'ТОЛЬКО переписанные фрагменты в том же порядке, каждый строго '
+        'между разделителями <<<FRAGMENT N>>> и <<<END FRAGMENT N>>>, '
+        'где N — номер фрагмента. Без пояснений, без ограждения ```, '
+        'без текста вне разделителей. Сохраняй формат, язык и разметку '
+        'каждого фрагмента, если инструкция не требует обратного.';
+    final buf = StringBuffer('Инструкция: ${req.instruction}\n');
+    for (var i = 0; i < req.fragments.length; i++) {
+      buf.write('\n<<<FRAGMENT ${i + 1}>>>\n'
+          '${req.fragments[i].text}\n'
+          '<<<END FRAGMENT ${i + 1}>>>\n');
+    }
+    return <Map<String, dynamic>>[
+      <String, dynamic>{'role': 'system', 'content': system},
+      <String, dynamic>{'role': 'user', 'content': buf.toString()},
+    ];
+  }
   final system = 'Ты редактируешь $kind «${req.title}» в Canvas. '
       'Верни ТОЛЬКО новый текст ${req.isFragment ? 'фрагмента' : 'документа'} '
       'целиком: без пояснений, без ограждения ```, без повтора инструкции '
@@ -86,6 +220,9 @@ List<Map<String, dynamic>> buildCanvasEditMessages(CanvasEditRequest req) {
 /// обёртки ``` для кода/HTML и правки целиком. Для markdown-фрагмента
 /// ограждение может быть содержимым, его не трогаем.
 String normalizeCanvasEditResult(CanvasEditRequest req, String raw) {
+  // Мультиответ с разделителями не трогаем: его строго разбирает
+  // parseCanvasMultiEditResult на экране Canvas.
+  if (req.isMultiFragment) return raw.trim();
   var text = raw.trim();
   final stripFence = req.type != CanvasDocType.markdown || !req.isFragment;
   if (stripFence) text = stripWrappingFence(text);
