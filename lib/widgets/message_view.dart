@@ -40,6 +40,7 @@ import '../services/tts_service.dart';
 import '../theme.dart';
 import 'audio_result_card.dart';
 import 'file_card.dart';
+import 'document_file_card.dart';
 import 'generated_file_card.dart';
 import 'fullscreen_image_viewer.dart';
 import 'thinking_indicator.dart';
@@ -124,6 +125,15 @@ class MessageView extends StatelessWidget {
   /// Пересобрать уже показанный файл из текущего документа Canvas.
   final Future<void> Function()? onRebuildFile;
 
+  /// L36-viewer: открыть Canvas из просмотрщика файла и дождаться
+  /// возврата, чтобы просмотрщик перечитал документ и честно
+  /// пометил файл устаревшим после правок.
+  final Future<void> Function()? onOpenCanvasAsync;
+
+  /// L36-viewer: файл пересобран в просмотрщике (смена формата) —
+  /// обновить метаданные на сообщении и сохранить чат.
+  final void Function(GeneratedFileMeta meta)? onFileMetaChanged;
+
   const MessageView({
     super.key,
     required this.message,
@@ -135,6 +145,8 @@ class MessageView extends StatelessWidget {
     this.chatId = '',
     this.onMakeFile,
     this.onRebuildFile,
+    this.onOpenCanvasAsync,
+    this.onFileMetaChanged,
   });
 
   @override
@@ -224,9 +236,9 @@ class MessageView extends StatelessWidget {
           // самом конце после источников — до неё листать весь
           // текст. Документные сообщения (инструмент «Создание
           // документа», файловое намерение, готовая карточка)
-          // показываются компактно: заголовок, начало, стоимость,
-          // источники, карточка файла сразу; полный текст — в
-          // Canvas и по кнопке «Показать текст». Обычные длинные
+          // показываются одной карточкой: заголовок, начало,
+          // «Показать текст», строка файла; стоимость и источники
+          // сразу под ней, тап — просмотрщик файла. Обычные длинные
           // ответы без файлового намерения не сворачиваются,
           // уточняющий вопрос (canvasCandidate == null) идёт
           // обычным текстом целиком, стриминг не трогаем.
@@ -252,35 +264,48 @@ class MessageView extends StatelessWidget {
                     size: size,
                   ),
                 ..._partsWidgets(p),
+                // L36-one-card: документное сообщение — одна
+                // карточка (заголовок, начало, «Показать текст»,
+                // строка файла), тап открывает просмотрщик.
+                // Короткий документ с готовым файлом — карточка
+                // файла, тоже тап в просмотрщик.
                 if (compactDocument)
-                  _CompactDocumentPreview(
-                    candidate: canvasCandidate,
-                    p: p,
-                    size: size,
-                    onOpenCanvas: onOpenCanvas,
-                    expandedBuilder: () =>
-                        _contentWidgets(message.content),
-                  )
-                else
-                  ..._contentWidgets(message.content),
-                ..._costWidgets(p, context),
-                ..._sourcesWidgets(p),
-                if (!streaming && message.generatedFile != null)
-                  GeneratedFileCard(
+                  DocumentFileCard(
                     message: message,
                     chatId: chatId,
-                    onOpenCanvas: onOpenCanvas,
+                    candidate: canvasCandidate,
+                    excerpt: compactDocumentExcerpt(canvasCandidate),
+                    size: size,
+                    expandedBuilder: () =>
+                        _contentWidgets(message.content),
+                    onTapViewer: () =>
+                        _openFileViewer(context, canvasCandidate),
                     onRebuild: onRebuildFile,
-                  ),
-                if (showUnavailableFormat)
-                  UnavailableFormatCard(
-                    requestedFormat: message.requestedFileFormat,
-                    availableFormats: availableGeneratedFormats(
-                      canvasCandidate.type,
-                      canvasCandidate.language,
+                    unavailableFormat: showUnavailableFormat
+                        ? message.requestedFileFormat
+                        : null,
+                  )
+                else ...[
+                  ..._contentWidgets(message.content),
+                  if (!streaming && message.generatedFile != null)
+                    GeneratedFileCard(
+                      message: message,
+                      chatId: chatId,
+                      onTap: () => _openFileViewer(
+                        context,
+                        canvasCandidate ?? _fallbackCandidate(),
+                      ),
+                      onRebuild: onRebuildFile,
                     ),
-                    onMakeFormat: onMakeFile,
-                  ),
+                  if (showUnavailableFormat)
+                    UnavailableFormatCard(
+                      requestedFormat: message.requestedFileFormat,
+                      onTap: () =>
+                          _openFileViewer(context, canvasCandidate),
+                    ),
+                ],
+                ..._costWidgets(p, context),
+                ..._sourcesWidgets(p),
                 if (thinking) ThinkingIndicator(p: p),
                 if (!streaming && message.content.isNotEmpty)
                   Wrap(
@@ -315,7 +340,12 @@ class MessageView extends StatelessWidget {
                       // L34: страховка распознавания запроса файла —
                       // ответ уже написан, файл собирается из него
                       // локально выбором формата, без модели.
-                      if (onMakeFile != null && canvasCandidate != null)
+                      // L36: с готовой карточкой файла кнопка уходит —
+                      // другой формат делается чипами в просмотрщике.
+                      if (onMakeFile != null &&
+                          canvasCandidate != null &&
+                          message.generatedFile == null &&
+                          !showUnavailableFormat)
                         TextButton.icon(
                           key: const ValueKey('make_file_open'),
                           style: TextButton.styleFrom(
@@ -372,6 +402,42 @@ class MessageView extends StatelessWidget {
         );
         },
       ),
+    );
+  }
+
+  /// L36-viewer: тап по карточке файла/документа открывает
+  /// встроенный просмотрщик; правки в Canvas из него дожидаемся
+  /// через onOpenCanvasAsync, конвертация обновляет карточку
+  /// через onFileMetaChanged.
+  void _openFileViewer(BuildContext context, CanvasCandidate candidate) {
+    openGeneratedFileViewer(
+      context,
+      message: message,
+      chatId: chatId,
+      candidate: candidate,
+      onOpenCanvas: onOpenCanvasAsync ??
+          (onOpenCanvas == null
+              ? null
+              : () async => onOpenCanvas!()),
+      onMetaChanged: onFileMetaChanged,
+    );
+  }
+
+  /// Кандидат для короткого сообщения с готовым файлом, где порог
+  /// Canvas не сработал: тип угадывается по формату файла, текст —
+  /// сам ответ. Просмотрщик покажет файл карточки как есть.
+  CanvasCandidate _fallbackCandidate() {
+    final format = message.generatedFile?.format ?? 'md';
+    final type = switch (format) {
+      'html' => CanvasDocType.html,
+      'md' || 'pdf' || 'txt' => CanvasDocType.markdown,
+      _ => CanvasDocType.code,
+    };
+    return CanvasCandidate(
+      type: type,
+      language: type == CanvasDocType.code ? format : '',
+      text: message.content,
+      title: message.generatedFile?.fileName ?? 'Документ',
     );
   }
 
@@ -648,127 +714,6 @@ String compactDocumentExcerpt(CanvasCandidate candidate) {
   }
   final joined = parts.join(' ');
   return joined.length > 340 ? '${joined.substring(0, 340)}…' : joined;
-}
-
-/// Компактная подача документа в чате вместо простыни: заголовок,
-/// начало текста, «Открыть документ» в Canvas и «Показать текст»
-/// для полного текста прямо в чате. Стоимость, источники и
-/// карточка файла рендерятся вызывающим кодом сразу под блоком.
-class _CompactDocumentPreview extends StatefulWidget {
-  final CanvasCandidate candidate;
-  final Palette p;
-  final double size;
-  final VoidCallback? onOpenCanvas;
-  final List<Widget> Function() expandedBuilder;
-
-  const _CompactDocumentPreview({
-    required this.candidate,
-    required this.p,
-    required this.size,
-    required this.onOpenCanvas,
-    required this.expandedBuilder,
-  });
-
-  @override
-  State<_CompactDocumentPreview> createState() =>
-      _CompactDocumentPreviewState();
-}
-
-class _CompactDocumentPreviewState extends State<_CompactDocumentPreview> {
-  bool _expanded = false;
-
-  @override
-  Widget build(BuildContext context) {
-    final p = widget.p;
-    final candidate = widget.candidate;
-    final title = candidate.title.trim().isEmpty
-        ? 'Документ'
-        : candidate.title.trim();
-    final excerpt = compactDocumentExcerpt(candidate);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Container(
-          key: const ValueKey('compact_document_preview'),
-          padding: const EdgeInsets.fromLTRB(14, 12, 14, 6),
-          decoration: BoxDecoration(
-            color: p.card,
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: p.border),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Icon(Icons.description_rounded,
-                      size: 20, color: p.accent),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      title,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: widget.size,
-                        fontWeight: FontWeight.w600,
-                        color: p.text,
-                        height: 1.3,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              if (excerpt.isNotEmpty) ...[
-                const SizedBox(height: 6),
-                Text(
-                  excerpt,
-                  maxLines: 4,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: (widget.size * 0.85).clamp(12.5, 16.0),
-                    color: p.muted,
-                    height: 1.45,
-                  ),
-                ),
-              ],
-              const SizedBox(height: 4),
-              Wrap(
-                spacing: 4,
-                children: [
-                  if (widget.onOpenCanvas != null)
-                    TextButton.icon(
-                      key: const ValueKey('compact_document_open'),
-                      onPressed: widget.onOpenCanvas,
-                      icon: const Icon(Icons.dashboard_rounded, size: 17),
-                      label: const Text('Открыть документ'),
-                    ),
-                  TextButton.icon(
-                    key: const ValueKey('compact_document_toggle'),
-                    onPressed: () =>
-                        setState(() => _expanded = !_expanded),
-                    icon: Icon(
-                      _expanded
-                          ? Icons.expand_less_rounded
-                          : Icons.expand_more_rounded,
-                      size: 17,
-                    ),
-                    label:
-                        Text(_expanded ? 'Свернуть' : 'Показать текст'),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        ),
-        if (_expanded) ...[
-          const SizedBox(height: 12),
-          ...widget.expandedBuilder(),
-        ],
-      ],
-    );
-  }
 }
 
 /// L14: свёрнутые источники поиска под ответом.

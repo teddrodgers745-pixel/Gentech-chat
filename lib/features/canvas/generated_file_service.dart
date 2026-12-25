@@ -187,7 +187,26 @@ Future<GeneratedFileMeta> generateAndStoreFile({
     requestedFormat: requestedFormat,
     fontsLoader: fontsLoader,
   );
-  final hash = generatedFileSourceHash(source.text);
+  return storeGeneratedFileData(
+    messageId: messageId,
+    sourceText: source.text,
+    data: data,
+    baseDirectory: baseDirectory,
+    now: now,
+  );
+}
+
+/// L36-viewer: пишет уже собранные байты (просмотрщик собрал их для
+/// превью при смене чипа формата) в приватную папку и возвращает
+/// метаданные для карточки — файл не собирается второй раз.
+Future<GeneratedFileMeta> storeGeneratedFileData({
+  required String messageId,
+  required String sourceText,
+  required GeneratedFileData data,
+  Directory? baseDirectory,
+  DateTime? now,
+}) async {
+  final hash = generatedFileSourceHash(sourceText);
   final base = baseDirectory ??
       Directory(
           '${(await getApplicationDocumentsDirectory()).path}/GenTech/generated');
@@ -236,4 +255,35 @@ Future<void> shareGeneratedFile(GeneratedFileMeta meta) async {
   }
   await Share.shareXFiles(
       [XFile(meta.localPath, mimeType: meta.mimeType, name: meta.fileName)]);
+}
+
+
+/// L36-viewer: «Сохранить» из просмотрщика — те же байты, что на
+/// экране, в публичную Download/GenTech тем же MediaStore-путём.
+Future<CanvasExportSaved> saveGeneratedDataToDownloads(
+  GeneratedFileData data, {
+  CanvasDownloadsSaver? downloadsSaver,
+  Future<Directory> Function()? fallbackDirectory,
+}) {
+  return saveCanvasExport(
+    fileName: data.fileName,
+    mimeType: data.mimeType,
+    bytes: data.bytes,
+    downloadsSaver: downloadsSaver ?? GentechDownloads.saveToDownloads,
+    fallbackDirectory: fallbackDirectory ??
+        () async {
+          final docs = await getApplicationDocumentsDirectory();
+          return Directory('${docs.path}/GenTech/files');
+        },
+  );
+}
+
+/// L36-viewer: «Поделиться» из просмотрщика — системный шэринг тех
+/// же байтов, что на экране, через временный файл.
+Future<void> shareGeneratedData(GeneratedFileData data) async {
+  final tmp = await getTemporaryDirectory();
+  final file = File('${tmp.path}/${data.fileName}');
+  await file.writeAsBytes(data.bytes, flush: true);
+  await Share.shareXFiles(
+      [XFile(file.path, mimeType: data.mimeType, name: data.fileName)]);
 }

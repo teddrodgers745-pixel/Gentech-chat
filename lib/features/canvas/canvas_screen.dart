@@ -23,14 +23,17 @@ import 'canvas_export_save.dart';
 import 'canvas_pdf.dart';
 import 'canvas_edit.dart';
 import 'canvas_store.dart';
+import 'export_menu.dart';
 
-/// L35-export-sheet (финальное решение Tedd): шапка Canvas —
-/// просто информация «Markdown · версия 1», не кнопка. Иконка
-/// экспорта открывает лист: сверху чипы форматов по типу
-/// документа, выбранный подсвечен, под ними ровно «Поделиться»
-/// и «Сохранить» без названий форматов в подписях. Действия
-/// работают с выбранным чипом. HTML в PDF не предлагаем: PDF из
-/// исходника — не рендер страницы, честнее только .html.
+/// L36-export-menu-top (Tedd, 2026-12-25): шапка Canvas — просто
+/// информация «Markdown · версий: 1», не кнопка. Иконка справа
+/// сверху открывает выпадающее меню сверху справа (как старое
+/// меню на скрине Tedd), а не лист снизу: сверху чипы форматов
+/// по типу документа, выбранный подсвечен, под ними ровно
+/// «Поделиться» и «Сохранить» без названий форматов в подписях.
+/// Действия работают с выбранным чипом. HTML в PDF не
+/// предлагаем: PDF из исходника — не рендер страницы, честнее
+/// только .html.
 List<String> canvasExportFormats(CanvasDocType type, String language) {
   return switch (type) {
     CanvasDocType.markdown => const <String>['md', 'pdf', 'txt'],
@@ -221,83 +224,25 @@ class _CanvasScreenState extends State<CanvasScreen> {
         CanvasDocType.markdown => 'Markdown',
       };
 
-  /// Лист экспорта: чипы форматов сверху, под ними «Поделиться»
-  /// и «Сохранить» без форматов в подписях (финальное решение
-  /// Tedd). Нижний отступ из контекста самой шторки
-  /// (L35-sheet-inset): лист целиком над системной панелью и
-  /// над клавиатурой. Выбор чипа запоминается на экране:
-  /// повторное открытие листа показывает тот же формат.
-  Future<void> _showExportSheet(Palette p) async {
-    final formats = canvasExportFormats(_doc.type, _doc.language);
-    var selected = _exportFormat;
-    final action = await showModalBottomSheet<String>(
-      context: context,
-      backgroundColor: p.surface,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      ),
-      builder: (ctx) {
-        final mq = MediaQuery.of(ctx);
-        final bottomInset = mq.viewPadding.bottom > mq.viewInsets.bottom
-            ? mq.viewPadding.bottom
-            : mq.viewInsets.bottom;
-        return StatefulBuilder(
-          builder: (ctx, setSheetState) {
-            return Padding(
-              padding:
-                  EdgeInsets.fromLTRB(20, 16, 20, 16 + bottomInset),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      for (final format in formats)
-                        ChoiceChip(
-                          key: ValueKey('canvas_format_$format'),
-                          label: Text(canvasExportFormatLabel(
-                              format, _doc.type, _doc.language)),
-                          selected: format == selected,
-                          onSelected: (_) {
-                            setSheetState(() => selected = format);
-                            _exportFormat = format;
-                          },
-                        ),
-                    ],
-                  ),
-                  const SizedBox(height: 16),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: OutlinedButton.icon(
-                          key: const ValueKey('canvas_export_share'),
-                          onPressed: () =>
-                              Navigator.of(ctx).pop('share'),
-                          icon: const Icon(Icons.share_rounded, size: 17),
-                          label: const Text('Поделиться'),
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: FilledButton.icon(
-                          key: const ValueKey('canvas_export_save'),
-                          onPressed: () =>
-                              Navigator.of(ctx).pop('save'),
-                          icon: const Icon(Icons.download_rounded,
-                              size: 17),
-                          label: const Text('Сохранить'),
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            );
-          },
-        );
-      },
+  /// Выпадающее меню экспорта сверху справа от иконки в шапке
+  /// (L36, по скрину Tedd): чипы форматов сверху, под ними
+  /// «Поделиться» и «Сохранить» без форматов в подписях. Никакого
+  /// листа снизу. Выбор чипа запоминается на экране: повторное
+  /// открытие меню показывает тот же формат.
+  final GlobalKey _exportAnchorKey = GlobalKey();
+
+  Future<void> _showExportMenu(Palette p) async {
+    final action = await showExportDropdownMenu(
+      context,
+      anchorKey: _exportAnchorKey,
+      formats: canvasExportFormats(_doc.type, _doc.language),
+      selectedFormat: _exportFormat,
+      labelFor: (format) =>
+          canvasExportFormatLabel(format, _doc.type, _doc.language),
+      onFormatChanged: (format) => _exportFormat = format,
+      keyPrefix: 'canvas',
+      shareKey: 'canvas_export_share',
+      saveKey: 'canvas_export_save',
     );
     if (!mounted) return;
     switch (action) {
@@ -366,11 +311,14 @@ class _CanvasScreenState extends State<CanvasScreen> {
                   icon: const Icon(Icons.history_rounded),
                   onPressed: _busy ? null : () => _showVersions(p),
                 ),
-                IconButton(
-                  key: const ValueKey('canvas_export'),
-                  tooltip: 'Экспорт',
-                  icon: const Icon(Icons.ios_share_rounded),
-                  onPressed: _busy ? null : () => _showExportSheet(p),
+                KeyedSubtree(
+                  key: _exportAnchorKey,
+                  child: IconButton(
+                    key: const ValueKey('canvas_export'),
+                    tooltip: 'Поделиться и сохранить',
+                    icon: const Icon(Icons.ios_share_rounded),
+                    onPressed: _busy ? null : () => _showExportMenu(p),
+                  ),
                 ),
               ],
             ),
@@ -467,7 +415,7 @@ class _CanvasScreenState extends State<CanvasScreen> {
       case CanvasDocType.html:
         // Ключ по хэшу текста: после принятой правки превью
         // пересоздаётся с новым HTML, а не показывает старый.
-        return _CanvasHtmlPreview(
+        return CanvasHtmlPreview(
           key: ValueKey('canvas_html_${text.hashCode}'),
           html: text,
         );
@@ -1018,15 +966,15 @@ class _CanvasScreenState extends State<CanvasScreen> {
 /// baseUrl не задаётся — доступа к файлам устройства у страницы нет.
 /// Граница честная: inline-JS выполняется (мини-приложения работают),
 /// но сети и файлов у него нет.
-class _CanvasHtmlPreview extends StatefulWidget {
+class CanvasHtmlPreview extends StatefulWidget {
   final String html;
-  const _CanvasHtmlPreview({super.key, required this.html});
+  const CanvasHtmlPreview({super.key, required this.html});
 
   @override
-  State<_CanvasHtmlPreview> createState() => _CanvasHtmlPreviewState();
+  State<CanvasHtmlPreview> createState() => _CanvasHtmlPreviewState();
 }
 
-class _CanvasHtmlPreviewState extends State<_CanvasHtmlPreview> {
+class _CanvasHtmlPreviewState extends State<CanvasHtmlPreview> {
   WebViewController? _controller;
   bool _loading = true;
   String? _error;

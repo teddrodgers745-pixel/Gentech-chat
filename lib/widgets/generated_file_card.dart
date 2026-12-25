@@ -1,11 +1,11 @@
 // Copyright (c) 2026 Minkail. All rights reserved.
 
-// L34-file-card: карточка готового файла в чате (Tedd, 2026-12-25).
-// Появляется под ответом, когда приложение само собрало файл из
-// документа Canvas: по распознанному запросу («сделай PDF про…»),
-// по кнопке «Сделать файлом» или из инструмента «Создание
-// документа» с названным форматом. Кнопки: сохранить в публичную
-// Download/GenTech, поделиться, открыть документ в Canvas.
+// L34-file-card + L36-one-card (Tedd, 2026-12-25): карточка
+// готового файла в чате для коротких документов (длинные
+// документные сообщения показывает одна объединённая карточка
+// DocumentFileCard). Кнопок экспорта на карточке нет: тап
+// открывает встроенный просмотрщик, где сверху формат чипами и
+// «Поделиться»/«Сохранить»/«Открыть в Canvas».
 //
 // Если документ в Canvas изменили после сборки, карточка честно
 // показывает это и даёт «Пересобрать» одной кнопкой: файл молча не
@@ -19,11 +19,10 @@ import '../app_state.dart';
 import '../features/canvas/canvas_document.dart';
 import '../features/canvas/canvas_store.dart';
 import '../features/canvas/file_intent.dart';
-import '../features/canvas/generated_file_service.dart';
 import '../models/chat_message.dart';
 import '../models/generated_file.dart';
 
-IconData _formatIcon(String format) {
+IconData generatedFileFormatIcon(String format) {
   switch (format) {
     case 'pdf':
       return Icons.picture_as_pdf_rounded;
@@ -41,7 +40,9 @@ IconData _formatIcon(String format) {
 class GeneratedFileCard extends StatefulWidget {
   final ChatMessage message;
   final String chatId;
-  final VoidCallback? onOpenCanvas;
+
+  /// Тап по карточке — встроенный просмотрщик файла.
+  final VoidCallback? onTap;
 
   /// Пересобрать файл из текущего документа (кнопка при устаревании
   /// или пропавшем файле). null — кнопки пересборки нет.
@@ -51,7 +52,7 @@ class GeneratedFileCard extends StatefulWidget {
     super.key,
     required this.message,
     required this.chatId,
-    this.onOpenCanvas,
+    this.onTap,
     this.onRebuild,
   });
 
@@ -125,40 +126,6 @@ class _GeneratedFileCardState extends State<GeneratedFileCard> {
     }
   }
 
-  void _snack(String text) {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(text), duration: const Duration(seconds: 3)),
-    );
-  }
-
-  Future<void> _save() async {
-    if (_busy) return;
-    setState(() => _busy = true);
-    try {
-      final saved = await saveGeneratedFileToDownloads(_meta);
-      _snack(saved.inPublicDownloads
-          ? 'Сохранено: ${saved.path}'
-          : 'Сохранено в папку приложения: ${saved.path}');
-    } catch (_) {
-      _snack('Не удалось сохранить файл. Попробуйте «Пересобрать».');
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
-  Future<void> _share() async {
-    if (_busy) return;
-    setState(() => _busy = true);
-    try {
-      await shareGeneratedFile(_meta);
-    } catch (_) {
-      _snack('Не удалось поделиться файлом. Попробуйте «Пересобрать».');
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
   Future<void> _rebuild() async {
     final rebuild = widget.onRebuild;
     if (_busy || rebuild == null) return;
@@ -180,15 +147,21 @@ class _GeneratedFileCardState extends State<GeneratedFileCard> {
       if (meta.pageCount != null) generatedFilePagesLabel(meta.pageCount!),
     ].join(' · ');
     return Container(
-      key: const ValueKey('generated_file_card'),
       margin: const EdgeInsets.only(top: 10, bottom: 2),
-      padding: const EdgeInsets.fromLTRB(12, 12, 12, 6),
-      decoration: BoxDecoration(
+      child: Material(
         color: p.card,
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: p.border),
-      ),
-      child: Column(
+        child: InkWell(
+          key: const ValueKey('generated_file_card'),
+          borderRadius: BorderRadius.circular(16),
+          onTap: widget.onTap,
+          child: Container(
+            padding: const EdgeInsets.fromLTRB(12, 12, 12, 10),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: p.border),
+            ),
+            child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
@@ -201,7 +174,7 @@ class _GeneratedFileCardState extends State<GeneratedFileCard> {
                   color: p.accent.withValues(alpha: 0.14),
                   shape: BoxShape.circle,
                 ),
-                child: Icon(_formatIcon(meta.format),
+                child: Icon(generatedFileFormatIcon(meta.format),
                     size: 20, color: p.accent),
               ),
               const SizedBox(width: 10),
@@ -228,6 +201,7 @@ class _GeneratedFileCardState extends State<GeneratedFileCard> {
                   ],
                 ),
               ),
+              Icon(Icons.chevron_right_rounded, size: 20, color: p.muted),
             ],
           ),
           if (_missing || _stale) ...[
@@ -241,40 +215,24 @@ class _GeneratedFileCardState extends State<GeneratedFileCard> {
               style: TextStyle(fontSize: 12.5, color: p.muted, height: 1.35),
             ),
           ],
-          const SizedBox(height: 4),
-          Wrap(
-            spacing: 4,
-            runSpacing: 0,
-            children: [
-              if ((_stale || _missing) && widget.onRebuild != null)
-                TextButton.icon(
-                  key: const ValueKey('generated_file_rebuild'),
-                  onPressed: _busy ? null : _rebuild,
-                  icon: const Icon(Icons.refresh_rounded, size: 17),
-                  label: const Text('Пересобрать'),
+          if ((_stale || _missing) && widget.onRebuild != null)
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                key: const ValueKey('generated_file_rebuild'),
+                style: TextButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(horizontal: 6),
                 ),
-              TextButton.icon(
-                key: const ValueKey('generated_file_save'),
-                onPressed: _busy || _missing ? null : _save,
-                icon: const Icon(Icons.download_rounded, size: 17),
-                label: const Text('Сохранить в Download'),
+                onPressed: _busy ? null : _rebuild,
+                icon: const Icon(Icons.refresh_rounded, size: 17),
+                label: const Text('Пересобрать'),
               ),
-              TextButton.icon(
-                key: const ValueKey('generated_file_share'),
-                onPressed: _busy || _missing ? null : _share,
-                icon: const Icon(Icons.share_rounded, size: 17),
-                label: const Text('Поделиться'),
-              ),
-              if (widget.onOpenCanvas != null)
-                TextButton.icon(
-                  key: const ValueKey('generated_file_open_canvas'),
-                  onPressed: widget.onOpenCanvas,
-                  icon: const Icon(Icons.dashboard_rounded, size: 17),
-                  label: const Text('Открыть в Canvas'),
-                ),
+            ),
             ],
+            ),
           ),
-        ],
+        ),
       ),
     );
   }
@@ -282,18 +240,16 @@ class _GeneratedFileCardState extends State<GeneratedFileCard> {
 
 /// Честная карточка вместо файла формата, который приложение пока не
 /// собирает (DOCX/XLSX/PPTX) или не собирает из этого типа документа
-/// (PDF из HTML): документ готов, файл предлагается в доступных
-/// форматах, готовность не изображается.
+/// (PDF из HTML): документ готов, готовность не изображается, тап
+/// открывает просмотрщик в доступном формате (L36).
 class UnavailableFormatCard extends StatelessWidget {
   final String requestedFormat;
-  final List<String> availableFormats;
-  final Future<void> Function(String format)? onMakeFormat;
+  final VoidCallback? onTap;
 
   const UnavailableFormatCard({
     super.key,
     required this.requestedFormat,
-    required this.availableFormats,
-    this.onMakeFormat,
+    this.onTap,
   });
 
   @override
@@ -301,42 +257,40 @@ class UnavailableFormatCard extends StatelessWidget {
     final p = settings.palette;
     final label = generatedFileFormatLabel(requestedFormat);
     return Container(
-      key: const ValueKey('unavailable_format_card'),
       margin: const EdgeInsets.only(top: 10, bottom: 2),
-      padding: const EdgeInsets.fromLTRB(12, 12, 12, 6),
-      decoration: BoxDecoration(
+      child: Material(
         color: p.card,
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: p.border),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            requestedFormat == 'pdf'
-                ? 'PDF из HTML-документа пока не собирается: исходник '
-                    'страницы — не её рендер. Документ готов в Canvas, '
-                    'файл можно сделать в доступном формате:'
-                : 'Формат $label пока не собирается. Документ готов '
-                    'в Canvas, файл можно сделать в доступном формате:',
-            style: TextStyle(fontSize: 13, color: p.text, height: 1.4),
-          ),
-          const SizedBox(height: 4),
-          Wrap(
-            spacing: 4,
-            children: [
-              for (final format in availableFormats)
-                TextButton.icon(
-                  key: ValueKey('unavailable_format_$format'),
-                  onPressed: onMakeFormat == null
-                      ? null
-                      : () => onMakeFormat!(format),
-                  icon: Icon(_formatIcon(format), size: 17),
-                  label: Text(generatedFileFormatLabel(format)),
+        child: InkWell(
+          key: const ValueKey('unavailable_format_card'),
+          borderRadius: BorderRadius.circular(16),
+          onTap: onTap,
+          child: Container(
+            padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: p.border),
+            ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    requestedFormat == 'pdf'
+                        ? 'PDF из HTML-документа пока не собирается: '
+                            'исходник страницы — не её рендер. Тап — '
+                            'открыть документ в доступном формате.'
+                        : 'Формат $label пока не собирается. Тап — '
+                            'открыть документ в доступном формате.',
+                    style: TextStyle(
+                        fontSize: 13, color: p.text, height: 1.4),
+                  ),
                 ),
-            ],
+                Icon(Icons.chevron_right_rounded,
+                    size: 20, color: p.muted),
+              ],
+            ),
           ),
-        ],
+        ),
       ),
     );
   }
@@ -398,7 +352,7 @@ Future<String?> showGeneratedFileFormatSheet(
                 key: ValueKey('make_file_format_$format'),
                 dense: true,
                 contentPadding: EdgeInsets.zero,
-                leading: Icon(_formatIcon(format), color: p.accent),
+                leading: Icon(generatedFileFormatIcon(format), color: p.accent),
                 title: Text(
                   '${generatedFileFormatLabel(format)} (.$format)',
                   style: TextStyle(fontSize: 14.5, color: p.text),

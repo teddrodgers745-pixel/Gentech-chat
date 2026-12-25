@@ -181,9 +181,9 @@ void main() {
     }
 
     testWidgets(
-        'лист: чипы Markdown/PDF/Текст, ровно «Поделиться» и '
-        '«Сохранить», целиком над панелью; чип PDF сохраняет %PDF, '
-        'чип Markdown — исходник',
+        'меню сверху справа: чипы Markdown/PDF/Текст, ровно '
+        '«Поделиться» и «Сохранить», не лист снизу; чип PDF '
+        'сохраняет %PDF, чип Markdown — исходник',
         (tester) async {
       final saved = <Map<dynamic, dynamic>>[];
       const channel = MethodChannel('app.gentech/downloads');
@@ -220,13 +220,16 @@ void main() {
       expect(find.textContaining('Поделиться '), findsNothing);
       expect(find.textContaining('Сохранить '), findsNothing);
       expect(find.text('Копировать целиком'), findsNothing);
-      final screenHeight =
-          tester.view.physicalSize.height / tester.view.devicePixelRatio;
+      // L36: выпадающее меню сверху справа, а не лист снизу.
+      expect(find.byType(BottomSheet), findsNothing);
+      final menu = find.byKey(const ValueKey('canvas_menu'));
+      expect(menu, findsOneWidget);
+      expect(tester.getRect(menu).top, lessThan(160),
+          reason: 'меню экспорта должно выпадать сверху справа');
+      expect(tester.getRect(menu).right, greaterThan(300));
       final saveButton =
           find.byKey(const ValueKey('canvas_export_save'));
-      expect(tester.getRect(saveButton).bottom,
-          lessThanOrEqualTo(screenHeight - 48 + 0.5),
-          reason: 'лист экспорта не должен уезжать под панель');
+      expect(tester.getRect(saveButton).bottom, lessThan(420));
 
       // Чип PDF → сохранение даёт настоящий PDF в Download/GenTech.
       await tester.tap(find.byKey(const ValueKey('canvas_format_pdf')));
@@ -356,8 +359,8 @@ void main() {
     }
 
     testWidgets(
-        'запрос файла: компактный блок и карточка сразу, хвост '
-        'документа скрыт до «Показать текст»', (tester) async {
+        'запрос файла: одна карточка сразу, хвост документа скрыт '
+        'до «Показать текст», «Открыть документ» нет', (tester) async {
       final content = _longDocument();
       await pumpMessage(
         tester,
@@ -370,22 +373,22 @@ void main() {
           generatedFile: _meta(content.trim()),
         ),
       );
-      expect(find.byKey(const ValueKey('compact_document_preview')),
+      // L36-one-card: одна карточка вместо блока + карточки файла.
+      expect(find.byKey(const ValueKey('document_file_card')),
           findsOneWidget);
+      expect(find.byKey(const ValueKey('generated_file_card')),
+          findsNothing);
       expect(find.textContaining('CRISPR: главные новости'),
           findsWidgets);
-      // Карточка файла видна без листания всего документа.
-      expect(find.byKey(const ValueKey('generated_file_card')),
-          findsOneWidget);
       final cardTop = tester
-          .getRect(find.byKey(const ValueKey('generated_file_card')))
+          .getRect(find.byKey(const ValueKey('document_file_card')))
           .top;
       expect(cardTop, lessThan(600),
           reason: 'карточка должна быть в первом экране, top=$cardTop');
       // Хвост документа в чате не рендерится.
       expect(find.textContaining('ФИНАЛЬНЫЙМАРКЕР'), findsNothing);
-      expect(find.byKey(const ValueKey('compact_document_open')),
-          findsOneWidget);
+      expect(find.text('Открыть документ'), findsNothing);
+      expect(find.byKey(const ValueKey('make_file_open')), findsNothing);
 
       await tester.tap(
           find.byKey(const ValueKey('compact_document_toggle')));
@@ -412,7 +415,7 @@ void main() {
           content: _longDocument(),
         ),
       );
-      expect(find.byKey(const ValueKey('compact_document_preview')),
+      expect(find.byKey(const ValueKey('document_file_card')),
           findsNothing);
       expect(find.textContaining('ФИНАЛЬНЫЙМАРКЕР'), findsWidgets);
     });
@@ -430,7 +433,7 @@ void main() {
           chatToolId: 'create_document',
         ),
       );
-      expect(find.byKey(const ValueKey('compact_document_preview')),
+      expect(find.byKey(const ValueKey('document_file_card')),
           findsNothing);
       expect(find.textContaining('ФИНАЛЬНЫЙМАРКЕР'), findsWidgets);
     });

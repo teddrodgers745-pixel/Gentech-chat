@@ -4800,6 +4800,17 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                         m.generatedFile?.format ?? 'pdf',
                         rebuild: true,
                       ),
+                      // L36-viewer: Canvas из просмотрщика с
+                      // ожиданием возврата; конвертация формата в
+                      // просмотрщике обновляет карточку и чат.
+                      onOpenCanvasAsync: () => _openCanvas(chat, m),
+                      onFileMetaChanged: (meta) {
+                        m.generatedFile = meta;
+                        m.requestedFileFormat = meta.format;
+                        store.touch(chat);
+                        unawaited(store.save());
+                        if (mounted) setState(() {});
+                      },
                     );
                     if (isLast && !_streaming && m.role == 'user') {
                       return Column(
@@ -4824,15 +4835,15 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
             ),
           ),
         ),
-        // L27: полупрозрачная пилюля внизу по центру; появляется при
+        // L27: полупрозрачная пилюля прокрутки; появляется при
         // прокрутке не у нижнего края и прячется сама (см.
-        // _pokeScrollButton), текст большой плиткой не перекрывает.
+        // _pokeScrollButton). L36: в правом нижнем углу, а не по
+        // центру — по центру она налезала на карточку файла и её
+        // строку формата (живой скрин Tedd).
         Positioned(
-          left: 0,
-          right: 0,
-          bottom: 10,
-          child: Center(
-            child: IgnorePointer(
+          right: 14,
+          bottom: 14,
+          child: IgnorePointer(
               ignoring: !_scrollBtnVisible,
               child: AnimatedOpacity(
                 key: const ValueKey('l27_scroll_to_bottom'),
@@ -4864,7 +4875,6 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                 ),
               ),
             ),
-          ),
         ),
       ],
     );

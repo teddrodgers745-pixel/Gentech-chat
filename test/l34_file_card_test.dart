@@ -384,7 +384,8 @@ void main() {
       await tester.pump();
     }
 
-    testWidgets('свежая карточка: имя, формат, размер, страницы, кнопки',
+    testWidgets('свежая карточка: одна карточка, имя, формат, размер, '
+        'страницы, без кнопок экспорта и «Сделать файлом»',
         (tester) async {
       final content = _longMarkdown();
       await pumpMessage(
@@ -401,17 +402,24 @@ void main() {
         onMakeFile: (_) async {},
         onRebuildFile: () async {},
       );
-      expect(find.byKey(const ValueKey('generated_file_card')),
+      // L36-one-card: компактный блок и карточка файла слиты в одну.
+      expect(find.byKey(const ValueKey('document_file_card')),
           findsOneWidget);
+      expect(find.byKey(const ValueKey('generated_file_card')),
+          findsNothing);
       expect(find.text('CRISPR-сегодня.pdf'), findsOneWidget);
       expect(find.textContaining('PDF · 12 КБ · 3 страницы'),
           findsOneWidget);
+      // Действия переехали в просмотрщик (меню сверху справа).
       expect(find.byKey(const ValueKey('generated_file_save')),
-          findsOneWidget);
+          findsNothing);
       expect(find.byKey(const ValueKey('generated_file_share')),
-          findsOneWidget);
+          findsNothing);
       expect(find.byKey(const ValueKey('generated_file_open_canvas')),
-          findsOneWidget);
+          findsNothing);
+      expect(find.text('Открыть документ'), findsNothing);
+      // С готовой карточкой «Сделать файлом» из строки действий уходит.
+      expect(find.byKey(const ValueKey('make_file_open')), findsNothing);
       // Документ не меняли: ни устаревания, ни пересборки.
       expect(find.byKey(const ValueKey('generated_file_rebuild')),
           findsNothing);
@@ -446,9 +454,8 @@ void main() {
       expect(rebuilt, 1);
     });
 
-    testWidgets('DOCX: честная карточка с доступными форматами',
-        (tester) async {
-      String? made;
+    testWidgets('DOCX: одна карточка с честной пометкой, тап открывает '
+        'просмотрщик в доступном формате', (tester) async {
       await pumpMessage(
         tester,
         ChatMessage(
@@ -458,19 +465,28 @@ void main() {
           chatToolId: 'create_document',
           requestedFileFormat: 'docx',
         ),
-        onMakeFile: (format) async => made = format,
+        onMakeFile: (_) async {},
       );
       expect(find.byKey(const ValueKey('generated_file_card')), findsNothing);
-      expect(find.byKey(const ValueKey('unavailable_format_card')),
+      expect(find.byKey(const ValueKey('document_file_card')),
+          findsOneWidget);
+      expect(find.byKey(const ValueKey('document_file_unavailable')),
           findsOneWidget);
       expect(find.textContaining('Формат DOCX пока не собирается'),
           findsOneWidget);
-      final pdfButton = find.byKey(const ValueKey('unavailable_format_pdf'));
-      await tester.ensureVisible(pdfButton);
+      expect(find.byKey(const ValueKey('make_file_open')), findsNothing);
+      await tester.tap(find.byKey(const ValueKey('document_file_card')));
       await tester.pump();
-      await tester.tap(pdfButton);
+      await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 300)));
       await tester.pump();
-      expect(made, 'pdf');
+      // Просмотрщик: честная пометка DOCX и доступный формат сверху.
+      expect(find.byKey(const ValueKey('file_viewer_actions')),
+          findsOneWidget);
+      expect(find.textContaining('Формат DOCX пока не собирается'),
+          findsOneWidget);
+      expect(find.byKey(const ValueKey('file_viewer_markdown')),
+          findsOneWidget);
     });
 
     testWidgets('уточнение вместо документа: карточки и кнопок файла нет',
