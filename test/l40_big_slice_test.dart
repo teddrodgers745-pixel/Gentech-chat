@@ -287,12 +287,15 @@ void main() {
   testWidgets(
       'просмотрщик: запомненная страница, поиск по тексту с '
       'переходами, миниатюры и прыжок по ним', (tester) async {
-    final tmp = await Directory.systemTemp.createTemp('l40_viewer');
-    addTearDown(() async {
+    // Реальный IO в fake-async зоне testWidgets зависает:
+    // каталог и файл создаём через runAsync, как в l36.
+    final tmp = (await tester
+        .runAsync(() => Directory.systemTemp.createTemp('l40_viewer')))!;
+    addTearDown(() {
       const channel = MethodChannel('plugins.flutter.io/path_provider');
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(channel, null);
-      if (await tmp.exists()) await tmp.delete(recursive: true);
+      if (tmp.existsSync()) tmp.deleteSync(recursive: true);
     });
     const channel = MethodChannel('plugins.flutter.io/path_provider');
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
@@ -334,10 +337,9 @@ void main() {
         ),
       ),
     );
-    await _pumpUntilFound(
-        tester, find.byKey(const ValueKey('file_viewer_pdf_page_0')));
-    await tester.pump(const Duration(milliseconds: 100));
-    // Запоминание: закрыли на третьей — открылась третья.
+    // Запоминание: закрыли на третьей — открылась третья
+    // (первая страница при этом вне кэша списка, ждём индикатор).
+    await _pumpUntilFound(tester, find.text('3 / 3'));
     expect(find.text('3 / 3'), findsOneWidget);
 
     // Поиск: «ген» — 3 совпадения, первое на второй странице.

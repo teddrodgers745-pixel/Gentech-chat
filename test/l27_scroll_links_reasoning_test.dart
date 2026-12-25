@@ -163,7 +163,7 @@ void main() {
         .ancestor(of: find.byType(MessageView), matching: find.byType(ListView))
         .first;
     // Палец вниз — список уходит вверх, пользователь не у дна.
-    await tester.drag(list, const Offset(0, 350));
+    await tester.timedDrag(list, const Offset(0, 350), const Duration(milliseconds: 600));
     await tester.pump();
     expect(opacity(), 1);
     // L40 (Tedd): стрелка снова внизу по центру как была, а не
@@ -181,7 +181,7 @@ void main() {
     expect(opacity(), 0);
 
     // Снова прокрутка — снова видна; тап уводит вниз и прячет.
-    await tester.drag(list, const Offset(0, 200));
+    await tester.timedDrag(list, const Offset(0, 200), const Duration(milliseconds: 500));
     await tester.pump();
     expect(opacity(), 1);
     final scrollable = find
@@ -207,7 +207,7 @@ void main() {
     // L40: листание вверх по истории (палец вниз, список уходит
     // к началу) показывает такую же стрелку по центру сверху;
     // тап — в начало.
-    await tester.drag(list, const Offset(0, 500));
+    await tester.timedDrag(list, const Offset(0, 500), const Duration(milliseconds: 700));
     await tester.pump();
     final upBtn = find.byKey(const ValueKey('l40_scroll_to_top'));
     expect(upBtn, findsOneWidget);

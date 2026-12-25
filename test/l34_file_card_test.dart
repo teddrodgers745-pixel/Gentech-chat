@@ -238,7 +238,7 @@ void main() {
       final html = await buildGeneratedFileData(
           source: htmlSource, requestedFormat: 'file');
       expect(html.format, 'html');
-      expect(html.fileName, 'Страница.html');
+      expect(html.fileName, 'stranitsa.html');
 
       final pdf = await buildGeneratedFileData(
         source: GeneratedFileSource(

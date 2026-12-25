@@ -922,6 +922,9 @@ class _PdfPagesViewState extends State<_PdfPagesView>
   // прокрутку у списка. Двойной тап — отдельным
   // распознавателем GestureDetector поверх скроллов.
   final Map<int, Offset> _pointers = <int, Offset>{};
+  Timer? _linkTapTimer;
+  Offset? _linkDownPos;
+  Duration? _linkDownTime;
   bool _pinching = false;
   double _pinchStartDistance = 1;
   double _pinchStartScale = 1;
@@ -1125,6 +1128,7 @@ class _PdfPagesViewState extends State<_PdfPagesView>
   void dispose() {
     _indicatorTimer?.cancel();
     _renderTimer?.cancel();
+    _linkTapTimer?.cancel();
     _anim.dispose();
     _vScroll.removeListener(_onScroll);
     _vScroll.dispose();
@@ -1391,10 +1395,34 @@ class _PdfPagesViewState extends State<_PdfPagesView>
           _heights[page] = _pageWidth * aspect;
           return _pageShell(
             p,
-            GestureDetector(
+            // Listener, а не GestureDetector: тап по ссылке не
+            // должен входить в арену жестов и ломать двойной тап
+            // зума и щипок. Короткое неподвижное касание с
+            // задержкой: второй тап (зум) отменяет ссылку.
+            Listener(
               behavior: HitTestBehavior.opaque,
-              onTapUp: (details) =>
-                  _onPageTap(page, details.localPosition, width),
+              onPointerDown: (event) {
+                _linkTapTimer?.cancel();
+                _linkDownPos = event.localPosition;
+                _linkDownTime = event.timeStamp;
+              },
+              onPointerUp: (event) {
+                final down = _linkDownPos;
+                final since = _linkDownTime;
+                _linkDownPos = null;
+                if (down == null || since == null) return;
+                if ((event.localPosition - down).distance > 14) return;
+                if (event.timeStamp - since >
+                    const Duration(milliseconds: 400)) {
+                  return;
+                }
+                final pos = event.localPosition;
+                _linkTapTimer?.cancel();
+                _linkTapTimer =
+                    Timer(const Duration(milliseconds: 280), () {
+                  if (mounted) _onPageTap(page, pos, width);
+                });
+              },
               child: Image.memory(
               bytes,
               key: ValueKey('file_viewer_pdf_page_$page'),

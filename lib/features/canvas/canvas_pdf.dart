@@ -226,14 +226,23 @@ Uint8List _cleanProducer(Uint8List bytes) {
     }
   }
 
-  blank(ascii.encode(tail));
-  final utf16 = <int>[];
-  for (final unit in tail.codeUnits) {
-    utf16
-      ..add(unit >> 8)
-      ..add(unit & 0xFF);
+  // Скобки внутри PDF-строки экранируются \( \), поэтому
+  // затираем варианты с экранированием и сам URL без скобок.
+  for (final variant in <String>[
+    tail,
+    r' \(https://github.com/DavBfr/dart_pdf\)',
+    '(https://github.com/DavBfr/dart_pdf)',
+    'https://github.com/DavBfr/dart_pdf',
+  ]) {
+    blank(ascii.encode(variant));
+    final utf16 = <int>[];
+    for (final unit in variant.codeUnits) {
+      utf16
+        ..add(unit >> 8)
+        ..add(unit & 0xFF);
+    }
+    blank(utf16);
   }
-  blank(utf16);
   return out;
 }
 
