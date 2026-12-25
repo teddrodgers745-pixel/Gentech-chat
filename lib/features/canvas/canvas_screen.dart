@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Minkail. All rights reserved.
 
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -7,6 +8,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_highlight/flutter_highlight.dart';
 import 'package:flutter_highlight/themes/atom-one-dark.dart';
 import 'package:flutter_highlight/themes/github.dart';
+import 'package:gentech_downloads/gentech_downloads.dart';
+import 'package:pdf/widgets.dart' as pw;
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:webview_flutter/webview_flutter.dart';
@@ -16,6 +19,8 @@ import '../../theme.dart';
 import '../../widgets/file_preview_screen.dart' show prepareHtmlDocument;
 import '../../widgets/message_view.dart' show RichMarkdown;
 import 'canvas_document.dart';
+import 'canvas_export_save.dart';
+import 'canvas_pdf.dart';
 import 'canvas_edit.dart';
 import 'canvas_store.dart';
 
@@ -188,21 +193,37 @@ class _CanvasScreenState extends State<CanvasScreen> {
                         _share();
                       case 'save':
                         _saveFile();
+                      case 'share_pdf':
+                        _share(pdf: true);
+                      case 'save_pdf':
+                        _saveFile(pdf: true);
                     }
                   },
-                  itemBuilder: (_) => const [
-                    PopupMenuItem(
+                  itemBuilder: (_) => [
+                    const PopupMenuItem(
                       value: 'copy',
                       child: Text('Копировать целиком'),
                     ),
-                    PopupMenuItem(
+                    const PopupMenuItem(
                       value: 'share',
                       child: Text('Поделиться файлом'),
                     ),
-                    PopupMenuItem(
+                    const PopupMenuItem(
                       value: 'save',
-                      child: Text('Сохранить файл'),
+                      child: Text('Сохранить в Download'),
                     ),
+                    // HTML в PDF не предлагаем: PDF из исходника —
+                    // не рендер страницы, честнее только .html.
+                    if (canvasPdfExportAvailable(_doc.type)) ...[
+                      const PopupMenuItem(
+                        value: 'share_pdf',
+                        child: Text('Поделиться PDF'),
+                      ),
+                      const PopupMenuItem(
+                        value: 'save_pdf',
+                        child: Text('Сохранить PDF в Download'),
+                      ),
+                    ],
                   ],
                 ),
               ],
@@ -766,40 +787,88 @@ class _CanvasScreenState extends State<CanvasScreen> {
         '${two(t.hour)}:${two(t.minute)}';
   }
 
-  Future<File> _writeExport(Directory dir) async {
-    final name = canvasExportFileName(_doc.title, _doc.type, _doc.language);
-    var file = File('${dir.path}/$name');
-    if (await file.exists()) {
-      final dot = name.lastIndexOf('.');
-      final base = dot > 0 ? name.substring(0, dot) : name;
-      final ext = dot > 0 ? name.substring(dot) : '';
-      file = File(
-        '${dir.path}/${base}_${DateTime.now().millisecondsSinceEpoch}$ext',
+  Future<CanvasPdfFonts> _pdfFonts() async {
+    Future<pw.Font> load(String name) async =>
+        pw.Font.ttf(await rootBundle.load('assets/fonts/$name'));
+    return CanvasPdfFonts(
+      regular: await load('NotoSerif-Regular.ttf'),
+      bold: await load('NotoSerif-Bold.ttf'),
+      italic: await load('NotoSerif-Italic.ttf'),
+      mono: await load('NotoSansMono-Regular.ttf'),
+    );
+  }
+
+  /// Байты экспорта: исходный файл документа или собранный PDF.
+  /// Имя PDF — из заголовка документа с расширением .pdf.
+  Future<({String name, Uint8List bytes, String mime})> _exportData({
+    required bool pdf,
+  }) async {
+    if (pdf) {
+      final bytes = await buildCanvasPdf(
+        title: _doc.title,
+        text: _controller.text,
+        type: _doc.type,
+        fonts: await _pdfFonts(),
       );
+      final base = canvasExportFileName(_doc.title, _doc.type, _doc.language);
+      final dot = base.lastIndexOf('.');
+      final name = '${dot > 0 ? base.substring(0, dot) : base}.pdf';
+      return (name: name, bytes: bytes, mime: 'application/pdf');
     }
-    await file.writeAsString(_controller.text, flush: true);
-    return file;
+    final name = canvasExportFileName(_doc.title, _doc.type, _doc.language);
+    return (
+      name: name,
+      bytes: Uint8List.fromList(utf8.encode(_controller.text)),
+      mime: canvasMimeTypeForFile(name),
+    );
   }
 
-  Future<void> _share() async {
+  Future<void> _share({bool pdf = false}) async {
+    if (_busy) return;
+    setState(() => _busy = true);
     try {
+      final data = await _exportData(pdf: pdf);
       final tmp = await getTemporaryDirectory();
-      final file = await _writeExport(tmp);
-      await Share.shareXFiles([XFile(file.path)]);
+      final file = File('${tmp.path}/${data.name}');
+      await file.writeAsBytes(data.bytes, flush: true);
+      if (mounted) setState(() => _busy = false);
+      await Share.shareXFiles([XFile(file.path, mimeType: data.mime)]);
     } catch (_) {
-      _snack('Не удалось поделиться файлом.');
+      if (mounted) setState(() => _busy = false);
+      _snack(pdf
+          ? 'Не удалось создать PDF, документ не изменён.'
+          : 'Не удалось поделиться файлом.');
     }
   }
 
-  Future<void> _saveFile() async {
+  /// Сохранение в публичную Download/GenTech через MediaStore;
+  /// фолбэк — прежняя папка приложения. Снек показывает точный
+  /// путь, чтобы файл находился в файловом менеджере.
+  Future<void> _saveFile({bool pdf = false}) async {
+    if (_busy) return;
+    setState(() => _busy = true);
     try {
-      final docs = await getApplicationDocumentsDirectory();
-      final folder = Directory('${docs.path}/GenTech/files');
-      await folder.create(recursive: true);
-      final file = await _writeExport(folder);
-      _snack('Сохранено: ${file.path.split('/').last}');
+      final data = await _exportData(pdf: pdf);
+      final saved = await saveCanvasExport(
+        fileName: data.name,
+        mimeType: data.mime,
+        bytes: data.bytes,
+        downloadsSaver: GentechDownloads.saveToDownloads,
+        fallbackDirectory: () async {
+          final docs = await getApplicationDocumentsDirectory();
+          return Directory('${docs.path}/GenTech/files');
+        },
+      );
+      if (!mounted) return;
+      setState(() => _busy = false);
+      _snack(saved.inPublicDownloads
+          ? 'Сохранено: ${saved.path}'
+          : 'Сохранено в папку приложения: ${saved.path}');
     } catch (_) {
-      _snack('Не удалось сохранить файл.');
+      if (mounted) setState(() => _busy = false);
+      _snack(pdf
+          ? 'Не удалось создать PDF, документ не изменён.'
+          : 'Не удалось сохранить файл.');
     }
   }
 }

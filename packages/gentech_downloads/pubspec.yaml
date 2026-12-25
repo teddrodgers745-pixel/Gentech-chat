@@ -1,0 +1,23 @@
+name: gentech_downloads
+description: >-
+  Сохранение экспорта GenTech Chat в публичную папку
+  Download/GenTech через MediaStore Downloads (Android 10+,
+  без разрешений). Ниже Android 10 возвращает null, вызывающий
+  код уходит в фолбэк в папку приложения.
+version: 0.1.0
+publish_to: 'none'
+
+environment:
+  sdk: '>=3.3.0 <4.0.0'
+  flutter: '>=3.22.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+flutter:
+  plugin:
+    platforms:
+      android:
+        package: app.gentech.gentech_downloads
+        pluginClass: GentechDownloadsPlugin

@@ -63,6 +63,14 @@ dependencies:
   # текстовый слой с кириллицей. Syncfusion не берём: коммерческая
   # лицензия. pdfrx/PDFium тяжелее и тянет native-assets hooks.
   read_pdf_text: ^0.3.1
+  # L33-canvas-pdf: зрелый генератор PDF (DavBfr, Apache-2.0),
+  # виджетная вёрстка MultiPage, таблицы и ссылки-аннотации.
+  # Пин 3.12.0: 3.13+ требует Dart >=3.12, в CI Flutter 3.35.
+  pdf: 3.12.0
+  # L33-downloads: локальный плагин сохранения экспорта в публичную
+  # папку Download/GenTech через MediaStore (Android 10+).
+  gentech_downloads:
+    path: packages/gentech_downloads
 
 dependency_overrides:
   record_linux: ^1.0.0
@@ -87,3 +95,6 @@ flutter:
     - assets/icons/
     - assets/data/
     - assets/model_presets.json
+    # L33-canvas-pdf: кириллическая гарнитура для PDF-экспорта,
+    # подмножества Noto Serif/Mono (OFL, лицензия рядом).
+    - assets/fonts/
