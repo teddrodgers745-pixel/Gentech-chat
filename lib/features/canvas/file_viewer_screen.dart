@@ -920,7 +920,6 @@ class _PdfPagesViewState extends State<_PdfPagesView>
   }
 
   void _doubleTapZoom(Offset focal) {
-    debugPrint('PDFZOOM doubleTap focal=$focal scale=$_scale');
     final zoomIn = _scale <= 1.01;
     final target = zoomIn ? _doubleTapScale : _minScale;
     final h = _hScroll.hasClients ? _hScroll.offset : 0.0;
@@ -940,7 +939,6 @@ class _PdfPagesViewState extends State<_PdfPagesView>
     final t = Curves.easeOutCubic.transform(_anim.value);
     double lerp(double a, double b) => a + (b - a) * t;
     setState(() => _scale = lerp(_animFromScale, _animToScale));
-    debugPrint('PDFZOOM anim t=$t scale=$_scale');
     final h = lerp(_animFromH, _animToH);
     final v = lerp(_animFromV, _animToV);
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -1094,10 +1092,8 @@ class _PdfPagesViewState extends State<_PdfPagesView>
                 GestureDetector(
                   key: const ValueKey('file_viewer_pdf_zoom'),
                   behavior: HitTestBehavior.translucent,
-                  onDoubleTapDown: (details) {
-                    debugPrint('PDFZOOM down ${details.localPosition}');
-                    _doubleTapFocal = details.localPosition;
-                  },
+                  onDoubleTapDown: (details) =>
+                      _doubleTapFocal = details.localPosition,
                   onDoubleTap: () => _doubleTapZoom(_doubleTapFocal),
                   child: Listener(
                     onPointerDown: _onPointerDown,

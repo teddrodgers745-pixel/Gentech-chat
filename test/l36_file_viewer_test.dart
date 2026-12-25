@@ -247,7 +247,9 @@ void main() {
           pointer: 7,
           position: zoomCenter,
           timeStamp: Duration(milliseconds: baseMs + 200)));
-      await tester.pump(const Duration(milliseconds: 350));
+      // Анимация масштаба 220 мс: один pump(350) даёт тикеру
+      // только первый кадр с t=0, нужны кадры до конца.
+      await tester.pumpAndSettle();
     }
 
     await doubleTapAt(1000);
