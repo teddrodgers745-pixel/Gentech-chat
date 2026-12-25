@@ -24,64 +24,104 @@ import 'canvas_pdf.dart';
 import 'canvas_edit.dart';
 import 'canvas_store.dart';
 
-/// L35-export-menu (Tedd: «поделиться, сохранить так сохранить ещё
-/// как то, это не порядок» и поправка «не должно быть после
-/// поделиться название формата файла, это и так понятно чем
-/// делимся»): формат называется один раз заголовком группы,
-/// действия под ним короткие, без повторения формата:
-/// «PDF» → «Сохранить в Download», «Поделиться»; «Исходник (.md)»
-/// → те же два действия; копирование последним. Заголовки групп
-/// не нажимаемые и визуально тише пунктов. HTML в PDF не
-/// предлагаем: PDF из исходника — не рендер страницы, честнее
-/// только .html. Чистая функция: состав меню по типам
-/// тестируется без экрана (HTML-превью тянет WebView).
-List<PopupMenuEntry<String>> canvasExportMenuItems(
+/// L35-export-format (Tedd, вторая поправка дословно: «в меню
+/// должно быть просто "поделиться" и "сохранить", формат файла и
+/// так указан вверху под названием "Markdown версия 1"»): меню
+/// экспорта форматы не повторяет вообще. Формат живёт в шапке
+/// Canvas под названием, подпись нажимаемая с шевроном, тап
+/// открывает выбор формата; «Поделиться» и «Сохранить» работают
+/// с выбранным форматом. HTML в PDF не предлагаем: PDF из
+/// исходника — не рендер страницы, честнее только .html.
+List<String> canvasExportFormats(CanvasDocType type, String language) {
+  return switch (type) {
+    CanvasDocType.markdown => const <String>['md', 'pdf', 'txt'],
+    CanvasDocType.html => const <String>['html', 'txt'],
+    CanvasDocType.code => <String>[
+        canvasExportExtension(type, language),
+        'pdf',
+        'txt',
+      ].toSet().toList(),
+  };
+}
+
+/// Подпись формата в шапке и в листе выбора.
+String canvasExportFormatLabel(
+  String format,
   CanvasDocType type,
   String language,
 ) {
-  final ext = canvasExportExtension(type, language);
-  PopupMenuItem<String> header(String value, String label) =>
-      PopupMenuItem<String>(
-        value: value,
-        enabled: false,
-        height: 32,
-        child: Text(
-          label,
-          style: const TextStyle(
-            fontSize: 12,
-            fontWeight: FontWeight.w700,
-            letterSpacing: 0.6,
-          ),
-        ),
-      );
-  return <PopupMenuEntry<String>>[
-    if (canvasPdfExportAvailable(type)) ...[
-      header('header_pdf', 'PDF'),
-      const PopupMenuItem(
-        value: 'save_pdf',
-        child: Text('Сохранить в Download'),
-      ),
-      const PopupMenuItem(
-        value: 'share_pdf',
-        child: Text('Поделиться'),
-      ),
-      const PopupMenuDivider(),
-    ],
-    header('header_source', 'Исходник (.$ext)'),
-    const PopupMenuItem(
-      value: 'save',
-      child: Text('Сохранить в Download'),
-    ),
-    const PopupMenuItem(
+  return switch (format) {
+    'md' => 'Markdown',
+    'pdf' => 'PDF',
+    'txt' => 'Текст',
+    'html' => 'HTML',
+    _ => '.$format',
+  };
+}
+
+/// Формат по умолчанию — по типу документа; предвыбор (например,
+/// Canvas открыли из карточки PDF-файла в чате) принимается
+/// только если формат этому типу документа доступен.
+String canvasInitialExportFormat(
+  CanvasDocType type,
+  String language,
+  String? initial,
+) {
+  final formats = canvasExportFormats(type, language);
+  final wanted = (initial ?? '').trim().toLowerCase();
+  return formats.contains(wanted) ? wanted : formats.first;
+}
+
+/// Меню экспорта: просто «Поделиться» и «Сохранить» (сохранение —
+/// в Download/GenTech, снек с фактическим путём). Формат не
+/// называется: он указан в шапке и меняется там же.
+List<PopupMenuEntry<String>> canvasExportMenuItems() {
+  return const <PopupMenuEntry<String>>[
+    PopupMenuItem(
       value: 'share',
       child: Text('Поделиться'),
     ),
-    const PopupMenuDivider(),
-    const PopupMenuItem(
-      value: 'copy',
-      child: Text('Копировать текст'),
+    PopupMenuItem(
+      value: 'save',
+      child: Text('Сохранить'),
     ),
   ];
+}
+
+/// Байты экспорта в выбранном формате: PDF собирает генератор
+/// L33, остальные форматы — текст документа как есть (в .txt
+/// разметку молча не режем, как и карточка файла L34). Имя — из
+/// заголовка документа с расширением выбранного формата.
+Future<({String name, Uint8List bytes, String mime})>
+    buildCanvasExportData({
+  required String title,
+  required String text,
+  required CanvasDocType type,
+  required String language,
+  required String format,
+  Future<CanvasPdfFonts> Function()? fontsLoader,
+}) async {
+  final base = canvasExportFileName(title, type, language);
+  final dot = base.lastIndexOf('.');
+  final stem = dot > 0 ? base.substring(0, dot) : base;
+  final name = '$stem.$format';
+  if (format == 'pdf') {
+    if (fontsLoader == null) {
+      throw StateError('Для PDF нужен загрузчик шрифтов');
+    }
+    final bytes = await buildCanvasPdf(
+      title: title,
+      text: text,
+      type: type,
+      fonts: await fontsLoader(),
+    );
+    return (name: name, bytes: bytes, mime: 'application/pdf');
+  }
+  return (
+    name: name,
+    bytes: Uint8List.fromList(utf8.encode(text)),
+    mime: canvasMimeTypeForFile(name),
+  );
 }
 
 /// Canvas v1: документ отдельным полноэкранным экраном.
@@ -98,11 +138,18 @@ class CanvasScreen extends StatefulWidget {
   /// (например, в тестах без подключения).
   final CanvasEditRunner? editRunner;
 
+  /// Предвыбранный формат экспорта в шапке ('pdf', 'md', ...):
+  /// Canvas открыли из карточки готового файла в чате — формат
+  /// тот же, что у файла. Недоступный этому типу документа
+  /// формат игнорируется, берётся формат по типу.
+  final String? initialExportFormat;
+
   const CanvasScreen({
     super.key,
     required this.document,
     required this.store,
     this.editRunner,
+    this.initialExportFormat,
   });
 
   @override
@@ -117,6 +164,10 @@ class _CanvasScreenState extends State<CanvasScreen> {
   _CanvasMode _mode = _CanvasMode.preview;
   bool _busy = false;
 
+  /// Выбранный формат экспорта: подпись в шапке, с ним работают
+  /// «Поделиться» и «Сохранить» из меню.
+  late String _exportFormat;
+
   CanvasDocument get _doc => widget.document;
   bool get _dirty => _controller.text != _doc.text;
 
@@ -125,6 +176,11 @@ class _CanvasScreenState extends State<CanvasScreen> {
     super.initState();
     _controller = TextEditingController(text: _doc.text);
     _controller.addListener(_onTextChanged);
+    _exportFormat = canvasInitialExportFormat(
+      _doc.type,
+      _doc.language,
+      widget.initialExportFormat,
+    );
   }
 
   @override
@@ -175,12 +231,64 @@ class _CanvasScreenState extends State<CanvasScreen> {
     if (mounted) setState(() => _mode = mode);
   }
 
-  String get _typeLabel => switch (_doc.type) {
-        CanvasDocType.html => 'HTML',
-        CanvasDocType.code =>
-          _doc.language.isEmpty ? 'Код' : 'Код · ${_doc.language}',
-        CanvasDocType.markdown => 'Markdown',
-      };
+  String get _formatLabel =>
+      canvasExportFormatLabel(_exportFormat, _doc.type, _doc.language);
+
+  /// Лист выбора формата экспорта. Нижний отступ из контекста
+  /// самой шторки (L35-sheet-inset): последний пункт не уезжает
+  /// под системную панель и под клавиатуру.
+  Future<void> _showFormatSheet(Palette p) async {
+    final formats = canvasExportFormats(_doc.type, _doc.language);
+    final chosen = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: p.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) {
+        final mq = MediaQuery.of(ctx);
+        final bottomInset = mq.viewPadding.bottom > mq.viewInsets.bottom
+            ? mq.viewPadding.bottom
+            : mq.viewInsets.bottom;
+        return Padding(
+          padding: EdgeInsets.fromLTRB(20, 16, 20, 16 + bottomInset),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Формат файла',
+                style: TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w600,
+                  color: p.text,
+                ),
+              ),
+              const SizedBox(height: 8),
+              for (final format in formats)
+                ListTile(
+                  key: ValueKey('canvas_format_$format'),
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(
+                    canvasExportFormatLabel(
+                        format, _doc.type, _doc.language),
+                    style: TextStyle(fontSize: 14.5, color: p.text),
+                  ),
+                  trailing: format == _exportFormat
+                      ? Icon(Icons.check_rounded, color: p.accent)
+                      : null,
+                  onTap: () => Navigator.of(ctx).pop(format),
+                ),
+            ],
+          ),
+        );
+      },
+    );
+    if (chosen != null && mounted && chosen != _exportFormat) {
+      setState(() => _exportFormat = chosen);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -217,12 +325,41 @@ class _CanvasScreenState extends State<CanvasScreen> {
                       color: p.text,
                     ),
                   ),
-                  Text(
-                    '$_typeLabel · версий: ${_doc.versions.length}'
-                    '${_doc.truncated ? ' · исходник обрезан' : ''}',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 11.5, color: p.muted),
+                  // Формат документа — нажимаемая подпись с
+                  // шевроном: тап меняет формат, с которым
+                  // работают «Поделиться» и «Сохранить» (Tedd).
+                  InkWell(
+                    key: const ValueKey('canvas_format_selector'),
+                    borderRadius: BorderRadius.circular(6),
+                    onTap: _busy ? null : () => _showFormatSheet(p),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          _formatLabel,
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                            color: p.accent,
+                          ),
+                        ),
+                        Icon(
+                          Icons.expand_more_rounded,
+                          size: 14,
+                          color: p.accent,
+                        ),
+                        Flexible(
+                          child: Text(
+                            '· версий: ${_doc.versions.length}'
+                            '${_doc.truncated ? ' · исходник обрезан' : ''}',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style:
+                                TextStyle(fontSize: 11.5, color: p.muted),
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ],
               ),
@@ -243,24 +380,17 @@ class _CanvasScreenState extends State<CanvasScreen> {
                 PopupMenuButton<String>(
                   tooltip: 'Экспорт',
                   icon: const Icon(Icons.ios_share_rounded),
+                  // Просто «Поделиться» и «Сохранить»: формат
+                  // указан в шапке и меняется там (Tedd).
                   onSelected: (v) {
                     switch (v) {
-                      case 'copy':
-                        Clipboard.setData(
-                            ClipboardData(text: _controller.text));
-                        _snack('Документ скопирован');
                       case 'share':
                         _share();
                       case 'save':
                         _saveFile();
-                      case 'share_pdf':
-                        _share(pdf: true);
-                      case 'save_pdf':
-                        _saveFile(pdf: true);
                     }
                   },
-                  itemBuilder: (_) =>
-                      canvasExportMenuItems(_doc.type, _doc.language),
+                  itemBuilder: (_) => canvasExportMenuItems(),
                 ),
               ],
             ),
@@ -838,36 +968,24 @@ class _CanvasScreenState extends State<CanvasScreen> {
     );
   }
 
-  /// Байты экспорта: исходный файл документа или собранный PDF.
-  /// Имя PDF — из заголовка документа с расширением .pdf.
-  Future<({String name, Uint8List bytes, String mime})> _exportData({
-    required bool pdf,
-  }) async {
-    if (pdf) {
-      final bytes = await buildCanvasPdf(
-        title: _doc.title,
-        text: _controller.text,
-        type: _doc.type,
-        fonts: await _pdfFonts(),
-      );
-      final base = canvasExportFileName(_doc.title, _doc.type, _doc.language);
-      final dot = base.lastIndexOf('.');
-      final name = '${dot > 0 ? base.substring(0, dot) : base}.pdf';
-      return (name: name, bytes: bytes, mime: 'application/pdf');
-    }
-    final name = canvasExportFileName(_doc.title, _doc.type, _doc.language);
-    return (
-      name: name,
-      bytes: Uint8List.fromList(utf8.encode(_controller.text)),
-      mime: canvasMimeTypeForFile(name),
+  /// Байты экспорта в формате, выбранном в шапке.
+  Future<({String name, Uint8List bytes, String mime})>
+      _exportData() {
+    return buildCanvasExportData(
+      title: _doc.title,
+      text: _controller.text,
+      type: _doc.type,
+      language: _doc.language,
+      format: _exportFormat,
+      fontsLoader: _pdfFonts,
     );
   }
 
-  Future<void> _share({bool pdf = false}) async {
+  Future<void> _share() async {
     if (_busy) return;
     setState(() => _busy = true);
     try {
-      final data = await _exportData(pdf: pdf);
+      final data = await _exportData();
       final tmp = await getTemporaryDirectory();
       final file = File('${tmp.path}/${data.name}');
       await file.writeAsBytes(data.bytes, flush: true);
@@ -875,7 +993,7 @@ class _CanvasScreenState extends State<CanvasScreen> {
       await Share.shareXFiles([XFile(file.path, mimeType: data.mime)]);
     } catch (_) {
       if (mounted) setState(() => _busy = false);
-      _snack(pdf
+      _snack(_exportFormat == 'pdf'
           ? 'Не удалось создать PDF, документ не изменён.'
           : 'Не удалось поделиться файлом.');
     }
@@ -884,11 +1002,11 @@ class _CanvasScreenState extends State<CanvasScreen> {
   /// Сохранение в публичную Download/GenTech через MediaStore;
   /// фолбэк — прежняя папка приложения. Снек показывает точный
   /// путь, чтобы файл находился в файловом менеджере.
-  Future<void> _saveFile({bool pdf = false}) async {
+  Future<void> _saveFile() async {
     if (_busy) return;
     setState(() => _busy = true);
     try {
-      final data = await _exportData(pdf: pdf);
+      final data = await _exportData();
       final saved = await saveCanvasExport(
         fileName: data.name,
         mimeType: data.mime,
@@ -906,7 +1024,7 @@ class _CanvasScreenState extends State<CanvasScreen> {
           : 'Сохранено в папку приложения: ${saved.path}');
     } catch (_) {
       if (mounted) setState(() => _busy = false);
-      _snack(pdf
+      _snack(_exportFormat == 'pdf'
           ? 'Не удалось создать PDF, документ не изменён.'
           : 'Не удалось сохранить файл.');
     }

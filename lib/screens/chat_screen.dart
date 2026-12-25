@@ -4686,6 +4686,10 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
           document: doc,
           store: store,
           editRunner: _canvasEdit,
+          // Открыли из карточки готового файла (или авто-открытие
+          // после запроса файла): формат в шапке Canvas тот же,
+          // что у файла, «Поделиться»/«Сохранить» дают его же.
+          initialExportFormat: message.generatedFile?.format,
         ),
       ),
     );

@@ -272,16 +272,20 @@ void main() {
       await tester.pump();
       await tester.tap(find.byIcon(Icons.ios_share_rounded));
       await tester.pumpAndSettle();
-      // L35-export-menu: формат один раз заголовком группы,
-      // действия короткие без формата после них (поправка Tedd).
-      expect(find.text('PDF'), findsOneWidget);
-      expect(find.text('Исходник (.md)'), findsOneWidget);
-      expect(find.text('Сохранить в Download'), findsNWidgets(2));
-      expect(find.text('Поделиться'), findsNWidgets(2));
-      expect(find.text('Копировать текст'), findsOneWidget);
+      // L35-export-format (Tedd): в меню просто «Поделиться» и
+      // «Сохранить», формат указан в шапке под названием и
+      // меняется там. Никаких названий форматов в меню.
+      expect(find.text('Поделиться'), findsOneWidget);
+      expect(find.text('Сохранить'), findsOneWidget);
       expect(find.textContaining('Поделиться '), findsNothing);
-      expect(find.textContaining('Сохранить PDF'), findsNothing);
-      expect(find.textContaining('Сохранить исходник'), findsNothing);
+      expect(find.textContaining('Сохранить '), findsNothing);
+      expect(find.text('Копировать текст'), findsNothing);
+      expect(find.text('Копировать целиком'), findsNothing);
+      expect(find.text('PDF'), findsNothing);
+      // Формат в шапке: Markdown по умолчанию, подпись нажимаемая.
+      expect(find.text('Markdown'), findsOneWidget);
+      expect(find.byKey(const ValueKey('canvas_format_selector')),
+          findsOneWidget);
     });
   });
 }

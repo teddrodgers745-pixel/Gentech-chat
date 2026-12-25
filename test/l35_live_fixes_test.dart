@@ -11,11 +11,16 @@
 //    карточка файла сразу, полный текст по кнопке; обычный
 //    длинный ответ и уточнение не сворачиваются.
 
+import 'dart:io';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:pdf/widgets.dart' as pw;
 
 import 'package:gentech_chat/features/canvas/canvas_document.dart';
+import 'package:gentech_chat/features/canvas/canvas_pdf.dart';
 import 'package:gentech_chat/features/canvas/canvas_screen.dart';
 import 'package:gentech_chat/features/canvas/canvas_store.dart';
 import 'package:gentech_chat/models/chat_message.dart';
@@ -64,6 +69,17 @@ GeneratedFileMeta _meta(String sourceText) => GeneratedFileMeta(
       sourceHash: generatedFileSourceHash(sourceText),
       createdAt: DateTime(2026, 12, 25, 12, 8),
     );
+
+Future<CanvasPdfFonts> _pdfFonts() async {
+  Future<pw.Font> load(String name) async => pw.Font.ttf(
+      ByteData.sublistView(await File('assets/fonts/$name').readAsBytes()));
+  return CanvasPdfFonts(
+    regular: await load('NotoSerif-Regular.ttf'),
+    bold: await load('NotoSerif-Bold.ttf'),
+    italic: await load('NotoSerif-Italic.ttf'),
+    mono: await load('NotoSansMono-Regular.ttf'),
+  );
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -123,8 +139,14 @@ void main() {
     });
   });
 
-  group('L35-MENU: экспорт Canvas по форматам', () {
-    Future<void> pumpCanvas(WidgetTester tester, String content) async {
+  group('L35-MENU: формат в шапке, меню просто поделиться/сохранить',
+      () {
+    Future<void> pumpCanvas(
+      WidgetTester tester,
+      String content, {
+      String? initialExportFormat,
+      bool systemPanel = false,
+    }) async {
       final store = CanvasStore(_FakeBackend());
       final doc = await store.openOrCreate(
         chatId: 'c',
@@ -132,79 +154,136 @@ void main() {
         candidate: canvasCandidateFor(content, force: true)!,
       );
       await tester.pumpWidget(
-        MaterialApp(home: CanvasScreen(document: doc, store: store)),
+        MaterialApp(
+          builder: systemPanel
+              ? (context, child) => MediaQuery(
+                    data: MediaQuery.of(context).copyWith(
+                      viewPadding: const EdgeInsets.only(bottom: 48),
+                      padding: const EdgeInsets.only(bottom: 48),
+                    ),
+                    child: child!,
+                  )
+              : null,
+          home: CanvasScreen(
+            document: doc,
+            store: store,
+            initialExportFormat: initialExportFormat,
+          ),
+        ),
       );
       await tester.pump();
-      await tester.tap(find.byIcon(Icons.ios_share_rounded));
-      await tester.pumpAndSettle();
     }
 
     testWidgets(
-        'markdown: заголовки групп PDF и «Исходник (.md)», действия '
-        'короткие без формата, копирование последним',
+        'меню ровно «Поделиться» и «Сохранить» без форматов; '
+        'формат меняется подписью в шапке, лист над панелью',
         (tester) async {
-      await pumpCanvas(tester, _longDocument());
-      // Порядок сверху вниз: заголовок PDF, его два действия,
-      // заголовок исходника, его два действия, копирование.
-      final sequence = <Finder>[
-        find.text('PDF'),
-        find.text('Сохранить в Download').first,
-        find.text('Поделиться').first,
-        find.text('Исходник (.md)'),
-        find.text('Сохранить в Download').last,
-        find.text('Поделиться').last,
-        find.text('Копировать текст'),
-      ];
-      var previousTop = -1.0;
-      for (final finder in sequence) {
-        expect(finder, findsOneWidget);
-        final top = tester.getRect(finder).top;
-        expect(top, greaterThan(previousTop));
-        previousTop = top;
-      }
-      expect(find.text('Сохранить в Download'), findsNWidgets(2));
-      expect(find.text('Поделиться'), findsNWidgets(2));
-      // Поправка Tedd: ни одного пункта с форматом после действия.
+      await pumpCanvas(tester, _longDocument(), systemPanel: true);
+      // Формат по умолчанию в шапке.
+      expect(find.text('Markdown'), findsOneWidget);
+
+      await tester.tap(find.byIcon(Icons.ios_share_rounded));
+      await tester.pumpAndSettle();
+      expect(find.text('Поделиться'), findsOneWidget);
+      expect(find.text('Сохранить'), findsOneWidget);
       expect(find.textContaining('Поделиться '), findsNothing);
-      expect(find.textContaining('Сохранить PDF'), findsNothing);
-      expect(find.textContaining('Сохранить исходник'), findsNothing);
+      expect(find.textContaining('Сохранить '), findsNothing);
+      expect(find.text('PDF'), findsNothing);
+      expect(find.text('Копировать текст'), findsNothing);
       expect(find.text('Копировать целиком'), findsNothing);
+      // Закрыть меню тапом мимо.
+      await tester.tapAt(const Offset(20, 300));
+      await tester.pumpAndSettle();
+
+      // Смена формата тапом по подписи в шапке.
+      await tester.tap(
+          find.byKey(const ValueKey('canvas_format_selector')));
+      await tester.pumpAndSettle();
+      expect(find.text('Формат файла'), findsOneWidget);
+      expect(find.byKey(const ValueKey('canvas_format_md')),
+          findsOneWidget);
+      expect(find.byKey(const ValueKey('canvas_format_pdf')),
+          findsOneWidget);
+      final txt = find.byKey(const ValueKey('canvas_format_txt'));
+      expect(txt, findsOneWidget);
+      final screenHeight =
+          tester.view.physicalSize.height / tester.view.devicePixelRatio;
+      expect(tester.getRect(txt).bottom,
+          lessThanOrEqualTo(screenHeight - 48 + 0.5),
+          reason: 'лист форматов не должен уезжать под панель');
+      await tester.tap(find.byKey(const ValueKey('canvas_format_pdf')));
+      await tester.pumpAndSettle();
+      // Подпись в шапке сменилась на PDF.
+      expect(find.text('PDF'), findsOneWidget);
+      expect(find.text('Markdown'), findsNothing);
     });
 
-    test('HTML: PDF нет, только исходник .html и копирование; '
-        'код: PDF и исходник с расширением языка', () {
-      List<String> labels(CanvasDocType type, String language) => [
-            for (final entry in canvasExportMenuItems(type, language))
-              if (entry is PopupMenuItem<String>)
-                (entry.child as Text).data!,
-          ];
-      expect(labels(CanvasDocType.html, 'html'), <String>[
-        'Исходник (.html)',
-        'Сохранить в Download',
-        'Поделиться',
-        'Копировать текст',
-      ]);
-      expect(labels(CanvasDocType.code, 'dart'), <String>[
-        'PDF',
-        'Сохранить в Download',
-        'Поделиться',
-        'Исходник (.dart)',
-        'Сохранить в Download',
-        'Поделиться',
-        'Копировать текст',
-      ]);
-      // Ни в одном типе формат не повторяется после действия.
-      for (final type in CanvasDocType.values) {
-        for (final label in labels(type, 'dart')) {
-          expect(label.startsWith('Поделиться '), isFalse, reason: label);
-          expect(
-            label.startsWith('Сохранить ') &&
-                label != 'Сохранить в Download',
-            isFalse,
-            reason: label,
-          );
-        }
-      }
+    testWidgets('предвыбор PDF из карточки файла: шапка сразу PDF',
+        (tester) async {
+      await pumpCanvas(tester, _longDocument(),
+          initialExportFormat: 'pdf');
+      expect(find.text('PDF'), findsOneWidget);
+      expect(find.text('Markdown'), findsNothing);
+    });
+
+    test('форматы по типам: HTML без PDF, код с расширением языка',
+        () {
+      expect(canvasExportFormats(CanvasDocType.markdown, ''),
+          <String>['md', 'pdf', 'txt']);
+      expect(canvasExportFormats(CanvasDocType.html, 'html'),
+          <String>['html', 'txt']);
+      expect(canvasExportFormats(CanvasDocType.code, 'dart'),
+          <String>['dart', 'pdf', 'txt']);
+      // Недоступный предвыбор игнорируется.
+      expect(
+          canvasInitialExportFormat(CanvasDocType.html, 'html', 'pdf'),
+          'html');
+      expect(
+          canvasInitialExportFormat(CanvasDocType.markdown, '', 'pdf'),
+          'pdf');
+      expect(canvasInitialExportFormat(CanvasDocType.markdown, '', null),
+          'md');
+      // Меню не называет форматов вообще.
+      final labels = <String>[
+        for (final entry in canvasExportMenuItems())
+          if (entry is PopupMenuItem<String>) (entry.child as Text).data!,
+      ];
+      expect(labels, <String>['Поделиться', 'Сохранить']);
+    });
+
+    test('экспорт по выбранному формату: PDF даёт %PDF, Markdown и '
+        'Текст — исходник', () async {
+      final content = _longDocument();
+      final pdf = await buildCanvasExportData(
+        title: 'CRISPR: главные новости 2026 года',
+        text: content,
+        type: CanvasDocType.markdown,
+        language: '',
+        format: 'pdf',
+        fontsLoader: _pdfFonts,
+      );
+      expect(pdf.name.endsWith('.pdf'), isTrue, reason: pdf.name);
+      expect(pdf.mime, 'application/pdf');
+      expect(String.fromCharCodes(pdf.bytes.take(4)), '%PDF');
+
+      final md = await buildCanvasExportData(
+        title: 'CRISPR: главные новости 2026 года',
+        text: content,
+        type: CanvasDocType.markdown,
+        language: '',
+        format: 'md',
+      );
+      expect(md.name.endsWith('.md'), isTrue, reason: md.name);
+      expect(String.fromCharCodes(md.bytes.take(2)), '# ');
+
+      final txt = await buildCanvasExportData(
+        title: 'CRISPR: главные новости 2026 года',
+        text: content,
+        type: CanvasDocType.markdown,
+        language: '',
+        format: 'txt',
+      );
+      expect(txt.name.endsWith('.txt'), isTrue, reason: txt.name);
     });
   });
 
