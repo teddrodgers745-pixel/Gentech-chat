@@ -221,10 +221,20 @@ void main() {
     // Центр экрана просмотрщика: центр самой страницы в тесте
     // ниже видимой области, страница выше экрана.
     const zoomCenter = Offset(400, 300);
-    await tester.tapAt(zoomCenter);
-    await tester.pump(const Duration(milliseconds: 90));
-    await tester.tapAt(zoomCenter);
-    await tester.pump(const Duration(milliseconds: 350));
+    // События TestGesture по умолчанию несут timeStamp=zero и
+    // не продвигаются pump (урок J5): двойной тап задаётся
+    // явными метками, между up первого и down второго 120 мс.
+    Future<void> doubleTapAt(int baseMs) async {
+      final gesture = await tester.startGesture(zoomCenter);
+      await gesture.up(timeStamp: Duration(milliseconds: baseMs + 40));
+      await tester.pump(const Duration(milliseconds: 100));
+      await gesture.down(zoomCenter,
+          timeStamp: Duration(milliseconds: baseMs + 160));
+      await gesture.up(timeStamp: Duration(milliseconds: baseMs + 200));
+      await tester.pump(const Duration(milliseconds: 350));
+    }
+
+    await doubleTapAt(1000);
     final zoomedWidth =
         tester.getRect(find.byKey(const ValueKey('file_viewer_pdf_page_0'))).width;
     expect(zoomedWidth, greaterThan(page0Width * 2),
@@ -236,10 +246,7 @@ void main() {
             .width,
         zoomedWidth,
         reason: 'вторая страница в том же масштабе, что первая');
-    await tester.tapAt(zoomCenter);
-    await tester.pump(const Duration(milliseconds: 90));
-    await tester.tapAt(zoomCenter);
-    await tester.pump(const Duration(milliseconds: 350));
+    await doubleTapAt(2000);
     expect(
         tester.getRect(find.byKey(const ValueKey('file_viewer_pdf_page_0'))).width,
         closeTo(page0Width, 1),
