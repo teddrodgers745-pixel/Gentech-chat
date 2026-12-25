@@ -272,10 +272,32 @@ void main() {
       await tester.pump();
       await tester.tap(find.byIcon(Icons.ios_share_rounded));
       await tester.pumpAndSettle();
-      // L35-export-sheet (финальное решение Tedd): лист экспорта —
-      // чипы форматов сверху, под ними ровно «Поделиться» и
-      // «Сохранить» без форматов в подписях; шапка просто
-      // информация «Markdown · версий: 1», не кнопка.
+      // L39-export-menu-vertical (финальное решение Tedd): меню
+      // сверху справа как старое popup, всё вертикально —
+      // подпись «Формат», под ней название текущего формата,
+      // нажатие открывает выбор списком; под разделителем
+      // ровно «Поделиться» и «Сохранить» без форматов в
+      // подписях; шапка просто информация «Markdown · версий:
+      // 1», не кнопка. Чипов нет.
+      expect(find.text('Формат'), findsOneWidget);
+      expect(find.byKey(const ValueKey('canvas_format_row')),
+          findsOneWidget);
+      // Точный «Markdown» — название в строке формата; шапка
+      // одним текстом с версиями.
+      expect(find.text('Markdown'), findsOneWidget);
+      expect(find.textContaining('Markdown · версий:'), findsOneWidget);
+      expect(find.byKey(const ValueKey('canvas_format_pdf')),
+          findsNothing);
+      expect(find.text('Поделиться'), findsOneWidget);
+      expect(find.text('Сохранить'), findsOneWidget);
+      expect(find.textContaining('Поделиться '), findsNothing);
+      expect(find.textContaining('Сохранить '), findsNothing);
+      expect(find.text('Копировать текст'), findsNothing);
+      expect(find.text('Копировать целиком'), findsNothing);
+      // Нажатие на название открывает вертикальный выбор:
+      // Markdown / PDF / Текст строками.
+      await tester.tap(find.byKey(const ValueKey('canvas_format_row')));
+      await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('canvas_format_md')),
           findsOneWidget);
       expect(find.byKey(const ValueKey('canvas_format_pdf')),
@@ -284,15 +306,14 @@ void main() {
           findsOneWidget);
       expect(find.text('PDF'), findsOneWidget);
       expect(find.text('Текст'), findsOneWidget);
-      // Точный «Markdown» — чип; шапка одним текстом с версиями.
-      expect(find.text('Markdown'), findsOneWidget);
-      expect(find.textContaining('Markdown · версий:'), findsOneWidget);
+      // Выбор PDF возвращает в основное меню с названием PDF.
+      await tester.tap(find.byKey(const ValueKey('canvas_format_pdf')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('canvas_format_row')),
+          findsOneWidget);
+      expect(find.text('PDF'), findsOneWidget);
       expect(find.text('Поделиться'), findsOneWidget);
       expect(find.text('Сохранить'), findsOneWidget);
-      expect(find.textContaining('Поделиться '), findsNothing);
-      expect(find.textContaining('Сохранить '), findsNothing);
-      expect(find.text('Копировать текст'), findsNothing);
-      expect(find.text('Копировать целиком'), findsNothing);
     });
   });
 }
