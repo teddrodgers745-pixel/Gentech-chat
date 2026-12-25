@@ -112,7 +112,8 @@ void main() {
       'смена чипа пересобирает и обновляет карточку, сохранить — .md',
       (tester) async {
     final content = _longMarkdown();
-    final meta = await storedMeta('pdf', content, pageCount: 3);
+    final meta = (await tester.runAsync(
+        () => storedMeta('pdf', content, pageCount: 3)))!;
     GeneratedFileMeta? changed;
     final saved = <Map<dynamic, dynamic>>[];
     const downloads = MethodChannel('app.gentech/downloads');
@@ -198,7 +199,8 @@ void main() {
       (tester) async {
     final oldText = _longMarkdown();
     final newText = '$oldText\n\nНовый абзац после правки в Canvas.';
-    final meta = await storedMeta('md', oldText);
+    final meta =
+        (await tester.runAsync(() => storedMeta('md', oldText)))!;
     GeneratedFileMeta? changed;
     await tester.pumpWidget(
       MaterialApp(
@@ -230,7 +232,8 @@ void main() {
   testWidgets('просмотрщик PDF: ошибка рендера — панель с действиями',
       (tester) async {
     final content = _longMarkdown();
-    final meta = await storedMeta('pdf', content, pageCount: 2);
+    final meta = (await tester.runAsync(
+        () => storedMeta('pdf', content, pageCount: 2)))!;
     await tester.pumpWidget(
       MaterialApp(
         home: FileViewerScreen(
@@ -287,7 +290,8 @@ void main() {
       'открывают просмотрщик, тап по телу открывает, иконки '
       'Canvas в строке действий нет', (tester) async {
     final content = _longMarkdown();
-    final meta = await storedMeta('pdf', content, pageCount: 3);
+    final meta = (await tester.runAsync(
+        () => storedMeta('pdf', content, pageCount: 3)))!;
     var canvasOpened = 0;
     await tester.pumpWidget(
       MaterialApp(
