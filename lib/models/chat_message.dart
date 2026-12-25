@@ -3,6 +3,7 @@
 import '../core/models/gen_error.dart';
 import '../core/models/gen_error_mapper.dart';
 import '../core/models/message_part.dart';
+import 'generated_file.dart';
 
 /// Статусы специального сообщения-вызова инструмента.
 const String toolStatusRunning = 'running';
@@ -113,6 +114,20 @@ class ChatMessage {
   /// кнопкой «В Canvas» в обход порога длины обычных ответов.
   String chatToolId;
 
+  /// Формат файла, запрошенный пользователем для этого документа
+  /// ('pdf', 'docx', 'file' — готовый файл без формата; '' — файл
+  /// не запрашивали). L34: ставится распознаванием запроса в обычном
+  /// чате или названным форматом в инструменте «Создание документа».
+  /// По нему после генерации собирается карточка файла, а для пока
+  /// не собираемых форматов (DOCX/XLSX/PPTX) показывается честное
+  /// предложение доступных форматов.
+  String requestedFileFormat;
+
+  /// Готовый файл, собранный приложением из документа этого ответа
+  /// (карточка в чате). Байты — в приватной папке приложения, здесь
+  /// метаданные и хэш исходника для проверки устаревания.
+  GeneratedFileMeta? generatedFile;
+
   /// Ошибка генерации для отображения через ErrorPart/ErrorBubble:
   /// код [GenError.code] и сырые детали провайдера ('' — ошибки нет).
   /// Сообщение с ошибкой имеет пустой content и не отправляется модели.
@@ -138,6 +153,8 @@ class ChatMessage {
     this.toolResult = '',
     this.toolStatus = toolStatusDone,
     this.chatToolId = '',
+    this.requestedFileFormat = '',
+    this.generatedFile,
     this.errorCode = '',
     this.errorText = '',
     List<MessagePart>? parts,
@@ -158,6 +175,9 @@ class ChatMessage {
         'toolResult': toolResult,
         'toolStatus': toolStatus,
         if (chatToolId.isNotEmpty) 'chatToolId': chatToolId,
+        if (requestedFileFormat.isNotEmpty)
+          'requestedFileFormat': requestedFileFormat,
+        if (generatedFile != null) 'generatedFile': generatedFile!.toJson(),
         'errorCode': errorCode,
         'errorText': errorText,
         'partSchemaVersion': partSchemaVersion,
@@ -179,6 +199,8 @@ class ChatMessage {
         toolResult: (j['toolResult'] as String?) ?? '',
         toolStatus: (j['toolStatus'] as String?) ?? toolStatusDone,
         chatToolId: (j['chatToolId'] as String?) ?? '',
+        requestedFileFormat: (j['requestedFileFormat'] as String?) ?? '',
+        generatedFile: GeneratedFileMeta.fromJson(j['generatedFile']),
         errorCode: (j['errorCode'] as String?) ?? '',
         errorText: (j['errorText'] as String?) ?? '',
         parts: _decodeParts(j['parts']),

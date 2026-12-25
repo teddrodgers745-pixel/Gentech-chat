@@ -1,0 +1,239 @@
+// Copyright (c) 2026 Minkail. All rights reserved.
+
+// L34-file-card: локальная сборка готового файла из документа
+// Canvas для карточки в чате. Содержание пишет модель, файл собирает
+// приложение существующими механизмами: PDF — генератор L33
+// (пакет pdf, Noto Serif с кириллицей), текстовые форматы — исходный
+// текст документа. Никакого нового запроса к модели и никакой
+// отправки документа наружу.
+//
+// Байты хранятся в приватной папке приложения
+// (Documents/GenTech/generated), метаданные — на сообщении
+// (GeneratedFileMeta), поэтому карточка переживает перезапуск.
+// «Сохранить в Download» идёт тем же путём, что экспорт Canvas:
+// MediaStore Download/GenTech, фолбэк в папку приложения, снек с
+// фактическим путём показывает вызывающий код.
+
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:flutter/services.dart' show rootBundle;
+import 'package:gentech_downloads/gentech_downloads.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:pdf/widgets.dart' as pw;
+import 'package:share_plus/share_plus.dart';
+
+import '../../models/generated_file.dart';
+import 'canvas_document.dart';
+import 'canvas_export_save.dart';
+import 'canvas_pdf.dart';
+import 'file_intent.dart';
+
+/// Источник сборки файла: текущий документ Canvas, если он уже
+/// открывался и мог быть отредактирован, иначе кандидат из текста
+/// ответа. Правки в Canvas важнее исходного ответа — пересборка
+/// файла берёт именно их.
+class GeneratedFileSource {
+  final String title;
+  final String text;
+  final CanvasDocType type;
+  final String language;
+
+  const GeneratedFileSource({
+    required this.title,
+    required this.text,
+    required this.type,
+    required this.language,
+  });
+}
+
+GeneratedFileSource? resolveGeneratedFileSource({
+  CanvasDocument? document,
+  CanvasCandidate? candidate,
+}) {
+  if (document != null && document.text.trim().isNotEmpty) {
+    return GeneratedFileSource(
+      title: document.title,
+      text: document.text,
+      type: document.type,
+      language: document.language,
+    );
+  }
+  if (candidate != null && candidate.text.trim().isNotEmpty) {
+    return GeneratedFileSource(
+      title: candidate.title,
+      text: candidate.text,
+      type: candidate.type,
+      language: candidate.language,
+    );
+  }
+  return null;
+}
+
+/// Собранные байты файла до записи на диск.
+class GeneratedFileData {
+  final String fileName;
+  final String format;
+  final String mimeType;
+  final Uint8List bytes;
+  final int? pageCount;
+
+  const GeneratedFileData({
+    required this.fileName,
+    required this.format,
+    required this.mimeType,
+    required this.bytes,
+    this.pageCount,
+  });
+}
+
+Future<CanvasPdfFonts>? _fontsCache;
+
+/// Шрифты PDF из ассетов, один раз на процесс (тот же набор, что
+/// экспорт Canvas в L33).
+Future<CanvasPdfFonts> loadCanvasPdfFonts() =>
+    _fontsCache ??= _loadCanvasPdfFonts();
+
+Future<CanvasPdfFonts> _loadCanvasPdfFonts() async {
+  Future<pw.Font> load(String name) async =>
+      pw.Font.ttf(await rootBundle.load('assets/fonts/$name'));
+  return CanvasPdfFonts(
+    regular: await load('NotoSerif-Regular.ttf'),
+    bold: await load('NotoSerif-Bold.ttf'),
+    italic: await load('NotoSerif-Italic.ttf'),
+    mono: await load('NotoSansMono-Regular.ttf'),
+  );
+}
+
+/// Число страниц из готового PDF: объекты страниц в файле пакета pdf
+/// не сжаты в объектные потоки, поэтому считаются по маркерам
+/// /Type /Page. Не нашлось — null, карточка число страниц просто не
+/// покажет, а не выдумает.
+int? pdfPageCount(Uint8List bytes) {
+  final raw = latin1.decode(bytes, allowInvalid: true);
+  final count = RegExp(r'/Type\s*/Page(?![a-zA-Z])').allMatches(raw).length;
+  return count > 0 ? count : null;
+}
+
+String _fileNameFor(String title, CanvasDocType type, String language,
+    String format) {
+  final base = canvasExportFileName(title, type, language);
+  final dot = base.lastIndexOf('.');
+  final stem = dot > 0 ? base.substring(0, dot) : base;
+  return '$stem.$format';
+}
+
+/// Собирает байты файла запрошенного формата из документа.
+/// Неподдерживаемый формат (DOCX/XLSX/PPTX, PDF из HTML) —
+/// ArgumentError: вызывающий код обязан проверить
+/// [isSupportedGeneratedFormat] и честно предложить доступные
+/// форматы, а не изображать готовность.
+Future<GeneratedFileData> buildGeneratedFileData({
+  required GeneratedFileSource source,
+  required String requestedFormat,
+  Future<CanvasPdfFonts> Function()? fontsLoader,
+}) async {
+  if (!isSupportedGeneratedFormat(
+      requestedFormat, source.type, source.language)) {
+    throw ArgumentError(
+        'Формат $requestedFormat не собирается из документа '
+        '${source.type.name}');
+  }
+  final format =
+      resolveGeneratedFormat(requestedFormat, source.type, source.language);
+  final fileName =
+      _fileNameFor(source.title, source.type, source.language, format);
+  if (format == 'pdf') {
+    final bytes = await buildCanvasPdf(
+      title: source.title,
+      text: source.text,
+      type: source.type,
+      fonts: await (fontsLoader ?? loadCanvasPdfFonts)(),
+    );
+    return GeneratedFileData(
+      fileName: fileName,
+      format: format,
+      mimeType: 'application/pdf',
+      bytes: bytes,
+      pageCount: pdfPageCount(bytes),
+    );
+  }
+  // Текстовые форматы: исходный текст документа как есть. Markdown
+  // в .txt не «улучшаем» и не режем разметку молча — файл честно
+  // содержит тот же текст, что видит пользователь в Canvas.
+  return GeneratedFileData(
+    fileName: fileName,
+    format: format,
+    mimeType: canvasMimeTypeForFile(fileName),
+    bytes: Uint8List.fromList(utf8.encode(source.text)),
+  );
+}
+
+/// Собирает файл и пишет байты в приватную папку приложения.
+/// Имя на диске детерминировано парой сообщение+хэш исходника:
+/// пересборка после правки пишет новый файл и не трогает старый,
+/// пока метаданные на сообщении не обновлены вызывающим кодом.
+Future<GeneratedFileMeta> generateAndStoreFile({
+  required String messageId,
+  required GeneratedFileSource source,
+  required String requestedFormat,
+  Directory? baseDirectory,
+  Future<CanvasPdfFonts> Function()? fontsLoader,
+  DateTime? now,
+}) async {
+  final data = await buildGeneratedFileData(
+    source: source,
+    requestedFormat: requestedFormat,
+    fontsLoader: fontsLoader,
+  );
+  final hash = generatedFileSourceHash(source.text);
+  final base = baseDirectory ??
+      Directory(
+          '${(await getApplicationDocumentsDirectory()).path}/GenTech/generated');
+  await base.create(recursive: true);
+  final safeId = messageId.replaceAll(RegExp(r'[^A-Za-z0-9_-]'), '_');
+  final file = File(
+      '${base.path}/${safeId}_${hash.substring(0, 12)}.${data.format}');
+  await file.writeAsBytes(data.bytes, flush: true);
+  return GeneratedFileMeta(
+    fileName: data.fileName,
+    format: data.format,
+    mimeType: data.mimeType,
+    sizeBytes: data.bytes.length,
+    pageCount: data.pageCount,
+    localPath: file.path,
+    sourceHash: hash,
+    createdAt: now ?? DateTime.now(),
+  );
+}
+
+/// «Сохранить в Download» с карточки: тот же MediaStore-путь, что
+/// экспорт Canvas. Возвращает фактический путь для снека.
+Future<CanvasExportSaved> saveGeneratedFileToDownloads(
+  GeneratedFileMeta meta, {
+  CanvasDownloadsSaver? downloadsSaver,
+  Future<Directory> Function()? fallbackDirectory,
+}) async {
+  final bytes = await File(meta.localPath).readAsBytes();
+  return saveCanvasExport(
+    fileName: meta.fileName,
+    mimeType: meta.mimeType,
+    bytes: bytes,
+    downloadsSaver: downloadsSaver ?? GentechDownloads.saveToDownloads,
+    fallbackDirectory: fallbackDirectory ??
+        () async {
+          final docs = await getApplicationDocumentsDirectory();
+          return Directory('${docs.path}/GenTech/files');
+        },
+  );
+}
+
+/// «Поделиться» с карточки: системный шэринг готового файла.
+Future<void> shareGeneratedFile(GeneratedFileMeta meta) async {
+  if (!await File(meta.localPath).exists()) {
+    throw StateError('Файл ${meta.fileName} не найден на устройстве');
+  }
+  await Share.shareXFiles(
+      [XFile(meta.localPath, mimeType: meta.mimeType, name: meta.fileName)]);
+}

@@ -68,6 +68,8 @@ import '../features/canvas/canvas_document.dart';
 import '../features/canvas/canvas_edit.dart';
 import '../features/canvas/canvas_screen.dart';
 import '../features/canvas/canvas_store.dart';
+import '../features/canvas/file_intent.dart';
+import '../features/canvas/generated_file_service.dart';
 import '../features/composer/adaptive_chat_input_bar.dart';
 import '../features/composer/chat_tools.dart';
 import '../widgets/attachment_strip.dart';
@@ -2054,8 +2056,32 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     ];
     // L21-инструменты: скрипт плюсика добавляется к заданию для
     // модели, в видимом сообщении остаётся текст пользователя.
-    final tool = selectedChatTool.value;
+    // L34-file-card: в обычном чате запрос файла («сделай PDF про…»,
+    // «подготовь готовый файл…») приложение улавливает правилами и
+    // ведёт тем же пайплайном «Создание документа», запоминая формат
+    // для карточки готового файла. Явно выбранный инструмент,
+    // вложения и медиа-модели не перехватываются: медиа-маршруты
+    // ушли выше по _send, здесь уже только текстовая модель.
+    // Сомнение правил = обычный ответ, страховка — кнопка «Сделать
+    // файлом» под ним.
+    final explicitTool = selectedChatTool.value;
+    final fileIntent = explicitTool == null
+        ? detectFileIntent(txt, hasAttachments: picked.isNotEmpty)
+        : null;
+    final tool = explicitTool ??
+        (fileIntent == null
+            ? null
+            : kChatTools.firstWhere((t) => t.id == 'create_document'));
+    final requestedFileFormat = fileIntent?.format ??
+        (explicitTool?.id == 'create_document'
+            ? detectRequestedFileFormat(txt, explicitOnly: true)
+            : null);
     var apiTxt = tool == null ? txt : tool.applyTo(txt);
+    if (requestedFileFormat != null && tool?.id == 'create_document') {
+      // Модель пишет содержание, файл собирает приложение: никаких
+      // фейковых ссылок на скачивание и обещаний DOCX/XLSX.
+      apiTxt = '$apiTxt${fileIntentInstructionNote(requestedFileFormat)}';
+    }
     // L24-link-local-fetch: выжимка сначала читает страницу локально
     // с телефона (редиректы share.google провайдерский fetch не
     // проходит — живой тест #954). Успешно прочитанное уходит текстом
@@ -2218,7 +2244,16 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
           tool?.id == 'link_summary' ? localPlan.providerFetchUrls : toolUrls,
       preliminaryUsage: preliminaryUsage,
       chatToolId: tool?.id ?? '',
+      requestedFileFormat: requestedFileFormat ?? '',
     );
+    // L34: документ с запрошенным форматом — приложение само
+    // собирает файл локально и кладёт карточку под ответ, ещё до
+    // авто-открытия Canvas: вернувшись из Canvas, пользователь
+    // видит готовый файл в чате. Уточнение/ошибка/прерывание
+    // карточки не дают (reply == null или маркер в тексте).
+    if (reply != null && requestedFileFormat != null) {
+      await _maybeGenerateRequestedFile(chat, reply, requestedFileFormat);
+    }
     // «Создание документа»: готовый документ сам открывается в
     // Canvas по завершении именно этого запроса, даже короткий.
     // Ушёл в другой чат или на другой экран, пока модель писала, —
@@ -3960,9 +3995,14 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     List<String> toolFetchUrls = const <String>[],
     Map<String, dynamic>? preliminaryUsage,
     String chatToolId = '',
+    String requestedFileFormat = '',
   }) async {
-    final reply =
-        ChatMessage(id: newId(), role: 'assistant', chatToolId: chatToolId);
+    final reply = ChatMessage(
+      id: newId(),
+      role: 'assistant',
+      chatToolId: chatToolId,
+      requestedFileFormat: requestedFileFormat,
+    );
     chat.messages.add(reply);
     setState(() => _streaming = true);
     store.touch(chat);
@@ -4506,6 +4546,100 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     );
   }
 
+  /// L34: собрать файл запрошенного формата из готового документа
+  /// и повесить метаданные на сообщение (карточка в чате, переживает
+  /// перезапуск). Несобираемый формат (DOCX/XLSX/PPTX, PDF из HTML)
+  /// здесь молча пропускается: MessageView покажет честную карточку
+  /// с доступными форматами по requestedFileFormat на сообщении.
+  Future<void> _maybeGenerateRequestedFile(
+    Chat chat,
+    ChatMessage reply,
+    String requestedFormat,
+  ) async {
+    if (reply.content.trim().isEmpty ||
+        isCanvasClarification(reply.content)) {
+      return;
+    }
+    final candidate = canvasCandidateFor(reply.content, force: true);
+    if (candidate == null) return;
+    if (!isSupportedGeneratedFormat(
+        requestedFormat, candidate.type, candidate.language)) {
+      return;
+    }
+    try {
+      final source = resolveGeneratedFileSource(candidate: candidate);
+      if (source == null) return;
+      reply.generatedFile = await generateAndStoreFile(
+        messageId: reply.id,
+        source: source,
+        requestedFormat: requestedFormat,
+      );
+      store.touch(chat);
+      await store.save();
+      if (mounted) setState(() {});
+    } catch (_) {
+      // Документ готов и откроется в Canvas как раньше; файл можно
+      // сделать кнопкой под ответом. Молча не теряем и не изображаем
+      // готовую карточку.
+      if (mounted && store.current?.id == chat.id) {
+        _snack('Документ готов, но файл собрать не удалось. '
+            'Можно сделать файл кнопкой «Сделать файлом» под ответом.');
+      }
+    }
+  }
+
+  /// L34: «Сделать файлом» под ответом и «Пересобрать» на карточке.
+  /// Источник — текущий документ Canvas с правками, если он есть,
+  /// иначе текст ответа. Нового запроса к модели нет: сборка
+  /// полностью локальная существующим генератором.
+  Future<void> _makeFileForMessage(
+    Chat chat,
+    ChatMessage message,
+    String format, {
+    bool rebuild = false,
+  }) async {
+    if (isCanvasClarification(message.content)) return;
+    CanvasDocument? doc;
+    try {
+      doc = await CanvasStore()
+          .load(CanvasDocument.idFor(chat.id, message.id));
+    } catch (_) {
+      doc = null;
+    }
+    final candidate = canvasCandidateFor(
+      message.content,
+      force: message.chatToolId == 'create_document',
+    );
+    final source =
+        resolveGeneratedFileSource(document: doc, candidate: candidate);
+    if (source == null) {
+      _snack('Из этого ответа документ не собирается.');
+      return;
+    }
+    if (!isSupportedGeneratedFormat(format, source.type, source.language)) {
+      _snack('Формат ${format.toUpperCase()} из этого документа '
+          'пока не собирается.');
+      return;
+    }
+    try {
+      final meta = await generateAndStoreFile(
+        messageId: message.id,
+        source: source,
+        requestedFormat: format,
+      );
+      message.generatedFile = meta;
+      message.requestedFileFormat = format;
+      store.touch(chat);
+      await store.save();
+      if (mounted) setState(() {});
+      _snack(rebuild
+          ? 'Файл пересобран: ${meta.fileName}'
+          : 'Файл готов: ${meta.fileName}');
+    } catch (_) {
+      _snack('Не удалось собрать файл, документ не изменён.');
+    }
+  }
+
   /// Canvas v1: открыть ответ модели документом. Повторное открытие
   /// того же сообщения даёт тот же документ с его версиями
   /// (CanvasStore.openOrCreate по паре чат+сообщение).
@@ -4535,6 +4669,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         ),
       ),
     );
+    // L34: документ могли отредактировать в Canvas — карточка файла
+    // под ответом должна перепроверить устаревание по возвращении.
+    if (mounted) setState(() {});
   }
 
   /// Canvas v1: правка документа текущей моделью/подключением чата
@@ -4628,6 +4765,17 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                       // Canvas v1: длинный ответ/код/HTML — документом
                       // отдельным экраном, привязка к чату и сообщению.
                       onOpenCanvas: () => _openCanvas(chat, m),
+                      // L34: карточка готового файла и «Сделать файлом»
+                      // под ответом, сборка локально без модели.
+                      chatId: chat.id,
+                      onMakeFile: (format) =>
+                          _makeFileForMessage(chat, m, format),
+                      onRebuildFile: () => _makeFileForMessage(
+                        chat,
+                        m,
+                        m.generatedFile?.format ?? 'pdf',
+                        rebuild: true,
+                      ),
                     );
                     if (isLast && !_streaming && m.role == 'user') {
                       return Column(

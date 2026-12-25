@@ -32,6 +32,7 @@ import '../core/utils/reasoning_mapper.dart';
 import '../core/models/gen_error_mapper.dart';
 import '../core/models/message_part.dart';
 import '../features/canvas/canvas_document.dart';
+import '../features/canvas/file_intent.dart';
 import '../features/chat/widgets/error_bubble.dart';
 import '../features/gallery/artifacts_gallery_screen.dart';
 import '../models.dart';
@@ -39,6 +40,7 @@ import '../services/tts_service.dart';
 import '../theme.dart';
 import 'audio_result_card.dart';
 import 'file_card.dart';
+import 'generated_file_card.dart';
 import 'fullscreen_image_viewer.dart';
 import 'thinking_indicator.dart';
 import 'tool_call_card.dart';
@@ -109,6 +111,19 @@ class MessageView extends StatelessWidget {
   /// и HTML (canvasCandidateFor) и только когда обработчик задан.
   final VoidCallback? onOpenCanvas;
 
+  /// L34-file-card: чат этого сообщения — по паре чат+сообщение
+  /// карточка готового файла находит документ Canvas и проверяет,
+  /// не изменили ли его после сборки файла.
+  final String chatId;
+
+  /// Собрать файл выбранного формата из документа этого ответа
+  /// локально, без нового запроса к модели (кнопка «Сделать файлом»
+  /// и кнопки доступных форматов на честной карточке DOCX/XLSX).
+  final Future<void> Function(String format)? onMakeFile;
+
+  /// Пересобрать уже показанный файл из текущего документа Canvas.
+  final Future<void> Function()? onRebuildFile;
+
   const MessageView({
     super.key,
     required this.message,
@@ -117,6 +132,9 @@ class MessageView extends StatelessWidget {
     this.parts = const <MessagePart>[],
     this.onResumePendingJob,
     this.onOpenCanvas,
+    this.chatId = '',
+    this.onMakeFile,
+    this.onRebuildFile,
   });
 
   @override
@@ -182,6 +200,24 @@ class MessageView extends StatelessWidget {
               ReasoningMapper.fromId(settings.reasoningLevel) !=
                   ReasoningLevel.off;
 
+          // L34-file-card: документ этого ответа (короткий документ
+          // инструмента — в обход порога, уточняющий вопрос
+          // документом не является) и карточки файла под ответом.
+          final toolDocument = message.chatToolId == 'create_document';
+          final canvasCandidate = message.content.trim().isEmpty ||
+                  (toolDocument && isCanvasClarification(message.content))
+              ? null
+              : canvasCandidateFor(message.content, force: toolDocument);
+          final showUnavailableFormat = !streaming &&
+              message.generatedFile == null &&
+              message.requestedFileFormat.isNotEmpty &&
+              canvasCandidate != null &&
+              !isSupportedGeneratedFormat(
+                message.requestedFileFormat,
+                canvasCandidate.type,
+                canvasCandidate.language,
+              );
+
           return ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 680),
             child: Padding(
@@ -200,9 +236,26 @@ class MessageView extends StatelessWidget {
                 ..._contentWidgets(message.content),
                 ..._costWidgets(p, context),
                 ..._sourcesWidgets(p),
+                if (!streaming && message.generatedFile != null)
+                  GeneratedFileCard(
+                    message: message,
+                    chatId: chatId,
+                    onOpenCanvas: onOpenCanvas,
+                    onRebuild: onRebuildFile,
+                  ),
+                if (showUnavailableFormat)
+                  UnavailableFormatCard(
+                    requestedFormat: message.requestedFileFormat,
+                    availableFormats: availableGeneratedFormats(
+                      canvasCandidate!.type,
+                      canvasCandidate!.language,
+                    ),
+                    onMakeFormat: onMakeFile,
+                  ),
                 if (thinking) ThinkingIndicator(p: p),
                 if (!streaming && message.content.isNotEmpty)
-                  Row(
+                  Wrap(
+                    crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
                       IconButton(
                         visualDensity: VisualDensity.compact,
@@ -220,15 +273,7 @@ class MessageView extends StatelessWidget {
                           );
                         },
                       ),
-                      if (onOpenCanvas != null &&
-                          (canvasCandidateFor(message.content) != null ||
-                              // Короткий документ инструмента «Создание
-                              // документа» переоткрывается той же
-                              // кнопкой в обход порога длины; уточняющий
-                              // вопрос документом не является.
-                              (message.chatToolId == 'create_document' &&
-                                  message.content.trim().isNotEmpty &&
-                                  !isCanvasClarification(message.content))))
+                      if (onOpenCanvas != null && canvasCandidate != null)
                         IconButton(
                           key: const ValueKey('canvas_open'),
                           visualDensity: VisualDensity.compact,
@@ -237,6 +282,32 @@ class MessageView extends StatelessWidget {
                           tooltip: 'В Canvas',
                           icon: const Icon(Icons.dashboard_rounded),
                           onPressed: onOpenCanvas,
+                        ),
+                      // L34: страховка распознавания запроса файла —
+                      // ответ уже написан, файл собирается из него
+                      // локально выбором формата, без модели.
+                      if (onMakeFile != null && canvasCandidate != null)
+                        TextButton.icon(
+                          key: const ValueKey('make_file_open'),
+                          style: TextButton.styleFrom(
+                            foregroundColor: p.muted,
+                            visualDensity: VisualDensity.compact,
+                            padding:
+                                const EdgeInsets.symmetric(horizontal: 6),
+                          ),
+                          icon: const Icon(Icons.note_add_rounded, size: 17),
+                          label: const Text('Сделать файлом'),
+                          onPressed: () async {
+                            final format =
+                                await showGeneratedFileFormatSheet(
+                              context,
+                              type: canvasCandidate!.type,
+                              language: canvasCandidate!.language,
+                            );
+                            if (format != null) {
+                              await onMakeFile!(format);
+                            }
+                          },
                         ),
                       _SpeakButton(message: message, p: p),
                       if (onRegenerate != null)
