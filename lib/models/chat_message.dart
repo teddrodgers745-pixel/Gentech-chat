@@ -107,6 +107,12 @@ class ChatMessage {
   String toolResult;
   String toolStatus;
 
+  /// Инструмент плюсика, которым создан этот ответ ('create_document'
+  /// и т.д.; '' — обычный ответ). Нужен после перезапуска: короткий
+  /// документ инструмента «Создание документа» должен переоткрываться
+  /// кнопкой «В Canvas» в обход порога длины обычных ответов.
+  String chatToolId;
+
   /// Ошибка генерации для отображения через ErrorPart/ErrorBubble:
   /// код [GenError.code] и сырые детали провайдера ('' — ошибки нет).
   /// Сообщение с ошибкой имеет пустой content и не отправляется модели.
@@ -131,6 +137,7 @@ class ChatMessage {
     this.toolArgs = '',
     this.toolResult = '',
     this.toolStatus = toolStatusDone,
+    this.chatToolId = '',
     this.errorCode = '',
     this.errorText = '',
     List<MessagePart>? parts,
@@ -150,6 +157,7 @@ class ChatMessage {
         'toolArgs': toolArgs,
         'toolResult': toolResult,
         'toolStatus': toolStatus,
+        if (chatToolId.isNotEmpty) 'chatToolId': chatToolId,
         'errorCode': errorCode,
         'errorText': errorText,
         'partSchemaVersion': partSchemaVersion,
@@ -170,6 +178,7 @@ class ChatMessage {
         toolArgs: (j['toolArgs'] as String?) ?? '',
         toolResult: (j['toolResult'] as String?) ?? '',
         toolStatus: (j['toolStatus'] as String?) ?? toolStatusDone,
+        chatToolId: (j['chatToolId'] as String?) ?? '',
         errorCode: (j['errorCode'] as String?) ?? '',
         errorText: (j['errorText'] as String?) ?? '',
         parts: _decodeParts(j['parts']),

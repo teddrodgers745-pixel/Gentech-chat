@@ -2205,7 +2205,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     setState(() => _attachments.clear());
     _atBottom = true;
     _userScrolledUp = false;
-    await _runCompletion(
+    final reply = await _runCompletion(
       chat,
       userApiContent: apiContent,
       // L24: провайдерский fetch нужен только ссылкам, которые не
@@ -2217,7 +2217,25 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       toolFetchUrls:
           tool?.id == 'link_summary' ? localPlan.providerFetchUrls : toolUrls,
       preliminaryUsage: preliminaryUsage,
+      chatToolId: tool?.id ?? '',
     );
+    // «Создание документа»: готовый документ сам открывается в
+    // Canvas по завершении именно этого запроса, даже короткий.
+    // Ушёл в другой чат или на другой экран, пока модель писала, —
+    // не дёргаем: под ответом останется кнопка «В Canvas».
+    // Ошибка/прерывание дают reply == null, уточняющий вопрос
+    // отсекает shouldAutoOpenCanvas по маркеру скрипта.
+    if (reply != null &&
+        shouldAutoOpenCanvas(
+          opensCanvas: tool?.opensCanvas ?? false,
+          success: true,
+          sameChat: mounted &&
+              store.current?.id == chat.id &&
+              (ModalRoute.of(context)?.isCurrent ?? true),
+          content: reply.content,
+        )) {
+      await _openCanvas(chat, reply);
+    }
   }
 
   /// Текущий тип-переопределение модели (null — «Авто»); пишется в снимок.
@@ -3930,15 +3948,21 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _runCompletion(
+  /// Возвращает ответ при успешном завершении (не ошибка, не
+  /// прерывание, не пустой) — вызывающий по нему решает, например,
+  /// авто-открытие Canvas для «Создания документа». Остальные
+  /// вызывающие результат игнорируют, как раньше.
+  Future<ChatMessage?> _runCompletion(
     Chat chat, {
     dynamic userApiContent,
     bool toolNeedsFetch = false,
     bool toolSuppressSearch = false,
     List<String> toolFetchUrls = const <String>[],
     Map<String, dynamic>? preliminaryUsage,
+    String chatToolId = '',
   }) async {
-    final reply = ChatMessage(id: newId(), role: 'assistant');
+    final reply =
+        ChatMessage(id: newId(), role: 'assistant', chatToolId: chatToolId);
     chat.messages.add(reply);
     setState(() => _streaming = true);
     store.touch(chat);
@@ -4161,9 +4185,13 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         reply.content.trim().isNotEmpty) {
       await _materializeResponseFiles(reply, cfg.model.trim());
     }
+    final success = err == null &&
+        !_chatService.wasCancelled &&
+        chat.messages.contains(reply) &&
+        reply.content.trim().isNotEmpty;
     if (!mounted) {
       await store.save();
-      return;
+      return success ? reply : null;
     }
     setState(() => _streaming = false);
     store.touch(chat);
@@ -4173,6 +4201,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         reply.content.trim().isNotEmpty) {
       ttsService.speakAuto(reply.id, reply.content);
     }
+    return success ? reply : null;
   }
 
   /// Прибавляет к суммарной стоимости чата только известную рублёвую
@@ -4481,7 +4510,14 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   /// того же сообщения даёт тот же документ с его версиями
   /// (CanvasStore.openOrCreate по паре чат+сообщение).
   Future<void> _openCanvas(Chat chat, ChatMessage message) async {
-    final candidate = canvasCandidateFor(message.content);
+    // Документ инструмента «Создание документа» открывается в обход
+    // порога длины (намерение явно, в том числе короткий документ и
+    // повторное открытие кнопкой); уточняющий вопрос вместо
+    // документа в Canvas не открывается никогда.
+    final toolDocument = message.chatToolId == 'create_document';
+    if (toolDocument && isCanvasClarification(message.content)) return;
+    final candidate =
+        canvasCandidateFor(message.content, force: toolDocument);
     if (candidate == null) return;
     final store = CanvasStore();
     final doc = await store.openOrCreate(

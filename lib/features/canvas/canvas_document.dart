@@ -129,7 +129,7 @@ String canvasTitleFor(CanvasDocType type, String language, String text,
 /// - один кодовый блок, занимающий почти весь ответ, — код/HTML;
 /// - сырой HTML-документ — HTML;
 /// - длинный текст от [kCanvasMinChars] — markdown целиком.
-CanvasCandidate? canvasCandidateFor(String content) {
+CanvasCandidate? canvasCandidateFor(String content, {bool force = false}) {
   final raw = content.trim();
   if (raw.isEmpty) return null;
 
@@ -184,7 +184,10 @@ CanvasCandidate? canvasCandidateFor(String content) {
         _looksLikeHtml(b.code);
     // HTML-документ открывается в Canvas независимо от размера:
     // даже короткая страница — это превью, а не абзац текста.
-    final bigEnough = isHtml ||
+    // force — документ создан инструментом «Создание документа»:
+    // намерение пользователя явно, пороги длины не действуют.
+    final bigEnough = force ||
+        isHtml ||
         b.chars >= kCanvasMinCodeChars ||
         '\n'.allMatches(b.code).length + 1 >= kCanvasMinCodeLines ||
         b.name.isNotEmpty;
@@ -214,7 +217,7 @@ CanvasCandidate? canvasCandidateFor(String content) {
     );
   }
 
-  if (raw.length >= kCanvasMinChars) {
+  if (force || raw.length >= kCanvasMinChars) {
     return CanvasCandidate(
       type: CanvasDocType.markdown,
       language: '',
@@ -223,6 +226,38 @@ CanvasCandidate? canvasCandidateFor(String content) {
     );
   }
   return null;
+}
+
+/// Уточняющий вопрос вместо документа: скрипт инструмента «Создание
+/// документа» велит модели в этом случае ответить одной строкой с
+/// маркером «УТОЧНЕНИЕ:». Маркер — надёжный признак: обычный
+/// документ так не начинается, а гадать по знаку вопроса в конце
+/// нельзя (письмо тоже может заканчиваться вопросом).
+bool isCanvasClarification(String content) {
+  final t = content
+      .trimLeft()
+      .replaceFirst(RegExp(r'^[#>\s*]+'), '')
+      .toLowerCase();
+  return t.startsWith('уточнение:');
+}
+
+/// Открывать ли Canvas автоматически по завершении генерации.
+/// Только ответ инструмента с [opensCanvas], только успешный
+/// (ошибка/прерывание/пустой ответ — нет), только пока пользователь
+/// в том же чате и на экране чата (ушёл в другой чат — под ответом
+/// останется кнопка «В Canvas», экран не дёргаем), и не уточняющий
+/// вопрос вместо документа. Вызывается один раз из отправки именно
+/// этого запроса: открытие истории и перезапуск сюда не попадают.
+bool shouldAutoOpenCanvas({
+  required bool opensCanvas,
+  required bool success,
+  required bool sameChat,
+  required String content,
+}) {
+  if (!opensCanvas || !success || !sameChat) return false;
+  if (content.trim().isEmpty) return false;
+  if (isCanvasClarification(content)) return false;
+  return canvasCandidateFor(content, force: true) != null;
 }
 
 /// Расширение файла экспорта по типу и языку.

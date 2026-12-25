@@ -221,7 +221,14 @@ class MessageView extends StatelessWidget {
                         },
                       ),
                       if (onOpenCanvas != null &&
-                          canvasCandidateFor(message.content) != null)
+                          (canvasCandidateFor(message.content) != null ||
+                              // Короткий документ инструмента «Создание
+                              // документа» переоткрывается той же
+                              // кнопкой в обход порога длины; уточняющий
+                              // вопрос документом не является.
+                              (message.chatToolId == 'create_document' &&
+                                  message.content.trim().isNotEmpty &&
+                                  !isCanvasClarification(message.content))))
                         IconButton(
                           key: const ValueKey('canvas_open'),
                           visualDensity: VisualDensity.compact,

@@ -467,7 +467,13 @@ class _TextChatInputState extends State<TextChatInput> {
       ),
       builder: (sheetContext) {
         return SafeArea(
-          child: ListView(
+          // Восемь инструментов на маленьком экране: шторка не выше
+          // 85% экрана, список прокручивается, а не уезжает за край.
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.sizeOf(sheetContext).height * 0.85,
+            ),
+            child: ListView(
             shrinkWrap: true,
             padding: const EdgeInsets.fromLTRB(8, 10, 8, 12),
             children: [
@@ -549,6 +555,7 @@ class _TextChatInputState extends State<TextChatInput> {
                   ),
                 ),
             ],
+            ),
           ),
         );
       },
