@@ -429,14 +429,14 @@ List<pw.Widget> _tocWidgets(
 /// Заголовок как блок: виджет сам записывает страницу фактической
 /// вёрстки и ставит закладку outline для внешних просмотрщиков.
 class _HeadingBlock extends pw.StatelessWidget {
-  final _PdfBuild build;
+  final _PdfBuild registry;
   final _PdfHeading heading;
   final pw.Widget child;
-  _HeadingBlock(this.build, this.heading, this.child);
+  _HeadingBlock(this.registry, this.heading, this.child);
 
   @override
   pw.Widget build(pw.Context context) {
-    build.headingPages[heading.id] = context.pageNumber;
+    registry.headingPages[heading.id] = context.pageNumber;
     return pw.Outline(
       name: 'canvas_h_${heading.id}',
       title: sanitizeForPdfFont(heading.text),
@@ -691,7 +691,6 @@ pw.Widget _headingWidget(_PdfBuild build, int level, String text) {
 }
 
 List<pw.Widget> _renderBlocks(_PdfBuild build, List<md.Node> nodes) {
-  final styles = build.styles;
   final out = <pw.Widget>[];
   for (final node in nodes) {
     out.addAll(_renderBlock(build, node));
@@ -829,7 +828,7 @@ List<pw.Widget> _list(_Styles styles, md.Element el, {required int depth}) {
   // Пункты отдельными блоками пагинации: список делится между
   // страницами по пунктам, а не уезжает целиком с белым хвостом.
   if (items.isNotEmpty) {
-    items.add(const pw.SizedBox(height: 4));
+    items.add(pw.SizedBox(height: 4));
   }
   return items;
 }
