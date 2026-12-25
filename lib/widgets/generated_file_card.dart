@@ -66,9 +66,21 @@ class _GeneratedFileCardState extends State<GeneratedFileCard> {
 
   GeneratedFileMeta get _meta => widget.message.generatedFile!;
 
+  /// Текст документа из самого ответа: по нему устаревание видно
+  /// синхронно при первом показе, без ожидания IO. Документ Canvas
+  /// с правками уточняет проверку асинхронно в [_checkStaleOnly].
+  String _candidateText() {
+    final candidate = canvasCandidateFor(
+      widget.message.content,
+      force: widget.message.chatToolId == 'create_document',
+    );
+    return candidate?.text ?? widget.message.content;
+  }
+
   @override
   void initState() {
     super.initState();
+    _stale = isGeneratedFileStale(_meta, _candidateText());
     _check();
   }
 
@@ -80,6 +92,7 @@ class _GeneratedFileCardState extends State<GeneratedFileCard> {
     // первом показе карточки.
     if (oldWidget.message.generatedFile?.sourceHash != _meta.sourceHash ||
         oldWidget.message.content != widget.message.content) {
+      _stale = isGeneratedFileStale(_meta, _candidateText());
       _check();
     } else {
       _checkStaleOnly();
@@ -104,13 +117,7 @@ class _GeneratedFileCardState extends State<GeneratedFileCard> {
     } catch (_) {
       currentText = null;
     }
-    if (currentText == null) {
-      final candidate = canvasCandidateFor(
-        widget.message.content,
-        force: widget.message.chatToolId == 'create_document',
-      );
-      currentText = candidate?.text ?? widget.message.content;
-    }
+    currentText ??= _candidateText();
     if (!mounted) return;
     final stale = isGeneratedFileStale(_meta, currentText);
     if (stale != _stale) {
