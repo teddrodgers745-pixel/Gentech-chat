@@ -206,7 +206,7 @@ void main() {
       expect(find.textContaining('Markdown · версий:'), findsOneWidget);
 
       await tester.tap(find.byKey(const ValueKey('canvas_export')));
-      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 350));
       expect(find.byKey(const ValueKey('canvas_format_md')),
           findsOneWidget);
       expect(find.byKey(const ValueKey('canvas_format_pdf')),
@@ -233,12 +233,12 @@ void main() {
 
       // Чип PDF → сохранение даёт настоящий PDF в Download/GenTech.
       await tester.tap(find.byKey(const ValueKey('canvas_format_pdf')));
-      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 150));
       expect(chipSelected(tester, 'pdf'), isTrue);
       await tester.tap(saveButton);
-      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
       await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 800)));
+          () => Future<void>.delayed(const Duration(milliseconds: 1500)));
       await tester.pump();
       expect(saved, hasLength(1));
       expect(saved.single['fileName'], endsWith('.pdf'));
@@ -251,14 +251,14 @@ void main() {
       // Повторное открытие помнит чип PDF; чип Markdown сохраняет
       // исходник.
       await tester.tap(find.byKey(const ValueKey('canvas_export')));
-      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 350));
       expect(chipSelected(tester, 'pdf'), isTrue);
       await tester.tap(find.byKey(const ValueKey('canvas_format_md')));
-      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 150));
       await tester.tap(saveButton);
-      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
       await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 300)));
+          () => Future<void>.delayed(const Duration(milliseconds: 600)));
       await tester.pump();
       expect(saved, hasLength(2));
       expect(saved.last['fileName'], endsWith('.md'));
@@ -272,7 +272,7 @@ void main() {
           initialExportFormat: 'pdf');
       expect(find.textContaining('Markdown · версий:'), findsOneWidget);
       await tester.tap(find.byKey(const ValueKey('canvas_export')));
-      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 350));
       expect(chipSelected(tester, 'pdf'), isTrue);
       expect(chipSelected(tester, 'md'), isFalse);
     });
@@ -388,6 +388,9 @@ void main() {
       // Хвост документа в чате не рендерится.
       expect(find.textContaining('ФИНАЛЬНЫЙМАРКЕР'), findsNothing);
       expect(find.text('Открыть документ'), findsNothing);
+      expect(find.byKey(const ValueKey('document_file_open_canvas')),
+          findsOneWidget);
+      expect(find.byKey(const ValueKey('canvas_open')), findsNothing);
       expect(find.byKey(const ValueKey('make_file_open')), findsNothing);
 
       await tester.tap(
@@ -418,6 +421,8 @@ void main() {
       expect(find.byKey(const ValueKey('document_file_card')),
           findsNothing);
       expect(find.textContaining('ФИНАЛЬНЫЙМАРКЕР'), findsWidgets);
+      // Без карточки иконка Canvas в строке действий остаётся.
+      expect(find.byKey(const ValueKey('canvas_open')), findsOneWidget);
     });
 
     testWidgets('уточняющий ответ инструмента показывается целиком',

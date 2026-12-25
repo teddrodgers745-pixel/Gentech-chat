@@ -4,10 +4,12 @@
 // двух (компактный блок документа + карточка файла). Заголовок,
 // начало текста, «Показать текст»/«Скрыть текст», внизу строка
 // файла: иконка, имя, формат, размер, страницы. Кнопок
-// «Открыть документ»/«Сохранить»/«Поделиться»/«Открыть в Canvas»
-// на карточке нет: тап по карточке открывает встроенный
-// просмотрщик, где сверху формат чипами и действия. Тапы по
-// «Показать текст» и «Пересобрать» просмотрщик не открывают.
+// «Открыть документ»/«Сохранить»/«Поделиться» на карточке нет:
+// тап по телу карточки открывает встроенный просмотрщик, где
+// сверху формат чипами и действия. Явная кнопка «Открыть в
+// Canvas» на карточке ведёт в редактор на правку (выбор Tedd).
+// Тапы по «Показать текст», «Открыть в Canvas» и «Пересобрать»
+// просмотрщик не открывают.
 // Устаревание и пересборка остаются на карточке: это состояние
 // файла, а не экспорт. Несобираемый формат (DOCX и т.п.) — та же
 // карточка с честной пометкой, тап открывает просмотрщик в
@@ -92,8 +94,11 @@ class DocumentFileCard extends StatefulWidget {
   /// Полный текст в чате по «Показать текст».
   final List<Widget> Function() expandedBuilder;
 
-  /// Тап по карточке — просмотрщик файла.
+  /// Тап по телу карточки — просмотрщик файла.
   final VoidCallback? onTapViewer;
+
+  /// Кнопка «Открыть в Canvas» на карточке — редактор на правку.
+  final VoidCallback? onOpenCanvas;
 
   /// Пересобрать файл из текущего документа при устаревании или
   /// пропавшем файле.
@@ -112,6 +117,7 @@ class DocumentFileCard extends StatefulWidget {
     required this.size,
     required this.expandedBuilder,
     this.onTapViewer,
+    this.onOpenCanvas,
     this.onRebuild,
     this.unavailableFormat,
   });
@@ -250,25 +256,41 @@ class _DocumentFileCardState extends State<DocumentFileCard> {
                     ),
                   ],
                   const SizedBox(height: 2),
-                  Align(
-                    alignment: Alignment.centerLeft,
-                    child: TextButton.icon(
-                      key: const ValueKey('compact_document_toggle'),
-                      style: TextButton.styleFrom(
-                        visualDensity: VisualDensity.compact,
-                        padding: const EdgeInsets.symmetric(horizontal: 6),
+                  Wrap(
+                    spacing: 4,
+                    children: [
+                      TextButton.icon(
+                        key: const ValueKey('compact_document_toggle'),
+                        style: TextButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                          padding:
+                              const EdgeInsets.symmetric(horizontal: 6),
+                        ),
+                        onPressed: () =>
+                            setState(() => _expanded = !_expanded),
+                        icon: Icon(
+                          _expanded
+                              ? Icons.expand_less_rounded
+                              : Icons.expand_more_rounded,
+                          size: 17,
+                        ),
+                        label: Text(
+                            _expanded ? 'Скрыть текст' : 'Показать текст'),
                       ),
-                      onPressed: () =>
-                          setState(() => _expanded = !_expanded),
-                      icon: Icon(
-                        _expanded
-                            ? Icons.expand_less_rounded
-                            : Icons.expand_more_rounded,
-                        size: 17,
-                      ),
-                      label:
-                          Text(_expanded ? 'Скрыть текст' : 'Показать текст'),
-                    ),
+                      if (widget.onOpenCanvas != null)
+                        TextButton.icon(
+                          key: const ValueKey('document_file_open_canvas'),
+                          style: TextButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                            padding:
+                                const EdgeInsets.symmetric(horizontal: 6),
+                          ),
+                          onPressed: widget.onOpenCanvas,
+                          icon: const Icon(Icons.dashboard_rounded,
+                              size: 17),
+                          label: const Text('Открыть в Canvas'),
+                        ),
+                    ],
                   ),
                   Divider(height: 14, color: p.divider),
                   if (meta != null)

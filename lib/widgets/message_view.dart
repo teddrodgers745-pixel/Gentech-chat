@@ -280,6 +280,7 @@ class MessageView extends StatelessWidget {
                         _contentWidgets(message.content),
                     onTapViewer: () =>
                         _openFileViewer(context, canvasCandidate),
+                    onOpenCanvas: onOpenCanvas,
                     onRebuild: onRebuildFile,
                     unavailableFormat: showUnavailableFormat
                         ? message.requestedFileFormat
@@ -295,6 +296,7 @@ class MessageView extends StatelessWidget {
                         context,
                         canvasCandidate ?? _fallbackCandidate(),
                       ),
+                      onOpenCanvas: onOpenCanvas,
                       onRebuild: onRebuildFile,
                     ),
                   if (showUnavailableFormat)
@@ -327,7 +329,15 @@ class MessageView extends StatelessWidget {
                           );
                         },
                       ),
-                      if (onOpenCanvas != null && canvasCandidate != null)
+                      // L36: у сообщений с карточкой документа/файла
+                      // иконка Canvas из строки уходит — на карточке
+                      // явная кнопка «Открыть в Canvas». У обычных
+                      // длинных ответов без карточки иконка остаётся
+                      // быстрым входом в редактор.
+                      if (onOpenCanvas != null &&
+                          canvasCandidate != null &&
+                          !compactDocument &&
+                          message.generatedFile == null)
                         IconButton(
                           key: const ValueKey('canvas_open'),
                           visualDensity: VisualDensity.compact,

@@ -415,9 +415,13 @@ void main() {
           findsNothing);
       expect(find.byKey(const ValueKey('generated_file_share')),
           findsNothing);
-      expect(find.byKey(const ValueKey('generated_file_open_canvas')),
-          findsNothing);
+      // На карточке явная «Открыть в Canvas» для правок (Tedd),
+      // «Открыть документ» нет, дубля-иконки в строке действий нет.
+      expect(find.byKey(const ValueKey('document_file_open_canvas')),
+          findsOneWidget);
+      expect(find.text('Открыть в Canvas'), findsOneWidget);
       expect(find.text('Открыть документ'), findsNothing);
+      expect(find.byKey(const ValueKey('canvas_open')), findsNothing);
       // С готовой карточкой «Сделать файлом» из строки действий уходит.
       expect(find.byKey(const ValueKey('make_file_open')), findsNothing);
       // Документ не меняли: ни устаревания, ни пересборки.

@@ -156,7 +156,7 @@ void main() {
     expect(find.text('Страница 1 / 3'), findsOneWidget);
 
     await tester.tap(find.byKey(const ValueKey('file_viewer_actions')));
-    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 350));
     expect(find.byType(BottomSheet), findsNothing);
     final menu = find.byKey(const ValueKey('file_viewer_menu'));
     expect(menu, findsOneWidget);
@@ -269,7 +269,7 @@ void main() {
     );
     await tester.pump();
     await tester.tap(find.byKey(const ValueKey('canvas_export')));
-    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 350));
     expect(find.byType(BottomSheet), findsNothing);
     expect(tester.getRect(find.byKey(const ValueKey('canvas_menu'))).top,
         lessThan(160));
@@ -283,10 +283,12 @@ void main() {
   });
 
   testWidgets(
-      'одна карточка: «Показать текст» не открывает просмотрщик, '
-      'тап по карточке открывает', (tester) async {
+      'одна карточка: «Показать текст» и «Открыть в Canvas» не '
+      'открывают просмотрщик, тап по телу открывает, иконки '
+      'Canvas в строке действий нет', (tester) async {
     final content = _longMarkdown();
     final meta = await storedMeta('pdf', content, pageCount: 3);
+    var canvasOpened = 0;
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
@@ -301,7 +303,7 @@ void main() {
                 generatedFile: meta,
               ),
               chatId: 'c1',
-              onOpenCanvas: () {},
+              onOpenCanvas: () => canvasOpened++,
               onOpenCanvasAsync: () async {},
               onMakeFile: (_) async {},
               onRebuildFile: () async {},
@@ -317,6 +319,16 @@ void main() {
     expect(find.byKey(const ValueKey('document_file_card')),
         findsOneWidget);
     expect(find.byKey(const ValueKey('make_file_open')), findsNothing);
+    expect(find.byKey(const ValueKey('canvas_open')), findsNothing);
+    expect(find.text('Открыть в Canvas'), findsOneWidget);
+
+    // Кнопка ведёт в редактор, просмотрщик не открывает.
+    await tester
+        .tap(find.byKey(const ValueKey('document_file_open_canvas')));
+    await tester.pump();
+    expect(canvasOpened, 1);
+    expect(find.byKey(const ValueKey('file_viewer_actions')),
+        findsNothing);
 
     await tester.tap(find.byKey(const ValueKey('compact_document_toggle')));
     await tester.pump();

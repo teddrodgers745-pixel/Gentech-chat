@@ -41,8 +41,11 @@ class GeneratedFileCard extends StatefulWidget {
   final ChatMessage message;
   final String chatId;
 
-  /// Тап по карточке — встроенный просмотрщик файла.
+  /// Тап по телу карточки — встроенный просмотрщик файла.
   final VoidCallback? onTap;
+
+  /// Кнопка «Открыть в Canvas» на карточке — редактор на правку.
+  final VoidCallback? onOpenCanvas;
 
   /// Пересобрать файл из текущего документа (кнопка при устаревании
   /// или пропавшем файле). null — кнопки пересборки нет.
@@ -53,6 +56,7 @@ class GeneratedFileCard extends StatefulWidget {
     required this.message,
     required this.chatId,
     this.onTap,
+    this.onOpenCanvas,
     this.onRebuild,
   });
 
@@ -215,20 +219,33 @@ class _GeneratedFileCardState extends State<GeneratedFileCard> {
               style: TextStyle(fontSize: 12.5, color: p.muted, height: 1.35),
             ),
           ],
-          if ((_stale || _missing) && widget.onRebuild != null)
-            Align(
-              alignment: Alignment.centerLeft,
-              child: TextButton.icon(
-                key: const ValueKey('generated_file_rebuild'),
-                style: TextButton.styleFrom(
-                  visualDensity: VisualDensity.compact,
-                  padding: const EdgeInsets.symmetric(horizontal: 6),
+          Wrap(
+            spacing: 4,
+            children: [
+              if (widget.onOpenCanvas != null)
+                TextButton.icon(
+                  key: const ValueKey('generated_file_open_canvas'),
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 6),
+                  ),
+                  onPressed: widget.onOpenCanvas,
+                  icon: const Icon(Icons.dashboard_rounded, size: 17),
+                  label: const Text('Открыть в Canvas'),
                 ),
-                onPressed: _busy ? null : _rebuild,
-                icon: const Icon(Icons.refresh_rounded, size: 17),
-                label: const Text('Пересобрать'),
-              ),
-            ),
+              if ((_stale || _missing) && widget.onRebuild != null)
+                TextButton.icon(
+                  key: const ValueKey('generated_file_rebuild'),
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 6),
+                  ),
+                  onPressed: _busy ? null : _rebuild,
+                  icon: const Icon(Icons.refresh_rounded, size: 17),
+                  label: const Text('Пересобрать'),
+                ),
+            ],
+          ),
             ],
             ),
           ),
