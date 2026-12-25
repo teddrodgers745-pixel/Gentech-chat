@@ -254,8 +254,7 @@ class MessageView extends StatelessWidget {
                 ..._partsWidgets(p),
                 if (compactDocument)
                   _CompactDocumentPreview(
-                    // compactDocument уже проверил candidate != null.
-                    candidate: canvasCandidate!,
+                    candidate: canvasCandidate,
                     p: p,
                     size: size,
                     onOpenCanvas: onOpenCanvas,

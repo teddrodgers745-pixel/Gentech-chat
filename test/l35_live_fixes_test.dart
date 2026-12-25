@@ -18,7 +18,6 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:gentech_chat/features/canvas/canvas_document.dart';
 import 'package:gentech_chat/features/canvas/canvas_screen.dart';
 import 'package:gentech_chat/features/canvas/canvas_store.dart';
-import 'package:gentech_chat/features/canvas/generated_file_service.dart';
 import 'package:gentech_chat/models/chat_message.dart';
 import 'package:gentech_chat/models/generated_file.dart';
 import 'package:gentech_chat/widgets/generated_file_card.dart';
