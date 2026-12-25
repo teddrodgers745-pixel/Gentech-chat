@@ -247,8 +247,8 @@ class MessageView extends StatelessWidget {
                   UnavailableFormatCard(
                     requestedFormat: message.requestedFileFormat,
                     availableFormats: availableGeneratedFormats(
-                      canvasCandidate!.type,
-                      canvasCandidate!.language,
+                      canvasCandidate.type,
+                      canvasCandidate.language,
                     ),
                     onMakeFormat: onMakeFile,
                   ),
@@ -301,8 +301,8 @@ class MessageView extends StatelessWidget {
                             final format =
                                 await showGeneratedFileFormatSheet(
                               context,
-                              type: canvasCandidate!.type,
-                              language: canvasCandidate!.language,
+                              type: canvasCandidate.type,
+                              language: canvasCandidate.language,
                             );
                             if (format != null) {
                               await onMakeFile!(format);
