@@ -31,7 +31,19 @@ import 'canvas_store.dart';
 /// и «Сохранить» без названий форматов в подписях. Действия
 /// работают с выбранным чипом. HTML в PDF не предлагаем: PDF из
 /// исходника — не рендер страницы, честнее только .html.
-/// Подпись формата в шапке и в листе выбора.
+List<String> canvasExportFormats(CanvasDocType type, String language) {
+  return switch (type) {
+    CanvasDocType.markdown => const <String>['md', 'pdf', 'txt'],
+    CanvasDocType.html => const <String>['html', 'txt'],
+    CanvasDocType.code => <String>[
+        canvasExportExtension(type, language),
+        'pdf',
+        'txt',
+      ].toSet().toList(),
+  };
+}
+
+/// Подпись формата на чипе листа экспорта.
 String canvasExportFormatLabel(
   String format,
   CanvasDocType type,
