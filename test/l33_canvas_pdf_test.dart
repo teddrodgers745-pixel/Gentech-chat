@@ -125,12 +125,16 @@ void main() {
       // настоящий, его прочитает и наш импорт PDF из #968.
       expect(raw, contains('NotoSerif'));
       expect(raw, contains('ToUnicode'));
-      // Метаданные: заголовок кириллицей в UTF-16BE hex.
-      final titleHex = 'CRISPR сегодня'
-          .runes
-          .map((r) => r.toRadixString(16).padLeft(4, '0').toUpperCase())
-          .join();
-      expect(raw.toUpperCase(), contains(titleHex));
+      // Метаданные: заголовок кириллицей литеральными байтами
+      // UTF-16BE с BOM внутри /Title(...), не hex-строкой.
+      final titleUtf16 = String.fromCharCodes([
+        0xFE, 0xFF,
+        for (final unit in 'CRISPR сегодня'.codeUnits) ...[
+          unit >> 8,
+          unit & 0xFF,
+        ],
+      ]);
+      expect(raw, contains(titleUtf16));
       expect(raw, contains('GenTech Chat'));
     });
 
