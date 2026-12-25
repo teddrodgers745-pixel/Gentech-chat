@@ -204,7 +204,8 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
 
     // Кнопка нового чата активна.
-    final newChatBtn = find.byTooltip('Новый чат');
+    final newChatBtn = find.ancestor(
+        of: find.byTooltip('Новый чат'), matching: find.byType(IconButton));
     expect(newChatBtn, findsOneWidget);
     expect(tester.widget<IconButton>(newChatBtn).onPressed, isNotNull);
 
