@@ -44,7 +44,7 @@ class _FakePdfRenderer implements PdfPageRenderer {
   const _FakePdfRenderer({this.pages = 3, this.fail = false});
 
   static final Uint8List _png = base64Decode(
-      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=');
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGP4DwQACfsD/fteaysAAAAASUVORK5CYII=');
 
   @override
   Future<int> pageCount(String path) async {

@@ -341,7 +341,7 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
             ? _meta!.pageCount
             : null);
     final parts = <String>[
-      generatedFileFormatLabel(_format),
+      generatedFileFormatLabel(_data?.format ?? _format),
       if (size != null) generatedFileSizeLabel(size),
       if (pages != null) generatedFilePagesLabel(pages),
     ];
@@ -474,7 +474,7 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
       }
       return const Center(child: CircularProgressIndicator(strokeWidth: 2));
     }
-    switch (_format) {
+    switch (data.format) {
       case 'pdf':
         final path = _pdfPath;
         if (path == null) {
@@ -506,7 +506,7 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
       default:
         // Текст и код: моноширинно, с выделением; код подсвечен.
         final text = _previewText(data);
-        if (_source.type == CanvasDocType.code && _format != 'txt') {
+        if (_source.type == CanvasDocType.code && data.format != 'txt') {
           final base = p.isDark ? atomOneDarkTheme : githubTheme;
           final theme = Map<String, TextStyle>.from(base);
           theme['root'] = (base['root'] ?? const TextStyle())
@@ -792,6 +792,17 @@ class _PdfPagesViewState extends State<_PdfPagesView> {
                                 width: _pageWidth,
                                 fit: BoxFit.fitWidth,
                                 gaplessPlayback: true,
+                                errorBuilder: (context, error, stack) =>
+                                    Container(
+                                  height: _pageWidth * 1.414,
+                                  alignment: Alignment.center,
+                                  color: p.card,
+                                  child: Text(
+                                    'Страница ${page + 1} не '
+                                    'отрисовалась.',
+                                    style: TextStyle(color: p.muted),
+                                  ),
+                                ),
                               ),
                             ),
                           );
