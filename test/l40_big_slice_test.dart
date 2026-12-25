@@ -270,10 +270,9 @@ void main() {
           '3 0 obj << /Type /Annot /Subtype /Link /Rect [50 700 200 720] '
           '/A << /S /URI /URI (https://doi.org/10.1/abc) >> >> endobj\n'
           '4 0 obj << /Type /Annot /Subtype /Link /Rect [50 600 200 620] '
-          '/Dest (canvas_h_1) >> endobj\n'
-          '5 0 obj << /Dests << /canvas_h_1 [2 0 R /XYZ 0 842 0] >> >> endobj\n'
-          '6 0 obj << /Names << /Dests << (canvas_h_1) [2 0 R /XYZ 0 842 0] '
-          '>> >> >> endobj\n');
+          '/A << /S /GoTo /D (canvas_h_1) >> >> endobj\n'
+          '5 0 obj << /Dests << /Names [(canvas_h_1) '
+          '<< /D [2 0 R /XYZ 0 842 0] >>] >> >> endobj\n');
       final links = parsePdfLinkAnnotations(Uint8List.fromList(pdf));
       expect(links, hasLength(2));
       expect(links.first.uri, 'https://doi.org/10.1/abc');

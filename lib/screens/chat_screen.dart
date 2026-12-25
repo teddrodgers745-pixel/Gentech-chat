@@ -1720,6 +1720,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
           setState(() => _userScrolledUp = true);
         }
         _pokeScrollButton();
+        // Палец вниз — листают вверх по истории к началу:
+        // показать стрелку вверх по центру сверху.
+        _pokeScrollUpButton();
       case ScrollDirection.reverse:
         if (_userScrolledUp &&
             _scroll.hasClients &&
@@ -1728,8 +1731,6 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
           setState(() => _userScrolledUp = false);
         }
         _pokeScrollButton();
-        // Листают вверх (к началу): показать стрелку вверх сверху.
-        _pokeScrollUpButton();
       case ScrollDirection.idle:
         break;
     }

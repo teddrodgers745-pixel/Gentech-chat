@@ -282,7 +282,7 @@ Future<Uint8List> buildCanvasPdf({
     final blocks = <pw.Widget>[];
     if (type == CanvasDocType.code) {
       blocks.add(_headingWidget(build, 1, fullTitle));
-      blocks.add(_codeBlock(styles, text));
+      blocks.addAll(_codeChunks(styles, text));
     } else {
       final nodes = md.Document(
         extensionSet: md.ExtensionSet.gitHubFlavored,
@@ -644,17 +644,24 @@ List<pw.Widget> _assembleBlocks(List<pw.Widget> blocks) {
         i += 2;
         continue;
       }
-      // Заголовок перед списком/таблицей/кодом: склеиваем со
-      // следующим блоком; огромный блок разрешаем делить, иначе
-      // он не влезет ни на одну страницу.
-      out.add(_HeadingKeep(pw.Inseparable(
-        canSpan: true,
-        child: pw.Column(
-          crossAxisAlignment: pw.CrossAxisAlignment.start,
-          children: [b, next],
-        ),
-      )));
-      i += 2;
+      // Заголовок перед пунктом списка или куском кода:
+      // склеиваем с первым таким блоком (он влезает на
+      // страницу). Перед таблицей/цитатой не склеиваем:
+      // Inseparable вокруг огромного делимого блока вешает
+      // MultiPage (TooManyPages), а таблица и так делится
+      // по строкам от верха страницы.
+      if (next is _CodeChunkBlock || next is pw.Padding) {
+        out.add(_HeadingKeep(pw.Inseparable(
+          child: pw.Column(
+            crossAxisAlignment: pw.CrossAxisAlignment.start,
+            children: [b, next],
+          ),
+        )));
+        i += 2;
+      } else {
+        out.add(b);
+        i++;
+      }
       continue;
     }
     if (b is _ParagraphBlock) {
@@ -762,7 +769,7 @@ List<pw.Widget> _renderBlock(_PdfBuild build, md.Node node) {
         ),
       ];
     case 'pre':
-      return [_codeBlock(styles, el.textContent)];
+      return _codeChunks(styles, el.textContent);
     case 'table':
       final table = _table(styles, el);
       return table == null ? const [] : [table];
@@ -842,7 +849,16 @@ List<pw.Widget> _list(_Styles styles, md.Element el, {required int depth}) {
   return items;
 }
 
-pw.Widget _codeBlock(_Styles styles, String code) {
+/// Один кусок кода отдельным блоком пагинации: заголовок
+/// склеивается с первым куском, остальные делятся свободно.
+class _CodeChunkBlock extends pw.StatelessWidget {
+  final pw.Widget child;
+  _CodeChunkBlock(this.child);
+  @override
+  pw.Widget build(pw.Context context) => child;
+}
+
+List<pw.Widget> _codeChunks(_Styles styles, String code) {
   final lines = <String>[];
   for (final raw in code.replaceAll('\r\n', '\n').split('\n')) {
     var line = sanitizeForPdfFont(raw).replaceAll('\t', '    ');
@@ -866,7 +882,7 @@ pw.Widget _codeBlock(_Styles styles, String code) {
     final end = start + chunkLines > lines.length
         ? lines.length
         : start + chunkLines;
-    chunks.add(
+    chunks.add(_CodeChunkBlock(
       pw.Container(
         width: double.infinity,
         margin: pw.EdgeInsets.only(bottom: end == lines.length ? 9 : 2),
@@ -886,13 +902,10 @@ pw.Widget _codeBlock(_Styles styles, String code) {
           ],
         ),
       ),
-    );
+    ));
   }
-  if (chunks.isEmpty) return pw.SizedBox();
-  return pw.Column(
-    crossAxisAlignment: pw.CrossAxisAlignment.start,
-    children: chunks,
-  );
+  if (chunks.isEmpty) return [pw.SizedBox()];
+  return chunks;
 }
 
 pw.Widget? _table(_Styles styles, md.Element el) {

@@ -116,7 +116,8 @@ List<PdfLinkAnnotation> parsePdfLinkAnnotations(Uint8List bytes) {
   // Именованные назначения: (имя) [страница 0 R /XYZ ...] и
   // /имя [страница 0 R ...] в словарях Dests/Names.
   final namedDestPage = <String, int>{};
-  for (final m in RegExp(r'\(([^)]+)\)\s*\[\s*(\d+)\s+0\s+R')
+  for (final m in RegExp(
+          r'\(([^)]+)\)\s*(?:<<\s*/D\s*)?\[\s*(\d+)\s+0\s+R')
       .allMatches(raw)) {
     final page = pageIndexById[int.parse(m.group(2)!)];
     if (page != null) namedDestPage[m.group(1)!] = page;
@@ -150,11 +151,14 @@ List<PdfLinkAnnotation> parsePdfLinkAnnotations(Uint8List bytes) {
       if (uriMatch != null) {
         uri = _pdfString(uriMatch.group(1)!);
       } else {
+        // Пакет pdf пишет действие /A << /S /GoTo /D (имя) >>,
+        // другие генераторы — /Dest (имя), /Dest /имя или
+        // /Dest [страница 0 R ...].
         final destName =
-            RegExp(r'/Dest\s*(?:\(([^)]+)\)|/([A-Za-z0-9_\-]+))')
+            RegExp(r'/(?:Dest|D)\s*(?:\(([^)]+)\)|/([A-Za-z0-9_\-]+))')
                 .firstMatch(annot);
         final destRef =
-            RegExp(r'/Dest\s*\[\s*(\d+)\s+0\s+R').firstMatch(annot);
+            RegExp(r'/(?:Dest|D)\s*\[\s*(\d+)\s+0\s+R').firstMatch(annot);
         if (destRef != null) {
           destPage = pageIndexById[int.parse(destRef.group(1)!)];
         } else if (destName != null) {
