@@ -223,9 +223,11 @@ void main() {
     const zoomCenter = Offset(400, 300);
     // События TestGesture по умолчанию несут timeStamp=zero и
     // не продвигаются pump (урок J5): двойной тап задаётся
-    // явными метками, между up первого и down второго 120 мс.
+    // явными метками от первого down: down base, up +40,
+    // второй down +160, up +200 — внутри окна распознавателя.
     Future<void> doubleTapAt(int baseMs) async {
-      final gesture = await tester.startGesture(zoomCenter);
+      final gesture = await tester.startGesture(zoomCenter,
+          timeStamp: Duration(milliseconds: baseMs));
       await gesture.up(timeStamp: Duration(milliseconds: baseMs + 40));
       await tester.pump(const Duration(milliseconds: 100));
       await gesture.down(zoomCenter,
