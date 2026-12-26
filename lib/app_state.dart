@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'core/auth/polza_auth_service.dart';
+import 'core/models/learned_reasoning.dart';
 import 'core/auth/routerai_auth_service.dart';
 import 'core/catalog/provider_catalog_service.dart';
 import 'core/search/search_strategy.dart';
@@ -530,6 +531,13 @@ class AppSettings extends ChangeNotifier {
   /// допустимый уровень.
   final Map<String, String> reasoningByModel = <String, String>{};
 
+  /// L43: уровни мышления, названные самим провайдером в ошибке
+  /// reasoning_effort (RouterAI каталогом значений не отдаёт).
+  /// Ключ — learnedReasoningKey(baseUrl, model), значение — список
+  /// в исходном порядке провайдера. Переживает перезапуск.
+  final Map<String, List<String>> learnedReasoningLevels =
+      <String, List<String>>{};
+
   /// Сортировка провайдеров Polza в теле запроса (provider.sort):
   /// 'price' (по умолчанию — самый дешёвый), 'latency', 'throughput'.
   /// Конкретный провайдер не закрепляется; автоматический автороутинг
@@ -601,6 +609,26 @@ class AppSettings extends ChangeNotifier {
         // Битый JSON — оставляем пустую карту.
       }
     }
+    final rawLearned = p.getString('learnedReasoningLevels');
+    if (rawLearned != null && rawLearned.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(rawLearned);
+        if (decoded is Map) {
+          learnedReasoningLevels.clear();
+          decoded.forEach((k, v) {
+            if (v is List) {
+              final levels = <String>[
+                for (final e in v)
+                  if (e is String && e.trim().isNotEmpty) e.trim(),
+              ];
+              if (levels.isNotEmpty) {
+                learnedReasoningLevels[k.toString()] = levels;
+              }
+            }
+          });
+        }
+      } catch (_) {}
+    }
     // Сортировка провайдеров: только документированные значения.
     final rawSort = (p.getString('providerSort') ?? 'price').trim().toLowerCase();
     providerSort =
@@ -635,6 +663,8 @@ class AppSettings extends ChangeNotifier {
     await p.setBool('isProviderSearchSupported', providerSearchSupported);
     await p.setString('reasoningLevel', reasoningLevel);
     await p.setString('reasoningByModel', jsonEncode(reasoningByModel));
+    await p.setString(
+        'learnedReasoningLevels', jsonEncode(learnedReasoningLevels));
     await p.setString('providerSort', providerSort);
     await p.setBool('advancedMode', advancedMode);
     await p.setBool('mcpEnabled', mcpEnabled);
@@ -810,6 +840,23 @@ class AppSettings extends ChangeNotifier {
   }
 
   /// Сохранённый пользователем уровень для конкретной модели, либо null.
+  /// Запомненные уровни провайдера для модели (пусто — не учились).
+  List<String> learnedLevelsFor(String baseUrl, String model) =>
+      learnedReasoningLevels[learnedReasoningKey(baseUrl, model)] ??
+      const <String>[];
+
+  /// Запоминает список уровней из ошибки провайдера навсегда.
+  void rememberReasoningLevels(
+      String baseUrl, String model, List<String> levels) {
+    if (levels.isEmpty) return;
+    final key = learnedReasoningKey(baseUrl, model);
+    final prev = learnedReasoningLevels[key];
+    if (prev != null && prev.join(',') == levels.join(',')) return;
+    learnedReasoningLevels[key] = List<String>.of(levels);
+    _persist();
+    notifyListeners();
+  }
+
   String? reasoningForModel(String modelId) {
     final key = modelId.trim();
     if (key.isEmpty) return null;

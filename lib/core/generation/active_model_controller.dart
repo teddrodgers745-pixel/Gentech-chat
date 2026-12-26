@@ -14,6 +14,7 @@ import '../models/model_info.dart';
 import '../models/model_presets.dart';
 import '../models/param_spec.dart';
 import '../models/reasoning_capability.dart';
+import '../models/learned_reasoning.dart';
 import '../providers/heuristic_rules.dart';
 import 'curated_parameter_catalog.dart';
 import 'generation_capability_resolver.dart';
@@ -1310,6 +1311,23 @@ class ActiveModelController extends ChangeNotifier {
         reasoningSource = 'тумблер RouterAI (supported_parameters)';
       }
     }
+    // L43: запомненные уровни из ошибки провайдера (RouterAI):
+    // настоящие уровни вместо тумблера, «По умолчанию» вместо
+    // честного «Выкл», если none провайдер не поддерживает.
+    var learnedLevels = const <String>[];
+    if (isText && entry != null && reasoningToggle) {
+      final baseUrl = effectiveConfig().baseUrl;
+      learnedLevels = settings.learnedLevelsFor(baseUrl, modelId);
+      if (learnedLevels.isNotEmpty) {
+        reasoningToggle = false;
+        reasoningLevels = learnedReasoningUiLevels(learnedLevels);
+        reasoningDefault = nearestSupportedEffort(
+                ReasoningToggle.onEffort, learnedLevels) ??
+            reasoningLevels.first;
+        reasoningNoneAllowed = learnedLevels.contains('none');
+        reasoningSource = 'уровни из ошибки провайдера (запомнены)';
+      }
+    }
     if (token != _resolveToken) return;
 
     // Vision только из каталога.
@@ -1334,11 +1352,18 @@ class ActiveModelController extends ChangeNotifier {
     // _resolveReasoningLevel вернул бы '' и блок не ушёл бы вовсе.
     final resolvedReasoningLevel = reasoningToggle
         ? ReasoningToggle.effortForSaved(savedReasoning)
-        : _resolveReasoningLevel(
-            levels: reasoningLevels,
-            saved: savedReasoning,
-            defaultEffort: reasoningDefault,
-          );
+        : learnedLevels.isNotEmpty
+            ? _resolveLearnedLevel(
+                saved: savedReasoning,
+                learned: learnedLevels,
+                uiLevels: reasoningLevels,
+                defaultEffort: reasoningDefault,
+              )
+            : _resolveReasoningLevel(
+                levels: reasoningLevels,
+                saved: savedReasoning,
+                defaultEffort: reasoningDefault,
+              );
 
     // Синхронизируем дефолты выбранных медиа-параметров для активной модели.
     // Смена модели (modelChanged) — жёсткий сброс на дефолты новой модели,
@@ -1519,6 +1544,25 @@ class ActiveModelController extends ChangeNotifier {
     // GenerationRequest.reasoningEffort уходит null — ключ "reasoning"
     // в тело POST /v1/chat/completions не добавляется.
     settings.applyReasoningLevel(resolvedReasoningLevel);
+  }
+
+  /// L43: сохранённый выбор для запомненной модели: точное
+  /// совпадение — как есть; medium тумблера — ближайший уровень
+  /// сверху (high при low/high/max); none без поддержки — 'default'
+  /// (параметр не шлётся); выбора нет — дефолт включённого тумблера.
+  static String _resolveLearnedLevel({
+    required String? saved,
+    required List<String> learned,
+    required List<String> uiLevels,
+    required String defaultEffort,
+  }) {
+    final s = (saved ?? '').trim().toLowerCase();
+    if (s.isEmpty) return defaultEffort;
+    if (uiLevels.contains(s)) return s;
+    if (s == 'none' || s == 'off') {
+      return uiLevels.contains('default') ? 'default' : defaultEffort;
+    }
+    return nearestSupportedEffort(s, learned) ?? defaultEffort;
   }
 
   /// Параметры генерации из записи каталога подключения

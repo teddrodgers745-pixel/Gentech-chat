@@ -548,6 +548,20 @@ class FriendlyError {
   /// исключения/HTML/стектрейсы не показываются.
   static String sanitizeProviderReason(String raw) {
     if (raw.trim().isEmpty) return '';
+    // L43: сырой список ReasoningEffort с угловыми скобками
+    // пользователю не показываем — человеческая суть с уровнями.
+    if (raw.contains('reasoning_effort') &&
+        raw.contains('supported values')) {
+      final levels = <String>[
+        for (final m
+            in RegExp(r'ReasoningEffort\.([A-Za-z]+)').allMatches(raw))
+          m.group(1)!.toLowerCase(),
+      ];
+      return levels.isEmpty
+          ? 'модель не приняла уровень мышления'
+          : 'модель не приняла уровень мышления, поддерживаются: '
+              '${levels.join(', ')}';
+    }
     var s = sanitizeForDiagnostic(raw);
     if (s.isEmpty) return '';
     final lower = s.toLowerCase();

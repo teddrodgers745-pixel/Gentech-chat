@@ -207,6 +207,8 @@ class _TextChatInputState extends State<TextChatInput> {
         return 'Off';
       case 'none':
         return 'None';
+      case 'default':
+        return 'По умолчанию';
       case 'low':
         return 'Low';
       case 'medium':

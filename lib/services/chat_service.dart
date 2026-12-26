@@ -17,6 +17,7 @@ import '../core/generation/artifact_materializer.dart';
 import '../core/generation/search_capability_resolver.dart';
 // ignore: unused_import
 import '../core/models/message_part.dart';
+import '../core/models/learned_reasoning.dart';
 import '../core/models/model_id_normalizer.dart';
 import '../core/models/model_info.dart' show Modality;
 import '../core/models/tool_media.dart';
@@ -130,12 +131,18 @@ class ChatServiceException implements Exception, CodedHttpException {
   /// L10-friendly-errors: санитизированная диагностика (без секретов).
   final String diagnostic;
 
+  /// L43: сырой текст ошибки провайдера для машинного разбора
+  /// (уровни reasoning_effort из ошибки RouterAI). Пользователю
+  /// не показывается.
+  final String providerMessage;
+
   ChatServiceException(
     this.message, {
     this.statusCode,
     this.url = '',
     this.tokenPrefix = '',
     this.diagnostic = '',
+    this.providerMessage = '',
   });
 
   @override
@@ -1054,7 +1061,7 @@ class ChatService {
     final effort = (reasoningEffort ?? '').trim().toLowerCase();
     final mandatory = _reasoningMandatoryFor(model);
 
-    if (effort.isEmpty || effort == 'off') {
+    if (effort.isEmpty || effort == 'off' || effort == 'default') {
       if (mandatory) {
         return _mandatoryDefaultPayload(baseUrl, model);
       }
@@ -1404,6 +1411,19 @@ class ChatService {
     // исполняется, и `rethrow` отдаёт ошибку потребителю только ПОСЛЕ
     // завершения `await logout()` — пользователь видит карточку AuthError
     // (401) при уже закрытой сессии.
+    // L43: запомненные уровни RouterAI применяются сразу, без
+    // заведомо падающего запроса: medium при low/high/max уходит
+    // как high, none без поддержки — параметр не шлётся.
+    var effectiveEffort = reasoningEffort;
+    if (_isRouterAi(baseUrl)) {
+      final learned = settings.learnedLevelsFor(baseUrl, model);
+      final wanted = (reasoningEffort ?? '').trim().toLowerCase();
+      if (learned.isNotEmpty && wanted.isNotEmpty &&
+          !learned.contains(wanted)) {
+        effectiveEffort = nearestSupportedEffort(wanted, learned) ?? '';
+      }
+    }
+    var yieldedAny = false;
     try {
       await for (final chunk in _roundOnce(
         baseUrl: baseUrl,
@@ -1412,7 +1432,7 @@ class ChatService {
         history: history,
         stream: stream,
         temperature: temperature,
-        reasoningEffort: reasoningEffort,
+        reasoningEffort: effectiveEffort,
         tools: tools,
         toolNeedsFetch: toolNeedsFetch,
         toolSuppressSearch: toolSuppressSearch,
@@ -1423,18 +1443,59 @@ class ChatService {
         webSearchSupportedOverride: webSearchSupportedOverride,
         holder: holder,
       )) {
+        yieldedAny = true;
         yield chunk;
       }
     } on ChatServiceException catch (e) {
-      // A2-2: 401-logout закрывает ТОЛЬКО ту сессию, чей ключ РЕАЛЬНО
-      // ушёл в запрос. Ключ запроса (без префикса Bearer) сравнивается
-      // с токенами обеих OAuth-сессий; ключ из пресета/настроек,
-      // не совпадающий ни с одной сессией, сессии не закрывает.
-      // Раньше logout шёл по адресу запроса (_isRouterAi/_isPolza):
-      // закрывалась НЕ ТА сессия — например Polza-токен, тихо
-      // подставленный в RouterAI-запрос, разлогинивал RouterAI.
-      // Токен из сессии всегда попадает в запрос в неизменном виде,
-      // поэтому сравнение строк точно определяет «виновную» сессию.
+      // L43: ошибка reasoning_effort RouterAI (ответ 200 с error
+      // или HTTP-ошибка с тем же текстом) учит приложение уровням
+      // модели и повторяет запрос один раз ближайшим уровнем.
+      // Пользователь ошибки не видит при успешном повторе.
+      final raw = e.providerMessage.isNotEmpty
+          ? e.providerMessage
+          : '${e.message} ${e.diagnostic}';
+      final learned = _isRouterAi(baseUrl) && !yieldedAny && !_wasCancelled
+          ? parseSupportedReasoningEfforts(raw)
+          : const <String>[];
+      if (learned.isNotEmpty) {
+        settings.rememberReasoningLevels(baseUrl, model, learned);
+        final wanted =
+            (effectiveEffort ?? reasoningEffort ?? '').trim().toLowerCase();
+        final retryEffort = nearestSupportedEffort(wanted, learned) ?? '';
+        try {
+          await for (final chunk in _roundOnce(
+            baseUrl: baseUrl,
+            apiKey: apiKey,
+            model: model,
+            history: history,
+            stream: stream,
+            temperature: temperature,
+            reasoningEffort: retryEffort,
+            tools: tools,
+            toolNeedsFetch: toolNeedsFetch,
+            toolSuppressSearch: toolSuppressSearch,
+            toolFetchUrls: toolFetchUrls,
+            searchEnabledOverride: searchEnabledOverride,
+            searchModeOverride: searchModeOverride,
+            searchToolModelOverride: searchToolModelOverride,
+            webSearchSupportedOverride: webSearchSupportedOverride,
+            holder: holder,
+          )) {
+            yield chunk;
+          }
+          return;
+        } on ChatServiceException catch (retryError) {
+          // Повтор не удался: человеческая ошибка, сырой текст
+          // провайдера с угловыми скобками не показываем.
+          throw ChatServiceException(
+            'Модель не приняла уровень мышления '
+            '(${learned.join(', ')}). Повторите запрос.',
+            statusCode: retryError.statusCode,
+            diagnostic: retryError.diagnostic,
+            providerMessage: retryError.providerMessage,
+          );
+        }
+      }
       if (e.statusCode == 401 && !_wasCancelled) {
         final usedKey = apiKey
             .trim()
@@ -1442,19 +1503,14 @@ class ChatService {
         final routerToken = routerAiAuth.accessToken.trim();
         final polzaToken = polzaAuth.accessToken.trim();
         if (usedKey.isNotEmpty && usedKey == routerToken) {
-          debugPrint('[auth] 401: в запросе ушёл ключ RouterAI-сессии — '
-              'logout, нужен повторный вход');
           try {
             await routerAiAuth.logout();
           } catch (_) {}
         } else if (usedKey.isNotEmpty && usedKey == polzaToken) {
-          debugPrint('[auth] 401: в запросе ушёл ключ Polza-сессии — '
-              'logout, нужен повторный вход');
           try {
             await polzaAuth.logout();
           } catch (_) {}
         }
-        // Иначе: ключ — ручной (пресет/настройки), OAuth-сессии не трогаем.
       }
       rethrow;
     }
@@ -1813,6 +1869,7 @@ class ChatService {
           url: '$base/chat/completions',
           tokenPrefix: FriendlyError.maskSecret(cleanKey),
           diagnostic: friendly.diagnostic,
+          providerMessage: body,
         );
       }
 
@@ -1840,6 +1897,7 @@ class ChatService {
             statusCode: resp.statusCode,
             url: '$base/chat/completions',
             diagnostic: friendly.diagnostic,
+            providerMessage: _extractError(body),
           );
         }
         String content = '';
@@ -1955,10 +2013,7 @@ class ChatService {
             final reason = (msg is String && msg.trim().isNotEmpty)
                 ? msg.trim()
                 : jsonEncode(rawError);
-            providerStreamError = FriendlyError.fromProviderMessage(
-              reason,
-              prefix: 'Ошибка провайдера',
-            ).userMessage;
+            providerStreamError = reason;
             break;
           }
           // L19-routerai-chat-cost: id генерации из чанков стрима как
@@ -2046,7 +2101,13 @@ class ChatService {
       // вместо «молча штатного» пустого ответа.
       final streamError = providerStreamError;
       if (streamError != null) {
-        throw ChatServiceException(streamError);
+        throw ChatServiceException(
+          FriendlyError.fromProviderMessage(
+            streamError,
+            prefix: 'Ошибка провайдера',
+          ).userMessage,
+          providerMessage: streamError,
+        );
       }
       // R-MEDIA-1-chat-image: материализация картинок delta.images
       // после [DONE]/finish_reason — markdown-часть доходит до чата

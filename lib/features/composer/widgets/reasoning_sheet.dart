@@ -64,6 +64,8 @@ class _ReasoningSheetState extends State<_ReasoningSheet> {
         return 'Off';
       case 'none':
         return 'None';
+      case 'default':
+        return 'По умолчанию';
       case 'min':
         return 'Min';
       case 'minimal':
@@ -93,6 +95,9 @@ class _ReasoningSheetState extends State<_ReasoningSheet> {
         return 'Размышления выключены';
       case 'none':
         return 'Размышления выключены (none)';
+      case 'default':
+        return 'Уровень не отправляется, модель работает на своём '
+            'умолчании (выключение провайдер не поддерживает)';
       case 'low':
         return 'Небольшое размышление перед ответом';
       case 'medium':
