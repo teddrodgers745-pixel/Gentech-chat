@@ -4103,16 +4103,16 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   Future<void> _postProcessDocumentReply(
     Chat chat,
     ChatMessage reply,
-    TextRequestContext context,
+    TextRequestContext ctx,
   ) async {
-    if (context.requestedFileFormat.isNotEmpty) {
+    if (ctx.requestedFileFormat.isNotEmpty) {
       await _maybeGenerateRequestedFile(
         chat,
         reply,
-        context.requestedFileFormat,
+        ctx.requestedFileFormat,
       );
     }
-    final tool = _chatToolById(context.chatToolId);
+    final tool = _chatToolById(ctx.chatToolId);
     if (shouldAutoOpenCanvas(
       opensCanvas: tool?.opensCanvas ?? false,
       success: true,
