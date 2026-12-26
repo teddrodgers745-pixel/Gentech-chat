@@ -809,7 +809,7 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
           initialPage: _initialPage,
           onPageChanged: _saveResumePage,
           links: _links,
-          highlights: _searchHits,
+          highlights: _searchOpen ? _searchHits : const <PdfSearchHit>[],
           currentHighlight: _searchHitIndex,
         );
       }
@@ -835,12 +835,12 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
           initialPage: _initialPage,
           onPageChanged: _saveResumePage,
           links: _links,
-          highlights: _searchHits,
+          highlights: _searchOpen ? _searchHits : const <PdfSearchHit>[],
           currentHighlight: _searchHitIndex,
         );
       case 'html':
         return CanvasHtmlPreview(
-          key: ValueKey('file_viewer_html_${data.bytes.length}'),
+          key: ValueKey('file_viewer_html_${_previewHash ?? data.bytes.length}'),
           html: _previewText(data),
         );
       case 'md':
@@ -895,12 +895,24 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
 
   /// Текст именно показанного файла (при устаревании — прежней
   /// версии), а не текущего документа.
+  GeneratedFileData? _previewTextData;
+  String? _previewTextCache;
+
   String _previewText(GeneratedFileData data) {
-    try {
-      return utf8.decode(data.bytes);
-    } catch (_) {
-      return _source.text;
+    if (identical(_previewTextData, data) && _previewTextCache != null) {
+      return _previewTextCache!;
     }
+    String text;
+    try {
+      text = utf8.decode(data.bytes);
+    } catch (_) {
+      // L47-аудит: битые байты не подменяем текущим текстом
+      // документа — это был бы чужой текст под видом файла.
+      text = 'Не удалось прочитать текст этого файла.';
+    }
+    _previewTextData = data;
+    _previewTextCache = text;
+    return text;
   }
 
   Widget _errorPanel(Palette p, String text) {
@@ -1016,7 +1028,7 @@ class _PdfPagesViewState extends State<PdfPagesView>
       <String, Future<Uint8List>>{};
   final Map<int, Uint8List> _lastBytes = <int, Uint8List>{};
   final Map<int, double> _heights = <int, double>{};
-  late final Future<int> _pageCount;
+  late Future<int> _pageCount;
   int _currentPage = 1;
   double _pageWidth = 360;
   Size _viewport = Size.zero;
@@ -1091,9 +1103,19 @@ class _PdfPagesViewState extends State<PdfPagesView>
       });
     }
     if (oldWidget.path != widget.path) {
+      // L47-аудит: число страниц, масштаб и позиция — от нового
+      // документа, а не от прежнего (пересборка после правки).
+      _pageCount = widget.renderer.pageCount(widget.path);
       _cache.clear();
       _lastBytes.clear();
       _heights.clear();
+      _scale = 1;
+      _renderScale = 1;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        if (_vScroll.hasClients) _vScroll.jumpTo(0);
+        if (_hScroll.hasClients) _hScroll.jumpTo(0);
+      });
       _currentPage = widget.initialPage < 1 ? 1 : widget.initialPage;
       _initialJumpDone = false;
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -1152,7 +1174,12 @@ class _PdfPagesViewState extends State<PdfPagesView>
 
   /// L40: лента миниатюр страниц снизу, тап — переход.
   Future<void> showThumbnails() async {
-    final count = await _pageCount;
+    int count;
+    try {
+      count = await _pageCount;
+    } catch (_) {
+      return;
+    }
     if (!mounted || count <= 0) return;
     final p = widget.palette;
     final chosen = await showModalBottomSheet<int>(
@@ -1204,10 +1231,16 @@ class _PdfPagesViewState extends State<PdfPagesView>
                             clipBehavior: Clip.antiAlias,
                             child: FutureBuilder<Uint8List>(
                               future: _pageBytes(i, 220),
-                              builder: (_, snap) => snap.data == null
+                              builder: (_, snap) => snap.hasError
                                   ? const Center(
-                                      child: CircularProgressIndicator(
-                                          strokeWidth: 2))
+                                      child: Icon(
+                                          Icons.broken_image_rounded,
+                                          size: 20))
+                                  : snap.data == null
+                                      ? const Center(
+                                          child:
+                                              CircularProgressIndicator(
+                                                  strokeWidth: 2))
                                   : Image.memory(snap.data!,
                                       fit: BoxFit.cover,
                                       gaplessPlayback: true),
@@ -1308,10 +1341,26 @@ class _PdfPagesViewState extends State<PdfPagesView>
   }
 
   Future<Uint8List> _pageBytes(int page, int width) {
-    return _cache.putIfAbsent(
-      '$page@$width',
-      () => widget.renderer.renderPage(widget.path, page, width),
-    );
+    final key = '$page@$width';
+    final hit = _cache.remove(key);
+    if (hit != null) {
+      _cache[key] = hit;
+      return hit;
+    }
+    // L47-аудит: LRU-потолок кэша рендера и ошибки не кэшируются
+    // навсегда — упавшая страница перерендерится при показе.
+    late final Future<Uint8List> future;
+    future = widget.renderer
+        .renderPage(widget.path, page, width)
+        .then((bytes) => bytes, onError: (Object e) {
+      if (identical(_cache[key], future)) _cache.remove(key);
+      throw e;
+    });
+    _cache[key] = future;
+    while (_cache.length > 24) {
+      _cache.remove(_cache.keys.first);
+    }
+    return future;
   }
 
   /// Размер PNG из заголовка IHDR: высота страницы для индикатора
@@ -1724,7 +1773,9 @@ class _PdfPagesViewState extends State<PdfPagesView>
                 Positioned(
                   right: 16,
                   bottom: 16,
-                  child: GestureDetector(
+                  child: IgnorePointer(
+                    ignoring: !_indicatorVisible,
+                    child: GestureDetector(
                     onTap: showThumbnails,
                     child: AnimatedOpacity(
                       key: const ValueKey('file_viewer_page_indicator'),
@@ -1743,6 +1794,7 @@ class _PdfPagesViewState extends State<PdfPagesView>
                               fontSize: 11.5, color: Colors.white),
                         ),
                       ),
+                    ),
                     ),
                   ),
                 ),
