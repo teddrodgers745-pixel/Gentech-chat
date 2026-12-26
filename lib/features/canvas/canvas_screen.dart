@@ -1122,14 +1122,21 @@ class _CanvasScreenState extends State<CanvasScreen> {
         return;
       }
     }
+    // Один добавленный блок — обычный одиночный фрагмент, а не
+    // мультиформат с разделителями: человек нажал один абзац.
+    final singleBlock =
+        _fragments.length == 1 ? _fragments.first : null;
     final request = CanvasEditRequest(
       instruction: instruction,
       type: _doc.type,
       language: _doc.language,
       title: _doc.title,
       documentText: baseText,
-      fragment: _fragments.isEmpty ? fragment : null,
-      fragments: List<CanvasFragment>.of(_fragments),
+      fragment: singleBlock?.text ??
+          (_fragments.isEmpty ? fragment : null),
+      fragments: singleBlock != null
+          ? const <CanvasFragment>[]
+          : List<CanvasFragment>.of(_fragments),
     );
     setState(() => _busy = true);
     CanvasEditOutcome outcome;
@@ -1168,8 +1175,9 @@ class _CanvasScreenState extends State<CanvasScreen> {
       request: request,
       outcome: outcome,
       baseText: baseText,
-      fragmentStart: hasFragment ? sel.start : null,
-      fragmentEnd: hasFragment ? sel.end : null,
+      fragmentStart: singleBlock?.start ??
+          (hasFragment ? sel.start : null),
+      fragmentEnd: singleBlock?.end ?? (hasFragment ? sel.end : null),
     );
   }
 

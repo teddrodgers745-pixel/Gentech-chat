@@ -382,10 +382,9 @@ void main() {
           find.byKey(const ValueKey('canvas_instruction')), 'жёстче');
       await tester.tap(find.byKey(const ValueKey('canvas_model_button')));
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('canvas_accept')));
-      await tester.pumpAndSettle();
       expect(env.doc.text, isNot(contains('ЗАМЕНА МОДЕЛИ')));
-      expect(find.textContaining('не совпадает'), findsWidgets);
+      expect(find.textContaining('выделите участки заново'),
+          findsWidgets);
     });
 
     testWidgets('ошибка модели документ не трогает', (tester) async {
