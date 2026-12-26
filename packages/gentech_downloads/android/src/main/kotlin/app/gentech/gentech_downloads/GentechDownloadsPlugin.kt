@@ -16,10 +16,6 @@ import android.graphics.Color
 import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
-import android.print.PageRange
-import android.print.PrintAttributes
-import android.print.PrintDocumentAdapter
-import android.print.PrintDocumentInfo
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -278,16 +274,15 @@ class GentechDownloadsPlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
     // L42: печать HTML в настоящий PDF локальным WebView.
     //
     // Решение Tedd: HTML от модели не вырезать, а дать перевод в PDF
-    // одним кликом с сохранением дизайна. Печать идёт через
-    // PrintDocumentAdapter WebView напрямую в файл (без системного
-    // диалога печати): A4, поля задаёт печатный CSS документа
-    // (нормализация на Dart-стороне), здесь minMargins = NO_MARGINS,
-    // чтобы адаптер не добавлял вторые поля поверх CSS.
+    // одним кликом с сохранением дизайна. Без системного диалога
+    // печати: WebView рендерится в PdfDocument страницами A4
+    // (почему не PrintDocumentAdapter — см. startPrint). Поля
+    // задаёт нормализация CSS на Dart-стороне.
     // Изоляция та же, что у превью Canvas: JavaScript выключен,
     // внешние загрузки (http/https/file/content) режутся в
     // shouldInterceptRequest, доступа к файлам устройства нет.
-    // Ссылки в готовом PDF кликабельны настолько, насколько это
-    // делает Chromium-адаптер печати; отдельно мы их не рисуем.
+    // Ссылки в готовом PDF не кликабельны: это постраничный
+    // рендер, а не печатный адаптер Chromium.
     // Одно задание за раз: WebView печатает одно задание, очередь
     // честно ждёт, а не плодит параллельные WebView.
     // -----------------------------------------------------------------
@@ -423,145 +418,83 @@ class GentechDownloadsPlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
         }
     }
 
+    // Рендер HTML в PDF постранично через PdfDocument.
+    //
+    // Прямой вызов PrintDocumentAdapter из приложения невозможен:
+    // конструкторы LayoutResultCallback/WriteResultCallback
+    // package-private, колбэки создаёт только фреймворк внутри
+    // системного диалога печати (проверено сборкой #1033, ошибка
+    // компиляции Kotlin). Системный диалог Tedd не нужен — нужен
+    // один клик. Поэтому WebView раскладывается на ширину A4 и
+    // рисуется в PdfDocument страницами: дизайн (обложка, таблицы,
+    // SVG, цвета) сохраняется как на экране. Честная цена: ссылки
+    // в таком PDF не кликабельны и текстового слоя может не быть —
+    // это рендер страницы, а не печатный адаптер Chromium.
     private fun startPrint(
         view: WebView?,
         job: HtmlPrintJob,
         fail: (String?) -> Unit,
         succeed: (ByteArray, Int?) -> Unit,
     ) {
-        val ctx: Context? = activity ?: context
-        if (view == null || ctx == null) {
+        if (view == null) {
             fail("Нет WebView для печати")
             return
         }
         try {
-            val adapter = view.createPrintDocumentAdapter(
-                job.title.ifBlank { "document" },
+            // CSS-ширина A4 — 794px (210мм при 96dpi); физические
+            // пиксели WebView масштабируются плотностью экрана,
+            // иначе вьюпорт уже документа и вёрстка уезжает.
+            // Страница PDF — 595x842 pt.
+            val density = view.context.resources.displayMetrics.density
+            val widthPx = (794 * density).toInt().coerceAtLeast(794)
+            val pageHeightPx = (1123 * density).toInt().coerceAtLeast(1123)
+            view.measure(
+                android.view.View.MeasureSpec.makeMeasureSpec(
+                    widthPx,
+                    android.view.View.MeasureSpec.EXACTLY,
+                ),
+                android.view.View.MeasureSpec.makeMeasureSpec(
+                    0,
+                    android.view.View.MeasureSpec.UNSPECIFIED,
+                ),
             )
-            val attrs = PrintAttributes.Builder()
-                .setMediaSize(PrintAttributes.MediaSize.ISO_A4)
-                .setMinMargins(PrintAttributes.Margins.NO_MARGINS)
-                .setColorMode(PrintAttributes.COLOR_MODE_COLOR)
-                .setResolution(
-                    PrintAttributes.Resolution("gentech", "300 dpi", 300, 300),
-                )
-                .build()
-            adapter.onLayout(
-                null,
-                attrs,
-                null,
-                object : PrintDocumentAdapter.LayoutResultCallback() {
-                    override fun onLayoutFinished(
-                        info: PrintDocumentInfo,
-                        changed: Boolean,
-                    ) {
-                        writePrint(adapter, ctx, fail, succeed)
-                    }
-
-                    override fun onLayoutFailed(error: CharSequence?) {
-                        fail(error?.toString())
-                    }
-
-                    override fun onLayoutCancelled() {
-                        fail("Печать отменена")
-                    }
-                },
-                null,
-            )
-        } catch (e: Exception) {
-            fail(e.message)
-        }
-    }
-
-    private fun writePrint(
-        adapter: PrintDocumentAdapter,
-        ctx: Context,
-        fail: (String?) -> Unit,
-        succeed: (ByteArray, Int?) -> Unit,
-    ) {
-        var fd: ParcelFileDescriptor? = null
-        var temp: File? = null
-        try {
-            temp = File.createTempFile("gentech-html-", ".pdf", ctx.cacheDir)
-            fd = ParcelFileDescriptor.open(
-                temp,
-                ParcelFileDescriptor.MODE_WRITE_ONLY or
-                    ParcelFileDescriptor.MODE_CREATE or
-                    ParcelFileDescriptor.MODE_TRUNCATE,
-            )
-            val outFile = temp
-            val outFd = fd
-            adapter.onWrite(
-                arrayOf(PageRange.ALL_PAGES),
-                outFd,
-                null,
-                object : PrintDocumentAdapter.WriteResultCallback() {
-                    override fun onWriteFinished(pages: Array<out PageRange>) {
-                        try {
-                            outFd.close()
-                            val bytes = outFile.readBytes()
-                            if (bytes.isEmpty()) {
-                                fail("Печать HTML дала пустой PDF")
-                                return
-                            }
-                            var pageCount: Int? = null
-                            try {
-                                ParcelFileDescriptor.open(
-                                    outFile,
-                                    ParcelFileDescriptor.MODE_READ_ONLY,
-                                ).use { readFd ->
-                                    PdfRenderer(readFd).use { renderer ->
-                                        pageCount = renderer.pageCount
-                                    }
-                                }
-                            } catch (_: Exception) {
-                                pageCount = null
-                            }
-                            succeed(bytes, pageCount)
-                        } catch (e: Exception) {
-                            fail(e.message)
-                        } finally {
-                            try {
-                                outFile.delete()
-                            } catch (_: Exception) {
-                            }
-                        }
-                    }
-
-                    override fun onWriteFailed(error: CharSequence?) {
-                        try {
-                            outFd.close()
-                        } catch (_: Exception) {
-                        }
-                        try {
-                            outFile.delete()
-                        } catch (_: Exception) {
-                        }
-                        fail(error?.toString())
-                    }
-
-                    override fun onWriteCancelled() {
-                        try {
-                            outFd.close()
-                        } catch (_: Exception) {
-                        }
-                        try {
-                            outFile.delete()
-                        } catch (_: Exception) {
-                        }
-                        fail("Печать отменена")
-                    }
-                },
-            )
-        } catch (e: Exception) {
-            try {
-                fd?.close()
-            } catch (_: Exception) {
+            val contentHeight = view.measuredHeight
+            if (contentHeight <= 0) {
+                fail("HTML не дал содержимого для печати")
+                return
             }
+            view.layout(0, 0, widthPx, contentHeight)
+            val pageCount =
+                (contentHeight + pageHeightPx - 1) / pageHeightPx
+            val document = android.graphics.pdf.PdfDocument()
             try {
-                temp?.delete()
-            } catch (_: Exception) {
+                val scale = 595f / widthPx
+                for (page in 0 until pageCount) {
+                    val info = android.graphics.pdf.PdfDocument.PageInfo
+                        .Builder(595, 842, page + 1)
+                        .create()
+                    val pdfPage = document.startPage(info)
+                    val canvas = pdfPage.canvas
+                    canvas.drawColor(Color.WHITE)
+                    canvas.save()
+                    canvas.scale(scale, scale)
+                    canvas.translate(0f, (-page * pageHeightPx).toFloat())
+                    view.draw(canvas)
+                    canvas.restore()
+                    document.finishPage(pdfPage)
+                }
+                val out = java.io.ByteArrayOutputStream()
+                document.writeTo(out)
+                val bytes = out.toByteArray()
+                if (bytes.isEmpty()) {
+                    fail("Печать HTML дала пустой PDF")
+                } else {
+                    succeed(bytes, pageCount)
+                }
+            } finally {
+                document.close()
             }
+        } catch (e: Exception) {
             fail(e.message)
         }
     }

@@ -12,7 +12,9 @@
 /// Контрольный документ Tedd несёт двойные поля: @page margin 18мм
 /// плюс .document padding 20мм и width 210мм — при печати это даёт
 /// узкую колонку посреди листа. Нормализуем только печатный слой
-/// инъекцией стиля в конец head: поля страницы 12мм, обёртка
+/// инъекцией стиля в конец head (без @media print: копия
+/// живёт только ради PDF-рендера, экранный WebView должен
+/// видеть нормализацию): поля страницы 12мм, обёртка
 /// документа во всю ширину печатной области без своей тени и
 /// отступов, цвета фона печатаются как задумано. Сам HTML-файл
 /// пользователя не меняется: нормализация живёт только в копии,
@@ -20,9 +22,9 @@
 String prepareHtmlForPdfPrint(String html) {
   const style = '<style id="gentech-print-normalize">'
       '@page { size: A4; margin: 12mm; }'
-      '@media print {'
       'html, body { width: auto !important; max-width: none !important;'
-      ' margin: 0 !important; padding: 0 !important;'
+      ' margin: 0 !important; padding: 12mm !important;'
+      ' box-sizing: border-box !important;'
       ' background: #ffffff !important; }'
       '.document, .page, .sheet { width: auto !important;'
       ' max-width: none !important; margin: 0 !important;'
@@ -30,7 +32,6 @@ String prepareHtmlForPdfPrint(String html) {
       '.cover { min-height: auto !important; }'
       '* { -webkit-print-color-adjust: exact !important;'
       ' print-color-adjust: exact !important; }'
-      '}'
       '</style>';
   final headClose = RegExp(r'</head\s*>', caseSensitive: false)
       .firstMatch(html);
