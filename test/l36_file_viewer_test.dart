@@ -147,6 +147,14 @@ void main() {
     const downloads = MethodChannel('app.gentech/downloads');
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(downloads, (call) async {
+      // L46: разбор ссылок PDFBox — не сохранение.
+      if (call.method == 'pdfInspect') {
+        return <String, dynamic>{
+          'links': <dynamic>[],
+          'hits': <dynamic>[],
+          'hasText': true,
+        };
+      }
       final args = call.arguments as Map<dynamic, dynamic>;
       saved.add(args);
       return <String, dynamic>{

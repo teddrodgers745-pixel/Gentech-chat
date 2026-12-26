@@ -336,18 +336,23 @@ class _CanvasScreenState extends State<CanvasScreen> {
         fontsLoader: _pdfFonts,
         htmlPdfPrinter: widget.htmlPdfPrinter,
       );
+      // Файл в папку приложения и карточку обновляем, когда есть
+      // кому отдать метаданные (чат). Без колбэка превью всё
+      // равно показывается, а лишний IO не вешает экран.
       GeneratedFileMeta? meta;
-      try {
-        meta = await storeGeneratedFileData(
-          messageId: _doc.messageId,
-          sourceText: _controller.text,
-          data: data,
-        );
-      } catch (_) {
-        meta = null;
+      if (widget.onMetaChanged != null) {
+        try {
+          meta = await storeGeneratedFileData(
+            messageId: _doc.messageId,
+            sourceText: _controller.text,
+            data: data,
+          );
+        } catch (_) {
+          meta = null;
+        }
       }
       String? path;
-      if (data.format == 'pdf') {
+      if (data.format == 'pdf' && widget.onMetaChanged != null) {
         path = meta != null &&
                 meta.localPath.isNotEmpty &&
                 await File(meta.localPath).exists()

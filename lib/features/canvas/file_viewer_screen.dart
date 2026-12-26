@@ -443,7 +443,7 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
         final inspected = widget.pdfInspectLoader != null
             ? await widget.pdfInspectLoader!(path, q)
             : await GentechDownloads.pdfInspect(path: path, query: q);
-        if (inspected != null) {
+        if (inspected != null && inspected.containsKey('hits')) {
           hits = pdfSearchHitsFromInspect(inspected['hits']);
           hasText = inspected['hasText'] != false;
           final links = pdfLinksFromInspect(inspected['links']);

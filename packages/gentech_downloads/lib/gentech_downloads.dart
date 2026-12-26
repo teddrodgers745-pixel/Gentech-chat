@@ -97,10 +97,12 @@ class GentechDownloads {
     required String path,
     String? query,
   }) {
+    // Без Future.timeout: нативный разбор в фоновом потоке,
+    // а таймер в fake-async тестах вешал pumpAndSettle.
     return _channel.invokeMapMethod<String, dynamic>(
       'pdfInspect',
       <String, dynamic>{'path': path, 'query': query},
-    ).timeout(const Duration(seconds: 60));
+    );
   }
 
   static Future<Uint8List> pdfRenderPage({

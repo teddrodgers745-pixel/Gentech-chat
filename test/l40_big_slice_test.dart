@@ -350,7 +350,9 @@ void main() {
     await tester.enterText(
         find.byKey(const ValueKey('file_viewer_search_field')), 'ген');
     await tester.testTextInput.receiveAction(TextInputAction.search);
-    await tester.pump();
+    // L46: поиск сначала спрашивает нативный разбор PDFBox по
+    // каналу — ответ реальный async, ждём через runAsync.
+    await _pumpUntilFound(tester, find.textContaining('Найдено: 3'));
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.textContaining('Найдено: 3'), findsOneWidget);
     expect(find.text('2 / 3'), findsOneWidget);

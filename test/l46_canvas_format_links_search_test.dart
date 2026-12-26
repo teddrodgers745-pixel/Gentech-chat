@@ -228,6 +228,11 @@ void main() {
       await _pumpUntilFound(
           tester, find.byKey(const ValueKey('canvas_preview')));
       expect(find.byKey(const ValueKey('canvas_preview')), findsOneWidget);
+      for (var i = 0; i < 60 && metas.last.format != 'md'; i++) {
+        await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 50)));
+        await tester.pump();
+      }
       expect(metas.last.format, 'md');
     });
 
@@ -252,6 +257,11 @@ void main() {
       expect(metas.last.format, 'pdf');
 
       await chooseFormat(tester, 'html');
+      for (var i = 0; i < 60 && metas.last.format != 'html'; i++) {
+        await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 50)));
+        await tester.pump();
+      }
       await tester.pump(const Duration(milliseconds: 300));
       expect(find.byKey(const ValueKey('file_viewer_pdf_page_0')),
           findsNothing,
@@ -263,7 +273,9 @@ void main() {
   group('L46-VIEWER: подсветка поиска и ссылки PDFBox', () {
     testWidgets('совпадения подсвечены, листание по совпадениям',
         (tester) async {
-      final tmp = await Directory.systemTemp.createTemp('l46v_');
+      // Реальный IO в fake-async зоне testWidgets зависает.
+      final tmp = (await tester
+          .runAsync(() => Directory.systemTemp.createTemp('l46v_')))!;
       addTearDown(() {
         if (tmp.existsSync()) tmp.deleteSync(recursive: true);
       });

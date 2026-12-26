@@ -13,6 +13,7 @@
 
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -232,6 +233,21 @@ void main() {
       const channel = MethodChannel('app.gentech/downloads');
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(channel, (call) async {
+        // L46: выбор PDF в Canvas сразу конвертирует печатным
+        // движком и разбирает ссылки.
+        if (call.method == 'htmlToPdf') {
+          return <String, dynamic>{
+            'bytes': Uint8List.fromList('%PDF-1.4 fake'.codeUnits),
+            'pageCount': 1,
+          };
+        }
+        if (call.method == 'pdfInspect') {
+          return <String, dynamic>{
+            'links': <dynamic>[],
+            'hits': <dynamic>[],
+            'hasText': true,
+          };
+        }
         expect(call.method, 'saveToDownloads');
         final args = call.arguments as Map<dynamic, dynamic>;
         expect(args['fileName'], 'CRISPR.pdf');
