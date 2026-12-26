@@ -795,89 +795,21 @@ class _CanvasScreenState extends State<CanvasScreen> {
       .toList();
 
   /// Компактный редактор одного блока снизу: текст, «Отмена» и
-  /// «Сохранить». Возвращает новый текст или null при отмене.
+  /// «Сохранить», кнопки всегда на экране. Возвращает новый
+  /// текст или null при отмене.
   Future<({String text, bool fragment})?> _editTextSheet({
     required String initial,
     String? note,
-  }) async {
-    final p = settings.palette;
-    final controller = TextEditingController(text: initial);
-    final result = await showModalBottomSheet<({String text, bool fragment})>(
+  }) {
+    return showModalBottomSheet<({String text, bool fragment})>(
       context: context,
       isScrollControlled: true,
-      backgroundColor: p.surface,
+      backgroundColor: settings.palette.surface,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
-      builder: (ctx) {
-        final bottom = MediaQuery.viewInsetsOf(ctx).bottom +
-            MediaQuery.viewPaddingOf(ctx).bottom;
-        return Padding(
-          padding: EdgeInsets.fromLTRB(16, 14, 16, 14 + bottom),
-          child: ConstrainedBox(
-            constraints: BoxConstraints(
-                maxHeight: MediaQuery.sizeOf(ctx).height * 0.7),
-            child: SingleChildScrollView(
-              child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              TextField(
-                key: const ValueKey('canvas_block_sheet_field'),
-                controller: controller,
-                autofocus: true,
-                maxLines: 10,
-                minLines: 3,
-                style: fontStyle(settings.bodyFont,
-                    size: 15, color: p.text, height: 1.45),
-                decoration: const InputDecoration(
-                  border: InputBorder.none,
-                  hintText: 'Текст',
-                ),
-              ),
-              if (note != null)
-                Padding(
-                  padding: const EdgeInsets.only(top: 4),
-                  child: Text(note,
-                      style: TextStyle(fontSize: 12, color: p.muted)),
-                ),
-              const SizedBox(height: 8),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.end,
-                children: [
-                  TextButton(
-                    key: const ValueKey('canvas_block_sheet_fragment'),
-                    onPressed: () => Navigator.of(ctx).pop(
-                        (text: controller.text, fragment: true)),
-                    child: const Text('В фрагменты'),
-                  ),
-                  const Spacer(),
-                  TextButton(
-                    key: const ValueKey('canvas_block_sheet_cancel'),
-                    onPressed: () => Navigator.of(ctx).pop(),
-                    child: const Text('Отмена'),
-                  ),
-                  const SizedBox(width: 8),
-                  FilledButton(
-                    key: const ValueKey('canvas_block_sheet_save'),
-                    onPressed: () => Navigator.of(ctx)
-                        .pop((text: controller.text, fragment: false)),
-                    child: const Text('Сохранить'),
-                  ),
-                ],
-              ),
-            ],
-              ),
-            ),
-          ),
-        );
-      },
+      builder: (ctx) => _BlockEditSheet(initial: initial, note: note),
     );
-    // Лист ещё анимируется наружу и перестраивает поле:
-    // освобождать контроллер сразу нельзя.
-    Future<void>.delayed(
-        const Duration(milliseconds: 500), controller.dispose);
-    return result;
   }
 
   /// Применить новый текст документа: версия + пересборка PDF
@@ -1836,6 +1768,94 @@ Uri? htmlPreviewExternalUri(String raw) {
 /// baseUrl не задаётся — доступа к файлам устройства у страницы нет.
 /// Граница честная: inline-JS выполняется (мини-приложения работают),
 /// но сети и файлов у него нет.
+/// Лист редактора блока: поле занимает доступную высоту, кнопки
+/// закреплены снизу и не уезжают за экран за длинным абзацем.
+class _BlockEditSheet extends StatefulWidget {
+  final String initial;
+  final String? note;
+
+  const _BlockEditSheet({required this.initial, this.note});
+
+  @override
+  State<_BlockEditSheet> createState() => _BlockEditSheetState();
+}
+
+class _BlockEditSheetState extends State<_BlockEditSheet> {
+  late final TextEditingController _controller =
+      TextEditingController(text: widget.initial);
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = settings.palette;
+    final media = MediaQuery.of(context);
+    return Padding(
+      padding: EdgeInsets.fromLTRB(
+          16, 14, 16, 14 + media.viewInsets.bottom),
+      child: SizedBox(
+        height: media.size.height * 0.55,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: TextField(
+                key: const ValueKey('canvas_block_sheet_field'),
+                controller: _controller,
+                autofocus: true,
+                expands: true,
+                maxLines: null,
+                minLines: null,
+                textAlignVertical: TextAlignVertical.top,
+                style: fontStyle(settings.bodyFont,
+                    size: 15, color: p.text, height: 1.45),
+                decoration: const InputDecoration(
+                  border: InputBorder.none,
+                  hintText: 'Текст',
+                ),
+              ),
+            ),
+            if (widget.note != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Text(widget.note!,
+                    style: TextStyle(fontSize: 12, color: p.muted)),
+              ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                TextButton(
+                  key: const ValueKey('canvas_block_sheet_fragment'),
+                  onPressed: () => Navigator.of(context)
+                      .pop((text: _controller.text, fragment: true)),
+                  child: const Text('В фрагменты'),
+                ),
+                const Spacer(),
+                TextButton(
+                  key: const ValueKey('canvas_block_sheet_cancel'),
+                  onPressed: () => Navigator.of(context).pop(),
+                  child: const Text('Отмена'),
+                ),
+                const SizedBox(width: 8),
+                FilledButton(
+                  key: const ValueKey('canvas_block_sheet_save'),
+                  onPressed: () => Navigator.of(context)
+                      .pop((text: _controller.text, fragment: false)),
+                  child: const Text('Сохранить'),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class CanvasHtmlPreview extends StatefulWidget {
   final String html;
 

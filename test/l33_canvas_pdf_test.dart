@@ -324,7 +324,18 @@ void main() {
       expect(find.text('Текст'), findsOneWidget);
       // Выбор PDF возвращает в основное меню с названием PDF.
       await tester.tap(find.byKey(const ValueKey('canvas_format_pdf')));
-      await tester.pumpAndSettle();
+      // Конвертация асинхронна (печать/файл), индикатор загрузки
+      // не даёт pumpAndSettle завершиться.
+      for (var i = 0; i < 40; i++) {
+        await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 50)));
+        await tester.pump(const Duration(milliseconds: 100));
+        if (find.byKey(const ValueKey('canvas_format_row'))
+            .evaluate()
+            .isNotEmpty) {
+          break;
+        }
+      }
       expect(find.byKey(const ValueKey('canvas_format_row')),
           findsOneWidget);
       expect(find.text('PDF'), findsOneWidget);
