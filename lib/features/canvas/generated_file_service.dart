@@ -89,8 +89,9 @@ class GeneratedFileData {
   });
 }
 
-/// L42: печать HTML в PDF локальным WebView плагина. Инъекция для
-/// тестов: фейковый принтер даёт байты без Android.
+/// L42+L44: печать HTML в PDF печатным адаптером Chromium в
+/// локальном плагине. Инъекция для тестов: фейковый принтер даёт
+/// байты без Android.
 typedef HtmlPdfPrinter = Future<({Uint8List bytes, int? pageCount})>
     Function({required String html, required String title});
 
@@ -136,12 +137,35 @@ String _fileNameFor(String title, CanvasDocType type, String language,
   return '$stem.$format';
 }
 
+/// Валидация готового PDF перед карточкой: заголовок %PDF-,
+/// непустота и разумное число страниц. Битый/пустой результат
+/// карточку не подменяет — вызывающий показывает честную ошибку
+/// и прежний формат остаётся.
+void validateGeneratedPdf(Uint8List bytes, int? pageCount) {
+  if (bytes.length < 5 ||
+      String.fromCharCodes(bytes.sublist(0, 5)) != '%PDF-') {
+    throw StateError('Печатный движок не отдал PDF');
+  }
+  if (pageCount != null && (pageCount <= 0 || pageCount > 200)) {
+    throw StateError('Печатный движок отдал PDF с числом страниц '
+        '$pageCount');
+  }
+}
+
 /// Собирает байты файла запрошенного формата из документа.
 /// Неподдерживаемый формат (DOCX/XLSX/PPTX) — ArgumentError:
 /// вызывающий код обязан проверить [isSupportedGeneratedFormat] и
 /// честно предложить доступные форматы, а не изображать готовность.
-/// PDF из HTML печатает WebView локально (L42), PDF из markdown и
-/// кода — генератор L33 первым вариантом вида.
+///
+/// L44: PDF для всех типов документа собирает один печатный
+/// движок Chromium: HTML как есть с нормализацией полей,
+/// markdown — через печатный шаблон первого варианта вида, код —
+/// моноширинным блоком. Единый путь Canvas, просмотрщика и
+/// карточки: расхождения «в просмотрщике работает, в Canvas нет»
+/// больше нет. Старый генератор package:pdf остался только
+/// запасным путём для markdown/кода, если печатный движок на
+/// конкретном устройстве упал; для HTML запасного захвата нет —
+/// ошибка честная, прежний формат остаётся.
 Future<GeneratedFileData> buildGeneratedFileData({
   required GeneratedFileSource source,
   required String requestedFormat,
@@ -158,37 +182,47 @@ Future<GeneratedFileData> buildGeneratedFileData({
       resolveGeneratedFormat(requestedFormat, source.type, source.language);
   final fileName =
       _fileNameFor(source.title, source.type, source.language, format);
-  if (format == 'pdf' && source.type == CanvasDocType.html) {
-    final printed = await (htmlPdfPrinter ?? _defaultHtmlPdfPrinter)(
-      html: prepareHtmlForPdfPrint(source.text),
-      title: source.title,
-    );
-    return GeneratedFileData(
-      fileName: fileName,
-      format: format,
-      mimeType: 'application/pdf',
-      bytes: printed.bytes,
-      pageCount: printed.pageCount ?? pdfPageCount(printed.bytes),
-    );
-  }
   if (format == 'pdf') {
-    final bytes = await buildCanvasPdf(
-      title: source.title,
-      text: source.text,
-      type: source.type,
-      fonts: await (fontsLoader ?? loadCanvasPdfFonts)(),
-    );
-    if (bytes.length < 5 ||
-        String.fromCharCodes(bytes.sublist(0, 5)) != '%PDF-') {
-      throw StateError('Генератор не отдал PDF');
+    final printHtml = switch (source.type) {
+      CanvasDocType.html => prepareHtmlForPdfPrint(source.text),
+      CanvasDocType.markdown =>
+        markdownToPrintHtml(title: source.title, text: source.text),
+      CanvasDocType.code =>
+        codeToPrintHtml(title: source.title, text: source.text),
+    };
+    try {
+      final printed = await (htmlPdfPrinter ?? _defaultHtmlPdfPrinter)(
+        html: printHtml,
+        title: source.title,
+      );
+      validateGeneratedPdf(printed.bytes, printed.pageCount);
+      return GeneratedFileData(
+        fileName: fileName,
+        format: format,
+        mimeType: 'application/pdf',
+        bytes: printed.bytes,
+        pageCount: printed.pageCount ?? pdfPageCount(printed.bytes),
+      );
+    } catch (_) {
+      if (source.type == CanvasDocType.html) rethrow;
+      // Запасной путь markdown/кода: прежний генератор L33.
+      // Его вид хуже на таблицах, но файл честнее ошибки, когда
+      // WebView устройства капризничает.
+      final bytes = await buildCanvasPdf(
+        title: source.title,
+        text: source.text,
+        type: source.type,
+        fonts: await (fontsLoader ?? loadCanvasPdfFonts)(),
+      );
+      validateGeneratedPdf(bytes, pdfPageCount(bytes));
+      return GeneratedFileData(
+        fileName: fileName,
+        format: format,
+        mimeType: 'application/pdf',
+        bytes: bytes,
+        pageCount: pdfPageCount(bytes),
+      );
     }
-    return GeneratedFileData(
-      fileName: fileName,
-      format: format,
-      mimeType: 'application/pdf',
-      bytes: bytes,
-      pageCount: pdfPageCount(bytes),
-    );
   }
   // Текстовые форматы: исходный текст документа как есть. Markdown
   // в .txt не «улучшаем» и не режем разметку молча — файл честно

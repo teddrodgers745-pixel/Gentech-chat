@@ -10,11 +10,14 @@ import android.os.Build
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
-import android.graphics.Bitmap
-import android.graphics.Canvas
-import android.graphics.Color
 import android.graphics.pdf.PdfRenderer
+import android.os.CancellationSignal
 import android.os.ParcelFileDescriptor
+import android.print.GentechLayoutResultCallback
+import android.print.GentechWriteResultCallback
+import android.print.PageRange
+import android.print.PrintAttributes
+import android.print.PrintDocumentInfo
 import android.provider.MediaStore
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -271,20 +274,25 @@ class GentechDownloadsPlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
     }
 
     // -----------------------------------------------------------------
-    // L42: печать HTML в настоящий PDF локальным WebView.
+    // L42+L44: печать HTML/markdown в настоящий PDF печатным
+    // адаптером Chromium (WebView.createPrintDocumentAdapter).
     //
-    // Решение Tedd: HTML от модели не вырезать, а дать перевод в PDF
-    // одним кликом с сохранением дизайна. Без системного диалога
-    // печати: WebView рендерится в PdfDocument страницами A4
-    // (почему не PrintDocumentAdapter — см. startPrint). Поля
-    // задаёт нормализация CSS на Dart-стороне.
-    // Изоляция та же, что у превью Canvas: JavaScript выключен,
-    // внешние загрузки (http/https/file/content) режутся в
-    // shouldInterceptRequest, доступа к файлам устройства нет.
-    // Ссылки в готовом PDF не кликабельны: это постраничный
-    // рендер, а не печатный адаптер Chromium.
-    // Одно задание за раз: WebView печатает одно задание, очередь
-    // честно ждёт, а не плодит параллельные WebView.
+    // Решение Tedd: HTML от модели не вырезать, а дать перевод в
+    // PDF одним кликом с сохранением дизайна; markdown идёт тем же
+    // движком через печатный шаблон на Dart-стороне. Без
+    // системного диалога печати: адаптер пишет PDF в файл
+    // приложения, колбэки — подклассы в пакете android.print
+    // (конструкторы package-private, сборка #1033). Постраничный
+    // захват WebView в PdfDocument выброшен в L44: живой тест дал
+    // 38 страниц узкой полоской в одну-две буквы. Адаптер сам
+    // знает ширину A4, раскладывает текст/таблицы и режет
+    // страницы; текстовый слой и кликабельные ссылки даёт
+    // Chromium.
+    // Поля задаёт CSS @page на Dart-стороне, адаптер получает
+    // NO_MARGINS, чтобы не задваивать. Изоляция: JavaScript
+    // выключен, внешние загрузки (http/https/file/content)
+    // режутся в shouldInterceptRequest, доступа к файлам нет.
+    // Одно задание за раз: очередь честно ждёт.
     // -----------------------------------------------------------------
 
     private data class HtmlPrintJob(
@@ -322,6 +330,7 @@ class GentechDownloadsPlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
         var finished = false
         var webView: WebView? = null
         var timeout: Runnable? = null
+        var tempFile: File? = null
 
         fun cleanup() {
             timeout?.let { main.removeCallbacks(it) }
@@ -331,6 +340,11 @@ class GentechDownloadsPlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
             } catch (_: Exception) {
             }
             webView = null
+            try {
+                tempFile?.delete()
+            } catch (_: Exception) {
+            }
+            tempFile = null
         }
 
         fun fail(message: String?) {
@@ -340,7 +354,7 @@ class GentechDownloadsPlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
             printBusy = false
             job.result.error(
                 "print_failed",
-                message ?: "Печать HTML в PDF не удалась",
+                message ?: "Печать в PDF не удалась",
                 null,
             )
             pumpPrintQueue()
@@ -357,16 +371,143 @@ class GentechDownloadsPlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
             pumpPrintQueue()
         }
 
+        var adapterStarted = false
+
+        fun startAdapter(view: WebView) {
+            if (finished || adapterStarted) return
+            adapterStarted = true
+            try {
+                val adapter = view.createPrintDocumentAdapter(
+                    job.title.ifBlank { "GenTech document" },
+                )
+                val attrs = PrintAttributes.Builder()
+                    .setMediaSize(PrintAttributes.MediaSize.ISO_A4)
+                    .setResolution(
+                        PrintAttributes.Resolution("gentech", "300dpi", 300, 300),
+                    )
+                    .setMinMargins(PrintAttributes.Margins.NO_MARGINS)
+                    .setColorMode(PrintAttributes.COLOR_MODE_COLOR)
+                    .build()
+                adapter.onLayout(
+                    null,
+                    attrs,
+                    CancellationSignal(),
+                    GentechLayoutResultCallback(
+                        object : GentechLayoutResultCallback.Callback {
+                            override fun onLayoutFinished(
+                                info: PrintDocumentInfo,
+                                changed: Boolean,
+                            ) {
+                                if (finished) return
+                                val pages = info.pageCount
+                                if (pages > 200) {
+                                    adapter.onFinish()
+                                    fail(
+                                        "Документ слишком длинный для PDF: " +
+                                            "больше 200 страниц",
+                                    )
+                                    return
+                                }
+                                try {
+                                    val file = File.createTempFile(
+                                        "gentech-print-",
+                                        ".pdf",
+                                        ctx.cacheDir,
+                                    )
+                                    tempFile = file
+                                    val pfd = ParcelFileDescriptor.open(
+                                        file,
+                                        ParcelFileDescriptor.MODE_READ_WRITE or
+                                            ParcelFileDescriptor.MODE_CREATE or
+                                            ParcelFileDescriptor.MODE_TRUNCATE,
+                                    )
+                                    adapter.onWrite(
+                                        arrayOf(PageRange.ALL_PAGES),
+                                        pfd,
+                                        CancellationSignal(),
+                                        GentechWriteResultCallback(
+                                            object :
+                                                GentechWriteResultCallback.Callback {
+                                                override fun onWriteFinished(
+                                                    written: Array<PageRange>,
+                                                ) {
+                                                    try {
+                                                        pfd.close()
+                                                    } catch (_: Exception) {
+                                                    }
+                                                    adapter.onFinish()
+                                                    val bytes = try {
+                                                        file.readBytes()
+                                                    } catch (e: Exception) {
+                                                        fail(e.message)
+                                                        return
+                                                    }
+                                                    if (bytes.isEmpty()) {
+                                                        fail(
+                                                            "Печатный движок " +
+                                                                "дал пустой PDF",
+                                                        )
+                                                    } else {
+                                                        succeed(
+                                                            bytes,
+                                                            if (pages > 0) {
+                                                                pages
+                                                            } else {
+                                                                null
+                                                            },
+                                                        )
+                                                    }
+                                                }
+
+                                                override fun onWriteFailed(
+                                                    error: CharSequence?,
+                                                ) {
+                                                    try {
+                                                        pfd.close()
+                                                    } catch (_: Exception) {
+                                                    }
+                                                    adapter.onFinish()
+                                                    fail(error?.toString())
+                                                }
+
+                                                override fun onWriteCancelled() {
+                                                    try {
+                                                        pfd.close()
+                                                    } catch (_: Exception) {
+                                                    }
+                                                    adapter.onFinish()
+                                                    fail("Печать PDF отменена")
+                                                }
+                                            },
+                                        ),
+                                    )
+                                } catch (e: Exception) {
+                                    adapter.onFinish()
+                                    fail(e.message)
+                                }
+                            }
+
+                            override fun onLayoutFailed(error: CharSequence?) {
+                                adapter.onFinish()
+                                fail(error?.toString())
+                            }
+
+                            override fun onLayoutCancelled() {
+                                adapter.onFinish()
+                                fail("Печать PDF отменена")
+                            }
+                        },
+                    ),
+                    null,
+                )
+            } catch (e: Exception) {
+                fail(e.message)
+            }
+        }
+
         try {
-            // L43: detached WebView с аппаратным ускорением рисует
-            // в PdfDocument чистую пустоту (27 белых листов у Tedd).
-            // Медленная отрисовка всего документа + программный слой
-            // — документированный путь draw() вне окна.
-            WebView.enableSlowWholeDocumentDraw()
             val view = WebView(ctx)
             webView = view
-            view.setLayerType(android.view.View.LAYER_TYPE_SOFTWARE, null)
-            view.setInitialScale(100)
             view.settings.apply {
                 javaScriptEnabled = false
                 domStorageEnabled = false
@@ -401,29 +542,24 @@ class GentechDownloadsPlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
                     request: WebResourceRequest?,
                     error: WebResourceError?,
                 ) {
-                    // Ошибки подресурсов не валят печать: внешние
-                    // загрузки и так запрещены, документ автономен.
                     if (request?.isForMainFrame == true) {
                         fail(error?.description?.toString())
                     }
                 }
 
                 override fun onPageFinished(view: WebView?, url: String?) {
-                    if (printStarted || finished) return
+                    if (printStarted || finished || view == null) return
                     printStarted = true
-                    // L43: ждём фактическую отрисовку кадра, а не
-                    // фиксированную паузу: захват до paint давал
-                    // белые страницы. VisualStateCallback (API 23+)
-                    // срабатывает, когда содержимое реально на экране
-                    // композитора; сверху небольшая пауза на SVG/шрифты.
+                    // Ждём фактическую отрисовку кадра, затем
+                    // небольшая пауза на SVG/шрифты, и только потом
+                    // адаптер: печать до layout давала пустые
+                    // страницы в прежнем захвате.
                     val start = Runnable {
                         main.postDelayed({
-                            if (!finished) {
-                                startPrint(view, job, ::fail, ::succeed)
-                            }
+                            if (!finished) startAdapter(view)
                         }, 400)
                     }
-                    if (view != null && Build.VERSION.SDK_INT >= 23) {
+                    if (Build.VERSION.SDK_INT >= 23) {
                         view.postVisualStateCallback(
                             1L,
                             object : WebView.VisualStateCallback() {
@@ -432,176 +568,23 @@ class GentechDownloadsPlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
                                 }
                             },
                         )
-                        // Страховка: колбэк не пришёл — пробуем по таймеру,
-                        // пустой результат всё равно отсечёт проверка
-                        // непустоты страниц в startPrint.
+                        // Страховка: колбэк не пришёл за 4 с —
+                        // печатаем по таймеру, адаптер сам
+                        // раскладывает документ.
                         main.postDelayed({
-                            if (!finished && printStarted) {
-                                // startPrint сам защищён от повторного входа
-                                // флагом внутри через finished/succeed/fail.
-                            }
+                            if (!finished && printStarted) start.run()
                         }, 4000)
                     } else {
                         start.run()
                     }
                 }
             }
-            timeout = Runnable { fail("Печать HTML заняла слишком долго") }
+            timeout = Runnable { fail("Печать в PDF заняла слишком долго") }
             main.postDelayed(timeout, 60_000)
             view.loadDataWithBaseURL(null, job.html, "text/html", "UTF-8", null)
         } catch (e: Exception) {
             fail(e.message)
         }
-    }
-
-    // Рендер HTML в PDF постранично через PdfDocument.
-    //
-    // Прямой вызов PrintDocumentAdapter из приложения невозможен:
-    // конструкторы LayoutResultCallback/WriteResultCallback
-    // package-private, колбэки создаёт только фреймворк внутри
-    // системного диалога печати (проверено сборкой #1033, ошибка
-    // компиляции Kotlin). Системный диалог Tedd не нужен — нужен
-    // один клик. Поэтому WebView раскладывается на ширину A4 и
-    // рисуется в PdfDocument страницами: дизайн (обложка, таблицы,
-    // SVG, цвета) сохраняется как на экране. Честная цена: ссылки
-    // в таком PDF не кликабельны и текстового слоя может не быть —
-    // это рендер страницы, а не печатный адаптер Chromium.
-    private fun startPrint(
-        view: WebView?,
-        job: HtmlPrintJob,
-        fail: (String?) -> Unit,
-        succeed: (ByteArray, Int?) -> Unit,
-    ) {
-        if (view == null) {
-            fail("Нет WebView для печати")
-            return
-        }
-        try {
-            // CSS-ширина A4 — 794px (210мм при 96dpi); физические
-            // пиксели WebView масштабируются плотностью экрана,
-            // иначе вьюпорт уже документа и вёрстка уезжает.
-            // Страница PDF — 595x842 pt.
-            val density = view.context.resources.displayMetrics.density
-            val widthPx = (794 * density).toInt().coerceAtLeast(794)
-            val pageHeightPx = (1123 * density).toInt().coerceAtLeast(1123)
-            view.measure(
-                android.view.View.MeasureSpec.makeMeasureSpec(
-                    widthPx,
-                    android.view.View.MeasureSpec.EXACTLY,
-                ),
-                android.view.View.MeasureSpec.makeMeasureSpec(
-                    0,
-                    android.view.View.MeasureSpec.UNSPECIFIED,
-                ),
-            )
-            var contentHeight = view.measuredHeight
-            if (contentHeight <= 0) {
-                contentHeight = (view.contentHeight * density).toInt()
-            }
-            if (contentHeight <= 0) {
-                fail("HTML не дал содержимого для печати")
-                return
-            }
-            view.layout(0, 0, widthPx, contentHeight)
-            view.requestLayout()
-            view.invalidate()
-            val pageCount =
-                (contentHeight + pageHeightPx - 1) / pageHeightPx
-            if (pageCount > 80) {
-                fail("HTML слишком длинный для PDF: больше 80 страниц")
-                return
-            }
-            val document = android.graphics.pdf.PdfDocument()
-            val main = Handler(Looper.getMainLooper())
-            var page = 0
-            var nonBlankPages = 0
-            // L43: страницы рендерятся порциями через главный цикл,
-            // а не одним синхронным проходом: большой документ не
-            // вешает UI (зависание у Tedd), индикатор конвертации
-            // в Dart успевает отрисоваться. Каждая страница сначала
-            // рисуется в битмап и проверяется на пустоту: PDF из
-            // белых листов карточку не подменяет — честная ошибка.
-            fun renderChunk() {
-                try {
-                    var doneInChunk = 0
-                    while (page < pageCount && doneInChunk < 2) {
-                        val bitmap = Bitmap.createBitmap(
-                            595, 842, Bitmap.Config.ARGB_8888,
-                        )
-                        val bmpCanvas = Canvas(bitmap)
-                        bmpCanvas.drawColor(Color.WHITE)
-                        bmpCanvas.save()
-                        val scale = 595f / widthPx
-                        bmpCanvas.scale(scale, scale)
-                        bmpCanvas.translate(
-                            0f, (-page * pageHeightPx).toFloat(),
-                        )
-                        view.draw(bmpCanvas)
-                        bmpCanvas.restore()
-                        if (isBitmapNonBlank(bitmap)) nonBlankPages++
-                        val info = android.graphics.pdf.PdfDocument
-                            .PageInfo.Builder(595, 842, page + 1).create()
-                        val pdfPage = document.startPage(info)
-                        pdfPage.canvas.drawBitmap(bitmap, 0f, 0f, null)
-                        document.finishPage(pdfPage)
-                        bitmap.recycle()
-                        page++
-                        doneInChunk++
-                    }
-                    if (page < pageCount) {
-                        main.post { renderChunk() }
-                        return
-                    }
-                    val out = java.io.ByteArrayOutputStream()
-                    document.writeTo(out)
-                    document.close()
-                    val bytes = out.toByteArray()
-                    when {
-                        bytes.isEmpty() ->
-                            fail("Печать HTML дала пустой PDF")
-                        nonBlankPages == 0 ->
-                            fail(
-                                "HTML не отрисовался для PDF " +
-                                    "(пустые страницы), документ не изменён",
-                            )
-                        else -> succeed(bytes, pageCount)
-                    }
-                } catch (e: Exception) {
-                    try {
-                        document.close()
-                    } catch (_: Exception) {
-                    }
-                    fail(e.message)
-                }
-            }
-            // Один кадр на layout/paint после measure/layout.
-            main.post { renderChunk() }
-        } catch (e: Exception) {
-            fail(e.message)
-        }
-    }
-
-    /// Страница не пустая: есть заметная доля не-белых пикселей.
-    /// Выборка с шагом, чтобы не сканировать весь битмап.
-    private fun isBitmapNonBlank(bitmap: Bitmap): Boolean {
-        var checked = 0
-        var nonWhite = 0
-        var y = 0
-        while (y < bitmap.height) {
-            var x = 0
-            while (x < bitmap.width) {
-                val px = bitmap.getPixel(x, y)
-                checked++
-                if (Color.red(px) < 245 || Color.green(px) < 245 ||
-                    Color.blue(px) < 245
-                ) {
-                    nonWhite++
-                }
-                x += 7
-            }
-            y += 7
-        }
-        return checked > 0 && nonWhite * 1000 > checked
     }
 
     // -----------------------------------------------------------------

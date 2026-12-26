@@ -1,6 +1,5 @@
 // Copyright (c) 2026 Minkail. All rights reserved.
 
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -24,8 +23,8 @@ import 'canvas_pdf.dart';
 import 'canvas_edit.dart';
 import 'canvas_store.dart';
 import 'export_menu.dart';
-import 'generated_file_service.dart' show HtmlPdfPrinter;
-import 'html_pdf_print.dart';
+import 'generated_file_service.dart'
+    show GeneratedFileSource, HtmlPdfPrinter, buildGeneratedFileData;
 
 /// L36-export-menu-top (Tedd, 2026-12-25): шапка Canvas — просто
 /// информация «Markdown · версий: 1», не кнопка. Иконка справа
@@ -77,10 +76,13 @@ String canvasInitialExportFormat(
   return formats.contains(wanted) ? wanted : formats.first;
 }
 
-/// Байты экспорта в выбранном формате: PDF собирает генератор
-/// L33, остальные форматы — текст документа как есть (в .txt
-/// разметку молча не режем, как и карточка файла L34). Имя — из
-/// заголовка документа с расширением выбранного формата.
+/// Байты экспорта в выбранном формате. L44: тот же единый путь
+/// сборки, что просмотрщик и карточка файла
+/// (buildGeneratedFileData): PDF печатает адаптер Chromium для
+/// HTML, markdown и кода одинаково в обоих местах, текстовые
+/// форматы — исходник как есть. Раньше Canvas собирал PDF своим
+/// путём и перевод в PDF там не делался, а в просмотрщике
+/// делался.
 Future<({String name, Uint8List bytes, String mime})>
     buildCanvasExportData({
   required String title,
@@ -91,40 +93,18 @@ Future<({String name, Uint8List bytes, String mime})>
   Future<CanvasPdfFonts> Function()? fontsLoader,
   HtmlPdfPrinter? htmlPdfPrinter,
 }) async {
-  final base = canvasExportFileName(title, type, language);
-  final dot = base.lastIndexOf('.');
-  final stem = dot > 0 ? base.substring(0, dot) : base;
-  final name = '$stem.$format';
-  if (format == 'pdf' && type == CanvasDocType.html) {
-    // L42: печать страницы WebView, дизайн документа сохраняется.
-    final printed = htmlPdfPrinter != null
-        ? await htmlPdfPrinter(
-            html: prepareHtmlForPdfPrint(text),
-            title: title,
-          )
-        : await GentechDownloads.htmlToPdf(
-            html: prepareHtmlForPdfPrint(text),
-            title: title,
-          );
-    return (name: name, bytes: printed.bytes, mime: 'application/pdf');
-  }
-  if (format == 'pdf') {
-    if (fontsLoader == null) {
-      throw StateError('Для PDF нужен загрузчик шрифтов');
-    }
-    final bytes = await buildCanvasPdf(
+  final data = await buildGeneratedFileData(
+    source: GeneratedFileSource(
       title: title,
       text: text,
       type: type,
-      fonts: await fontsLoader(),
-    );
-    return (name: name, bytes: bytes, mime: 'application/pdf');
-  }
-  return (
-    name: name,
-    bytes: Uint8List.fromList(utf8.encode(text)),
-    mime: canvasMimeTypeForFile(name),
+      language: language,
+    ),
+    requestedFormat: format,
+    fontsLoader: fontsLoader,
+    htmlPdfPrinter: htmlPdfPrinter,
   );
+  return (name: data.fileName, bytes: data.bytes, mime: data.mimeType);
 }
 
 /// Canvas v1: документ отдельным полноэкранным экраном.
