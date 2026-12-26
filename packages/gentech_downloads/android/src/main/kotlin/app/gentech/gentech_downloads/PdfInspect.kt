@@ -116,18 +116,21 @@ object PdfInspect {
         destination: PDDestination?,
     ): Int? {
         if (destination == null) return null
-        val resolved: PDDestination = if (destination is PDNamedDestination) {
-            val name = destination.namedDestination ?: return null
-            try {
-                doc.documentCatalog.names?.dests?.getValue(name)
-                    ?: doc.documentCatalog.dests?.getValue(name)
-                    ?: return null
+        if (destination is PDNamedDestination) {
+            // Именованное назначение каталог разрешает сам
+            // (дерево имён и словарь Dests внутри PDFBox).
+            val page = try {
+                doc.documentCatalog.findNamedDestinationPage(destination)
             } catch (_: Exception) {
-                return null
+                null
+            } ?: return null
+            val pages = doc.pages
+            for (i in 0 until pages.count) {
+                if (pages.get(i).cosObject === page.cosObject) return i
             }
-        } else {
-            destination
+            return null
         }
+        val resolved: PDDestination = destination
         if (resolved !is PDPageDestination) return null
         val page = try {
             resolved.page
