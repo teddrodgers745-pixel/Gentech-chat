@@ -316,9 +316,18 @@ void main() {
       expect(doc.text, contains('Второй абзац, правка в PDF.'),
           reason: 'правка сохранена версией документа');
 
-      // Исходник — только явной кнопкой.
+      // Исходник — только явной кнопкой. Дождаться конца
+      // пересборки: во время конвертации режимы заблокированы.
+      await _until(tester, find.textContaining('PDF ·'));
+      for (var i = 0; i < 40; i++) {
+        await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 50)));
+        await tester.pump();
+      }
       await tester.tap(find.text('Правка'));
       await tester.pump();
+      await _until(
+          tester, find.byKey(const ValueKey('canvas_pdf_source_mode')));
       await tester.tap(
           find.byKey(const ValueKey('canvas_pdf_source_mode')));
       await tester.pump();

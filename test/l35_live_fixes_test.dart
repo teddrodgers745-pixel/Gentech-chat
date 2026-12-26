@@ -228,7 +228,7 @@ void main() {
 
       await pumpCanvas(tester, _longDocument(), systemPanel: true);
       // Шапка — просто информация, формат там не меняется.
-      expect(find.textContaining('Markdown · версий:'), findsOneWidget);
+      expect(find.textContaining('PDF · версий:'), findsOneWidget);
 
       await tester.tap(find.byKey(const ValueKey('canvas_export')));
       await tester.pump(const Duration(milliseconds: 350));
@@ -348,10 +348,10 @@ void main() {
     });
 
     testWidgets('предвыбор PDF из карточки файла: в строке формата '
-        'PDF, шапка по-прежнему Markdown', (tester) async {
+        'PDF, шапка тоже PDF (L47: формат — состояние экрана)', (tester) async {
       await pumpCanvas(tester, _longDocument(),
           initialExportFormat: 'pdf');
-      expect(find.textContaining('Markdown · версий:'), findsOneWidget);
+      expect(find.textContaining('PDF · версий:'), findsOneWidget);
       await tester.tap(find.byKey(const ValueKey('canvas_export')));
       await tester.pump(const Duration(milliseconds: 350));
       expect(find.text('Формат'), findsOneWidget);
