@@ -4,12 +4,10 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_highlight/flutter_highlight.dart';
 import 'package:flutter_highlight/themes/atom-one-dark.dart';
 import 'package:flutter_highlight/themes/github.dart';
 import 'package:gentech_downloads/gentech_downloads.dart';
-import 'package:pdf/widgets.dart' as pw;
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -17,7 +15,11 @@ import 'package:webview_flutter/webview_flutter.dart';
 
 import '../../app_state.dart';
 import '../../models/generated_file.dart'
-    show GeneratedFileMeta, generatedFileSourceHash;
+    show
+        GeneratedFileMeta,
+        generatedFilePagesLabel,
+        generatedFileSizeLabel,
+        generatedFileSourceHash;
 import '../../theme.dart';
 import '../../widgets/file_preview_screen.dart' show prepareHtmlDocument;
 import '../../widgets/message_view.dart' show RichMarkdown;
@@ -29,12 +31,14 @@ import 'canvas_store.dart';
 import 'export_menu.dart';
 import 'file_viewer_screen.dart'
     show ChannelPdfPageRenderer, PdfPageRenderer, PdfPagesView;
+import 'html_blocks.dart';
 import 'generated_file_service.dart'
     show
         GeneratedFileData,
         GeneratedFileSource,
         HtmlPdfPrinter,
         PdfExportService,
+        loadCanvasPdfFonts,
         storeGeneratedFileData;
 import 'pdf_link_annotations.dart'
     show PdfLinkAnnotation, loadPdfLinkAnnotations;
@@ -197,6 +201,28 @@ class _CanvasScreenState extends State<CanvasScreen> {
   Future<void>? _converting;
   int _convertToken = 0;
 
+  /// L47: правка HTML текстом по блокам (замечание Tedd: в
+  /// «Правке» был исходный код). true — блоки обычным текстом,
+  /// false — явный режим «Исходник» с кодом. Снимок HTML и блоки
+  /// фиксируются при входе в блочную правку; правки блоков
+  /// собираются обратно в _controller.text, дизайн вне изменённых
+  /// блоков сохраняется байт-в-байт.
+  bool _htmlBlockEdit = true;
+
+  /// L47 (уточнение Tedd): выбранный формат — состояние экрана
+  /// целиком. Конвертировал в PDF — правка тоже PDF текстом по
+  /// блокам с пересборкой PDF при сохранении, а исходный HTML
+  /// доступен только явной кнопкой «Исходник».
+  bool _pdfSourceEdit = false;
+  String? _mdBlockBase;
+  List<String> _mdChunks = const <String>[];
+  final Map<int, TextEditingController> _mdBlockControllers =
+      <int, TextEditingController>{};
+  String? _blockBaseHtml;
+  List<HtmlTextBlock> _blocks = const <HtmlTextBlock>[];
+  final Map<int, TextEditingController> _blockControllers =
+      <int, TextEditingController>{};
+
   CanvasDocument get _doc => widget.document;
   bool get _dirty => _controller.text != _doc.text;
 
@@ -217,6 +243,12 @@ class _CanvasScreenState extends State<CanvasScreen> {
     _controller.removeListener(_onTextChanged);
     _controller.dispose();
     _instruction.dispose();
+    for (final c in _blockControllers.values) {
+      c.dispose();
+    }
+    for (final c in _mdBlockControllers.values) {
+      c.dispose();
+    }
     super.dispose();
   }
 
@@ -258,6 +290,16 @@ class _CanvasScreenState extends State<CanvasScreen> {
       if (!await _saveManual()) return;
     }
     if (mounted) setState(() => _mode = mode);
+    // Правка в формате PDF/TXT: после сохранения пересобираем
+    // файл тем же движком, чтобы просмотр и подпись были про
+    // выбранный формат, а не про исходник.
+    if (mode == _CanvasMode.preview &&
+        (_exportFormat == 'pdf' || _exportFormat == 'txt') &&
+        (_converted == null ||
+            _convertedHash !=
+                generatedFileSourceHash(_controller.text))) {
+      _changeExportFormat(_exportFormat);
+    }
   }
 
   String get _typeLabel => switch (_doc.type) {
@@ -266,6 +308,32 @@ class _CanvasScreenState extends State<CanvasScreen> {
           _doc.language.isEmpty ? 'Код' : 'Код · ${_doc.language}',
         CanvasDocType.markdown => 'Markdown',
       };
+
+  /// L47: шапка показывает текущий формат, а не тип документа:
+  /// после смены на PDF под названием было «HTML» (замечание
+  /// Tedd). Размер и страницы — когда конвертация актуальна для
+  /// текущего текста, как в просмотрщике и карточке.
+  String _headerMetaLabel() {
+    final converted = _converted;
+    final actual = converted != null &&
+        converted.format == _exportFormat &&
+        _convertedHash == generatedFileSourceHash(_controller.text);
+    if (!actual) {
+      final isDefault = _exportFormat ==
+          canvasExportFormats(_doc.type, _doc.language).first;
+      return isDefault
+          ? _typeLabel
+          : canvasExportFormatLabel(
+              _exportFormat, _doc.type, _doc.language);
+    }
+    final parts = <String>[
+      canvasExportFormatLabel(converted.format, _doc.type, _doc.language),
+      generatedFileSizeLabel(converted.bytes.length),
+      if (converted.pageCount != null)
+        generatedFilePagesLabel(converted.pageCount!),
+    ];
+    return parts.join(' · ');
+  }
 
   /// Выпадающее меню экспорта сверху справа от иконки в шапке
   /// (L36, по скрину Tedd): строка «Формат» с названием сверху, под ней
@@ -344,7 +412,9 @@ class _CanvasScreenState extends State<CanvasScreen> {
         try {
           meta = await storeGeneratedFileData(
             messageId: _doc.messageId,
-            sourceText: _controller.text,
+            // L47-аудит: хэш от снимка, из которого собран файл,
+            // а не от текста после печати.
+            sourceText: source.text,
             data: data,
           );
         } catch (_) {
@@ -367,7 +437,7 @@ class _CanvasScreenState extends State<CanvasScreen> {
         _busy = false;
         _converted = data;
         _convertedPath = path;
-        _convertedHash = generatedFileSourceHash(_controller.text);
+        _convertedHash = generatedFileSourceHash(source.text);
         _convertedLinks = links;
       });
       if (meta != null) widget.onMetaChanged?.call(meta);
@@ -430,7 +500,8 @@ class _CanvasScreenState extends State<CanvasScreen> {
                     ),
                   ),
                   Text(
-                    '$_typeLabel · версий: ${_doc.versions.length}'
+                    '${_headerMetaLabel()} · версий: '
+                    '${_doc.versions.length}'
                     '${_doc.truncated ? ' · исходник обрезан' : ''}',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
@@ -598,6 +669,334 @@ class _CanvasScreenState extends State<CanvasScreen> {
   }
 
   Widget _buildEditor(Palette p) {
+    if ((_exportFormat == 'pdf' || _exportFormat == 'txt') &&
+        _doc.type != CanvasDocType.code) {
+      return _buildConvertedFormatEditor(p);
+    }
+    if (_doc.type == CanvasDocType.html) {
+      return Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(10, 0, 10, 6),
+            child: Row(
+              children: [
+                ChoiceChip(
+                  key: const ValueKey('canvas_html_blocks_mode'),
+                  label: const Text('Текст по блокам'),
+                  selected: _htmlBlockEdit,
+                  onSelected: _busy
+                      ? null
+                      : (_) => setState(() {
+                            _htmlBlockEdit = true;
+                            _blockBaseHtml = null;
+                          }),
+                ),
+                const SizedBox(width: 8),
+                ChoiceChip(
+                  key: const ValueKey('canvas_html_source_mode'),
+                  label: const Text('Исходник'),
+                  selected: !_htmlBlockEdit,
+                  onSelected: _busy
+                      ? null
+                      : (_) => setState(() {
+                            _htmlBlockEdit = false;
+                            _blockBaseHtml = null;
+                          }),
+                ),
+              ],
+            ),
+          ),
+          Expanded(
+            child: _htmlBlockEdit
+                ? _buildHtmlBlockEditor(p)
+                : _buildSourceEditor(p),
+          ),
+        ],
+      );
+    }
+    return _buildSourceEditor(p);
+  }
+
+  /// L47: правка в выбранном формате PDF/TXT. Текст правится по
+  /// блокам содержимого, сохранение пересобирает файл тем же
+  /// движком; исходник — только явной кнопкой.
+  Widget _buildConvertedFormatEditor(Palette p) {
+    final formatLabel =
+        canvasExportFormatLabel(_exportFormat, _doc.type, _doc.language);
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(10, 0, 10, 6),
+          child: Row(
+            children: [
+              ChoiceChip(
+                key: const ValueKey('canvas_pdf_blocks_mode'),
+                label: Text('Правка $formatLabel по блокам'),
+                selected: !_pdfSourceEdit,
+                onSelected: _busy
+                    ? null
+                    : (_) => setState(() {
+                          _pdfSourceEdit = false;
+                          _blockBaseHtml = null;
+                          _mdBlockBase = null;
+                        }),
+              ),
+              const SizedBox(width: 8),
+              ChoiceChip(
+                key: const ValueKey('canvas_pdf_source_mode'),
+                label: const Text('Исходник'),
+                selected: _pdfSourceEdit,
+                onSelected: _busy
+                    ? null
+                    : (_) => setState(() => _pdfSourceEdit = true),
+              ),
+            ],
+          ),
+        ),
+        if (!_pdfSourceEdit)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Text(
+                'Текст правится по блокам, при переходе к просмотру '
+                '$formatLabel пересоберётся из обновлённого содержимого.',
+                style: TextStyle(fontSize: 12, color: p.muted),
+              ),
+            ),
+          ),
+        Expanded(
+          child: _pdfSourceEdit
+              ? _buildSourceEditor(p)
+              : _doc.type == CanvasDocType.html
+                  ? _buildHtmlBlockEditor(p)
+                  : _buildMarkdownBlockEditor(p),
+        ),
+      ],
+    );
+  }
+
+  /// Блоки markdown для правки в формате PDF: абзацы, заголовки и
+  /// списки кусками по пустым строкам, разметка внутри куска
+  /// сохраняется как текст markdown.
+  Widget _buildMarkdownBlockEditor(Palette p) {
+    final base = _mdBlockBase;
+    if (base == null ||
+        (_controller.text != base &&
+            _controller.text != _joinMdChunks())) {
+      _mdBlockBase = _controller.text;
+      _mdChunks = _mdBlockBase!
+          .split(RegExp(r'\n\s*\n'))
+          .where((c) => c.trim().isNotEmpty)
+          .toList();
+      for (final c in _mdBlockControllers.values) {
+        c.dispose();
+      }
+      _mdBlockControllers.clear();
+    }
+    if (_mdChunks.isEmpty) {
+      return Padding(
+        padding: const EdgeInsets.all(24),
+        child: Text('Документ пуст.',
+            style: TextStyle(color: p.muted, fontSize: 14)),
+      );
+    }
+    return ListView.builder(
+      key: const ValueKey('canvas_md_blocks'),
+      padding: const EdgeInsets.fromLTRB(10, 2, 10, 16),
+      itemCount: _mdChunks.length,
+      itemBuilder: (context, i) {
+        final controller = _mdBlockControllers.putIfAbsent(
+            i, () => TextEditingController(text: _mdChunks[i]));
+        final chunk = _mdChunks[i].trimLeft();
+        final label = chunk.startsWith('#')
+            ? 'Заголовок'
+            : chunk.startsWith('- ') ||
+                    chunk.startsWith('* ') ||
+                    RegExp(r'^\d+[.)]\s').hasMatch(chunk)
+                ? 'Список'
+                : chunk.startsWith('|')
+                    ? 'Таблица'
+                    : 'Абзац';
+        return Padding(
+          padding: const EdgeInsets.only(bottom: 10),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(label,
+                  style: TextStyle(fontSize: 11.5, color: p.muted)),
+              const SizedBox(height: 3),
+              TextField(
+                key: ValueKey('canvas_md_block_$i'),
+                controller: controller,
+                maxLines: null,
+                minLines: 1,
+                style: fontStyle(settings.bodyFont,
+                    size: 15, color: p.text, height: 1.45),
+                decoration: InputDecoration(
+                  filled: true,
+                  fillColor: p.surface,
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    borderSide: BorderSide(color: p.border),
+                  ),
+                  enabledBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    borderSide: BorderSide(color: p.border),
+                  ),
+                  focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    borderSide: BorderSide(color: p.accent),
+                  ),
+                  contentPadding: const EdgeInsets.all(12),
+                ),
+                onChanged: (_) {
+                  final next = _joinMdChunks();
+                  if (next != _controller.text) {
+                    _controller.value = TextEditingValue(
+                      text: next,
+                      selection:
+                          const TextSelection.collapsed(offset: 0),
+                    );
+                  }
+                },
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  String _joinMdChunks() => <String>[
+        for (var i = 0; i < _mdChunks.length; i++)
+          _mdBlockControllers[i]?.text ?? _mdChunks[i],
+      ].join('\n\n');
+
+  /// L47: блоки HTML обычным текстом. Снимок фиксируется при
+  /// входе; каждая правка блока пересобирает документ из снимка,
+  /// поэтому спаны не плывут, а дизайн вне блоков не трогается.
+  Widget _buildHtmlBlockEditor(Palette p) {
+    // Внешнее изменение документа (правка моделью, откат) при
+    // открытом блочном редакторе: пересобрать блоки заново, а не
+    // писать по старым спанам.
+    final base = _blockBaseHtml;
+    if (base == null ||
+        (_controller.text != base &&
+            _controller.text !=
+                applyHtmlBlockEdits(base, _blocks, _currentBlockEdits()))) {
+      _resetBlockEditor();
+    }
+    if (_blocks.isEmpty) {
+      return Padding(
+        padding: const EdgeInsets.all(24),
+        child: Text(
+          'В этом HTML нет текстовых блоков для правки текстом. '
+          'Откройте «Исходник», чтобы править код.',
+          style: TextStyle(color: p.muted, fontSize: 14, height: 1.45),
+        ),
+      );
+    }
+    return ListView.builder(
+      key: const ValueKey('canvas_html_blocks'),
+      padding: const EdgeInsets.fromLTRB(10, 2, 10, 16),
+      itemCount: _blocks.length,
+      itemBuilder: (context, i) {
+        final block = _blocks[i];
+        final controller = _blockControllers.putIfAbsent(
+            i, () => TextEditingController(text: block.text));
+        final isHeading = block.tag.startsWith('h');
+        return Padding(
+          padding: const EdgeInsets.only(bottom: 10),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                block.hasInlineMarkup
+                    ? '${block.label} · оформление внутри блока '
+                        'упростится при правке'
+                    : block.label,
+                style: TextStyle(fontSize: 11.5, color: p.muted),
+              ),
+              const SizedBox(height: 3),
+              TextField(
+                key: ValueKey('canvas_html_block_$i'),
+                controller: controller,
+                maxLines: null,
+                minLines: 1,
+                style: fontStyle(
+                  settings.bodyFont,
+                  size: isHeading ? 17 : 15,
+                  color: p.text,
+                  height: 1.45,
+                ).copyWith(
+                    fontWeight:
+                        isHeading ? FontWeight.w600 : FontWeight.normal),
+                decoration: InputDecoration(
+                  filled: true,
+                  fillColor: p.surface,
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    borderSide: BorderSide(color: p.border),
+                  ),
+                  enabledBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    borderSide: BorderSide(color: p.border),
+                  ),
+                  focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                    borderSide: BorderSide(color: p.accent),
+                  ),
+                  contentPadding: const EdgeInsets.all(12),
+                ),
+                onChanged: (_) => _applyBlockEdits(),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  Map<int, String> _currentBlockEdits() => <int, String>{
+        for (final e in _blockControllers.entries)
+          if (e.key < _blocks.length &&
+              e.value.text != _blocks[e.key].text)
+            e.key: e.value.text,
+      };
+
+  void _resetBlockEditor() {
+    _blockBaseHtml = _controller.text;
+    _blocks = extractHtmlTextBlocks(_blockBaseHtml!);
+    for (final c in _blockControllers.values) {
+      c.dispose();
+    }
+    for (final c in _mdBlockControllers.values) {
+      c.dispose();
+    }
+    _blockControllers.clear();
+  }
+
+  void _applyBlockEdits() {
+    final base = _blockBaseHtml;
+    if (base == null) return;
+    final next =
+        applyHtmlBlockEdits(base, _blocks, _currentBlockEdits());
+    if (next == _controller.text) return;
+    final selection = _controller.selection;
+    _controller.value = TextEditingValue(
+      text: next,
+      selection: selection.isValid
+          ? TextSelection(
+              baseOffset: selection.baseOffset.clamp(0, next.length),
+              extentOffset:
+                  selection.extentOffset.clamp(0, next.length),
+            )
+          : const TextSelection.collapsed(offset: 0),
+    );
+  }
+
+  Widget _buildSourceEditor(Palette p) {
     final mono = _doc.type != CanvasDocType.markdown;
     return Padding(
       padding: const EdgeInsets.fromLTRB(10, 2, 10, 6),
@@ -1359,16 +1758,9 @@ class _CanvasScreenState extends State<CanvasScreen> {
         '${two(t.hour)}:${two(t.minute)}';
   }
 
-  Future<CanvasPdfFonts> _pdfFonts() async {
-    Future<pw.Font> load(String name) async =>
-        pw.Font.ttf(await rootBundle.load('assets/fonts/$name'));
-    return CanvasPdfFonts(
-      regular: await load('NotoSerif-Regular.ttf'),
-      bold: await load('NotoSerif-Bold.ttf'),
-      italic: await load('NotoSerif-Italic.ttf'),
-      mono: await load('NotoSansMono-Regular.ttf'),
-    );
-  }
+  // L47-аудит: шрифты — общий кэш процесса, а не 4 загрузки на
+  // каждый экспорт мимо него.
+  Future<CanvasPdfFonts> _pdfFonts() => loadCanvasPdfFonts();
 
   /// Байты экспорта в формате, выбранном в шапке.
   Future<({String name, Uint8List bytes, String mime})>
