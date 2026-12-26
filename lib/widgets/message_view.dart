@@ -98,6 +98,12 @@ class MessageView extends StatelessWidget {
   final bool streaming;
   final VoidCallback? onRegenerate;
 
+  /// L42: продолжить именно этот прерванный ответ в то же
+  /// сообщение с контекстом исходного запроса. Отдельно от
+  /// onRegenerate: повтор создаёт ответ заново, продолжение
+  /// дописывает частичный текст.
+  final VoidCallback? onContinueInterrupted;
+
   /// Части сообщения (ImagePart/VideoPart/AudioPart) для прямого отображения.
   /// По умолчанию пусто: обычные сообщения рендерятся как раньше.
   final List<MessagePart> parts;
@@ -139,6 +145,7 @@ class MessageView extends StatelessWidget {
     required this.message,
     this.streaming = false,
     this.onRegenerate,
+    this.onContinueInterrupted,
     this.parts = const <MessagePart>[],
     this.onResumePendingJob,
     this.onOpenCanvas,
@@ -448,11 +455,13 @@ class MessageView extends StatelessWidget {
                                 fontSize: 13, color: p.muted),
                           ),
                         ),
-                        if (onRegenerate != null)
+                        if (onContinueInterrupted != null ||
+                            onRegenerate != null)
                           TextButton(
                             key: const ValueKey(
                                 'message_interrupted_continue'),
-                            onPressed: onRegenerate,
+                            onPressed:
+                                onContinueInterrupted ?? onRegenerate,
                             child: const Text('Продолжить'),
                           ),
                       ],

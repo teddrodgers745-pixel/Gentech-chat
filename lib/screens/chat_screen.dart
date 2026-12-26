@@ -47,6 +47,7 @@ import '../core/generation/parameter_validation_exception.dart';
 import '../core/generation/user_param_override_store.dart';
 import '../core/models/generation_schema.dart';
 import '../core/models/param_spec.dart';
+import '../core/search/search_controller.dart';
 import '../core/search/search_strategy.dart';
 import '../features/composer/modes/image_gen_mode.dart';
 import '../core/utils/reasoning_mapper.dart';
@@ -71,6 +72,7 @@ import '../features/canvas/canvas_store.dart';
 import '../features/canvas/file_intent.dart';
 import '../features/canvas/generated_file_service.dart';
 import '../features/composer/adaptive_chat_input_bar.dart';
+import '../features/chat/continuation_context.dart';
 import '../features/composer/chat_tools.dart';
 import '../widgets/attachment_strip.dart';
 import '../widgets/message_view.dart';
@@ -1447,7 +1449,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
               ..errorCode = 'interrupted'
               ..errorText = 'Ответ прервался, пока приложение было '
                   'свёрнуто. Частичный текст сохранён; '
-                  '«Продолжить» отправит запрос заново.';
+                  '«Продолжить» допишет его с того же места.';
             repaired = true;
           }
         }
@@ -2243,6 +2245,12 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     required String? mediaQuality,
     required int? mediaSeed,
   }) async {
+    // L42: поиск фиксируется на момент отправки, а не продолжения.
+    final searchEnabledAtSend = chatSearch.enabled;
+    final searchModeAtSend = settings.searchMode;
+    final searchToolModelAtSend = settings.searchToolModel;
+    final webSearchSupportedAtSend = settings.webSearchSupported;
+    final reasoningLevelAtSend = settings.reasoningLevel;
     final modelId = cfg.model.trim();
     String genType;
     try {
@@ -2510,7 +2518,55 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     final shown = txt.isEmpty
         ? 'Вложения: ${picked.map((f) => f.name).join(', ')}'
         : txt;
-    chat.messages.add(ChatMessage(id: newId(), role: 'user', content: shown));
+    // L42: снимок текстового запроса на пользовательском сообщении:
+    // «Продолжить» после обрыва несёт инструмент, формат файла,
+    // поиск и настройки именно этого запроса, а не текущие.
+    final requestContext = TextRequestContext(
+      chatToolId: tool?.id ?? '',
+      requestedFileFormat: requestedFileFormat ?? '',
+      apiText: apiTxt,
+      searchEnabled: searchEnabledAtSend,
+      searchMode: searchModeAtSend,
+      searchToolModel: searchToolModelAtSend,
+      webSearchSupported: webSearchSupportedAtSend,
+      reasoningLevel: reasoningLevelAtSend,
+      systemPrompt: cfg.systemPrompt,
+      temperature: cfg.temperature,
+      stream: cfg.stream,
+      toolNeedsFetch: tool?.id == 'link_summary'
+          ? localPlan.needsProviderFetch
+          : (tool?.needsFetch ?? false),
+      toolSuppressSearch: tool?.suppressSearch ?? false,
+      toolFetchUrls:
+          tool?.id == 'link_summary' ? localPlan.providerFetchUrls : toolUrls,
+      attachments: <ContinuationAttachment>[
+        for (final f in picked)
+          ContinuationAttachment(name: f.name, path: f.path),
+      ],
+      preliminaryUsage: preliminaryUsage,
+      capsReasoning: caps.reasoning,
+      capsReasoningLevels: caps.reasoningLevels,
+      capsReasoningDefault: caps.reasoningDefault,
+      capsReasoningToggle: caps.reasoningToggle,
+      capsSupportsNativeSearch: caps.supportsNativeSearch,
+    );
+    chat.messages.add(ChatMessage(
+      id: newId(),
+      role: 'user',
+      content: shown,
+      generationSnapshot: GenerationSnapshot(
+        route: ModelTypes.text,
+        modelId: cfg.model.trim(),
+        connectionId: ModelTypeOverrideStore.resolveConnectionId(
+              baseUrl: cfg.baseUrl,
+              apiKey: cfg.apiKey,
+            ) ??
+            '',
+        connectionBaseUrl: cfg.baseUrl,
+        prompt: txt,
+        parameters: requestContext.toParameters(),
+      ),
+    ));
     if (chat.title == 'Новый чат') {
       chat.title = shown.length > 40 ? '${shown.substring(0, 40)}…' : shown;
     }
@@ -2549,6 +2605,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       requestedFileFormat: requestedFileFormat ?? '',
       cfgSnapshot: cfg,
       capsSnapshot: caps,
+      requestContext: requestContext,
     );
     // L34: документ с запрошенным форматом — приложение само
     // собирает файл локально и кладёт карточку под ответ, ещё до
@@ -3967,6 +4024,216 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     return true;
   }
 
+  ChatTool? _chatToolById(String id) {
+    for (final tool in kChatTools) {
+      if (tool.id == id) return tool;
+    }
+    return null;
+  }
+
+  /// L42: контекст прерванного/повторяемого текстового запроса.
+  /// Новый снимок несёт всё сам; старая история без снимка честно
+  /// восстанавливается из полей ответа и текста пользователя
+  /// (инструмент и формат на ответе уже сохранялись с L34).
+  TextRequestContext? _textContextFor(
+    Chat chat,
+    ChatMessage userMessage,
+    ChatMessage? reply,
+  ) {
+    final snap = userMessage.generationSnapshot;
+    final fromSnapshot = snap == null
+        ? null
+        : TextRequestContext.fromParameters(snap.parameters);
+    if (fromSnapshot != null) return fromSnapshot;
+    final txt = userMessage.content.trim();
+    if (txt.isEmpty) return null;
+    var toolId = reply?.chatToolId.trim() ?? '';
+    var format = reply?.requestedFileFormat.trim() ?? '';
+    if (toolId.isEmpty && format.isEmpty) {
+      final intent = detectFileIntent(txt);
+      if (intent != null) {
+        toolId = 'create_document';
+        format = intent.format;
+      }
+    }
+    final tool = _chatToolById(toolId);
+    var apiText = tool == null ? txt : tool.applyTo(txt);
+    if (format.isNotEmpty && toolId == 'create_document') {
+      apiText = '$apiText${fileIntentInstructionNote(format)}';
+    }
+    final cfg = effectiveConfig();
+    final caps = _activeModel.current;
+    return TextRequestContext(
+      chatToolId: toolId,
+      requestedFileFormat: format,
+      apiText: apiText,
+      searchEnabled: chatSearch.enabled,
+      searchMode: settings.searchMode,
+      searchToolModel: settings.searchToolModel,
+      webSearchSupported: settings.webSearchSupported,
+      reasoningLevel: settings.reasoningLevel,
+      systemPrompt: cfg.systemPrompt,
+      temperature: cfg.temperature,
+      stream: cfg.stream,
+      toolNeedsFetch: tool?.needsFetch ?? false,
+      toolSuppressSearch: tool?.suppressSearch ?? false,
+      toolFetchUrls: (tool?.needsFetch ?? false)
+          ? extractChatToolUrls(txt)
+          : const <String>[],
+      capsReasoning: caps.reasoning,
+      capsReasoningLevels: caps.reasoningLevels,
+      capsReasoningDefault: caps.reasoningDefault,
+      capsReasoningToggle: caps.reasoningToggle,
+      capsSupportsNativeSearch: caps.supportsNativeSearch,
+    );
+  }
+
+  /// L42: завершение документа после обычной генерации,
+  /// продолжения и повтора — один путь: карточка готового файла
+  /// сама, затем авто-открытие Canvas, если пользователь в чате.
+  Future<void> _postProcessDocumentReply(
+    Chat chat,
+    ChatMessage reply,
+    TextRequestContext context,
+  ) async {
+    if (context.requestedFileFormat.isNotEmpty) {
+      await _maybeGenerateRequestedFile(
+        chat,
+        reply,
+        context.requestedFileFormat,
+      );
+    }
+    final tool = _chatToolById(context.chatToolId);
+    if (shouldAutoOpenCanvas(
+      opensCanvas: tool?.opensCanvas ?? false,
+      success: true,
+      sameChat: mounted &&
+          store.current?.id == chat.id &&
+          (ModalRoute.of(context)?.isCurrent ?? true),
+      content: reply.content,
+    )) {
+      await _openCanvas(chat, reply);
+    }
+  }
+
+  /// L42: запуск текстового запроса по снимку контекста.
+  /// [existingReply] задан — продолжение прерванного ответа в то же
+  /// сообщение; null — повтор целиком новым сообщением.
+  Future<ChatMessage?> _runTextFromContext(
+    Chat chat,
+    ChatMessage userMessage,
+    TextRequestContext context, {
+    ChatMessage? existingReply,
+  }) async {
+    final snap = userMessage.generationSnapshot;
+    final EffectiveConfig cfg;
+    if (snap != null && snap.route.trim().toLowerCase() == ModelTypes.text) {
+      final conn = _retryConnFor(snap);
+      if (conn == null) {
+        _snack(_retryConnectionError(snap));
+        return null;
+      }
+      cfg = EffectiveConfig(
+        baseUrl: conn.baseUrl,
+        apiKey: conn.apiKey,
+        model: conn.model,
+        systemPrompt: context.systemPrompt,
+        stream: context.stream,
+        temperature: context.temperature,
+      );
+    } else {
+      cfg = effectiveConfig();
+      if (cfg.apiKey.isEmpty) {
+        _snack('Создайте и выберите профиль модели в настройках');
+        return null;
+      }
+    }
+    final caps = ActiveModelCapabilities(
+      modelId: cfg.model,
+      normalizedId: HeuristicRules.normalize(cfg.model),
+      kind: ActiveModelKind.text,
+      reasoning: context.capsReasoning,
+      reasoningLevels: context.capsReasoningLevels,
+      reasoningDefault: context.capsReasoningDefault,
+      reasoningToggle: context.capsReasoningToggle,
+      supportsNativeSearch: context.capsSupportsNativeSearch,
+    );
+    dynamic apiContent;
+    try {
+      apiContent = await ChatService.buildUserContent(
+        context.apiText,
+        <PickedFileRef>[
+          for (final a in context.attachments)
+            PickedFileRef(a.name, a.path),
+        ],
+      );
+    } catch (_) {
+      apiContent = context.apiText;
+    }
+    final reply = await _runCompletion(
+      chat,
+      userApiContent: apiContent,
+      toolNeedsFetch: context.toolNeedsFetch,
+      toolSuppressSearch: context.toolSuppressSearch,
+      toolFetchUrls: context.toolFetchUrls,
+      preliminaryUsage: context.preliminaryUsage,
+      chatToolId: context.chatToolId,
+      requestedFileFormat: context.requestedFileFormat,
+      cfgSnapshot: cfg,
+      capsSnapshot: caps,
+      existingReply: existingReply,
+      continuationText: existingReply == null
+          ? null
+          : continuationInstruction(
+              context,
+              hasPartial: existingReply.content.trim().isNotEmpty,
+            ),
+      requestContext: context,
+    );
+    if (reply != null) {
+      await _postProcessDocumentReply(chat, reply, context);
+    }
+    return reply;
+  }
+
+  /// L42: «Продолжить» прерванный ответ. Частичный текст остаётся
+  /// в том же сообщении и дописывается; контекст — снимок исходного
+  /// запроса (инструмент, формат, поиск, модель), а не текущие
+  /// настройки экрана. Обычный чат без документа работает так же,
+  /// просто без карточки файла в конце.
+  Future<void> _continueInterrupted(Chat chat, ChatMessage reply) async {
+    if (_isGenerating(chat)) return;
+    final idx = chat.messages.indexOf(reply);
+    if (idx < 0) return;
+    ChatMessage? userMessage;
+    for (var i = idx - 1; i >= 0; i--) {
+      if (chat.messages[i].role == 'user') {
+        userMessage = chat.messages[i];
+        break;
+      }
+    }
+    if (userMessage == null) {
+      _snack('Исходный запрос не найден, отправьте его заново.');
+      return;
+    }
+    final context = _textContextFor(chat, userMessage, reply);
+    if (context == null) {
+      _snack('Исходный запрос не найден, отправьте его заново.');
+      return;
+    }
+    final gen = _beginGeneration(chat, 'text', () {});
+    try {
+      await _runTextFromContext(
+        chat,
+        userMessage,
+        context,
+        existingReply: reply,
+      );
+    } finally {
+      _endGeneration(chat, gen);
+    }
+  }
+
   /// Повтор последнего запроса. Читает снимок из user-сообщения и
   /// воспроизводит ИСХОДНЫЙ маршрут: видео -> /v1/media, картинка ->
   /// images API, текст -> _runCompletion, озвучка -> /audio/speech
@@ -3987,7 +4254,10 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _regenerateInner(Chat chat) async {
-    if (chat.messages.last.role == 'assistant') chat.messages.removeLast();
+    ChatMessage? removedReply;
+    if (chat.messages.last.role == 'assistant') {
+      removedReply = chat.messages.removeLast();
+    }
     if (chat.messages.isEmpty) return;
     _atBottom = true;
     _userScrolledUp = false;
@@ -3995,13 +4265,19 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     final last = chat.messages.last;
     final snap = last.role == 'user' ? last.generationSnapshot : null;
 
-    // Старая история без снимка либо текстовый маршрут — как раньше.
+    // Старая история без снимка: контекст восстанавливается из
+    // полей удалённого ответа и текста запроса (L42).
     if (snap == null) {
       if (effectiveConfig().apiKey.isEmpty) {
         _snack('Создайте и выберите профиль модели в настройках');
         return;
       }
-      await _runCompletion(chat);
+      final context = _textContextFor(chat, last, removedReply);
+      if (context == null) {
+        await _runCompletion(chat);
+      } else {
+        await _runTextFromContext(chat, last, context);
+      }
       return;
     }
 
@@ -4019,11 +4295,18 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       return;
     }
     if (route == ModelTypes.text) {
-      if (effectiveConfig().apiKey.isEmpty) {
-        _snack('Создайте и выберите профиль модели в настройках');
-        return;
+      // L42: повтор текстового запроса несёт тот же контекст, что
+      // и «Продолжить»: инструмент, формат файла и поиск снимка.
+      final context = _textContextFor(chat, last, removedReply);
+      if (context == null) {
+        if (effectiveConfig().apiKey.isEmpty) {
+          _snack('Создайте и выберите профиль модели в настройках');
+          return;
+        }
+        await _runCompletion(chat);
+      } else {
+        await _runTextFromContext(chat, last, context);
       }
-      await _runCompletion(chat);
       return;
     }
 
@@ -4349,16 +4632,31 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     String requestedFileFormat = '',
     EffectiveConfig? cfgSnapshot,
     ActiveModelCapabilities? capsSnapshot,
+    // L42: продолжение прерванного ответа дописывает то же
+    // сообщение, а не создаёт новое и не теряет частичный текст.
+    ChatMessage? existingReply,
+    String? continuationText,
+    TextRequestContext? requestContext,
   }) async {
-    final reply = ChatMessage(
-      id: newId(),
-      role: 'assistant',
-      chatToolId: chatToolId,
-      requestedFileFormat: requestedFileFormat,
-      // L41: маркер живого стрима; снимается при завершении.
-      errorCode: 'streaming',
-    );
-    chat.messages.add(reply);
+    final reply = existingReply ??
+        ChatMessage(
+          id: newId(),
+          role: 'assistant',
+          chatToolId: chatToolId,
+          requestedFileFormat: requestedFileFormat,
+          // L41: маркер живого стрима; снимается при завершении.
+          errorCode: 'streaming',
+        );
+    if (existingReply != null) {
+      reply
+        ..chatToolId = chatToolId
+        ..requestedFileFormat = requestedFileFormat
+        ..errorCode = 'streaming'
+        ..errorText = '';
+      if (!chat.messages.contains(reply)) chat.messages.add(reply);
+    } else {
+      chat.messages.add(reply);
+    }
     // L41: у каждого текстового стрима свой ChatService — стримы
     // разных чатов параллельны и останавливаются по отдельности.
     final service = ChatService();
@@ -4405,11 +4703,12 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     // нельзя пропускать через ReasoningMapper.fromId — он превращал
     // их в 'off' и блок reasoning не отправлялся вовсе.
     final String? reasoningEffort = caps.reasoningToggle
-        ? ReasoningToggle.effortForSaved(settings.reasoningLevel)
+        ? ReasoningToggle.effortForSaved(
+            requestContext?.reasoningLevel ?? settings.reasoningLevel)
         : ChatService.resolveReasoningEffort(
             supported: caps.reasoning,
             levels: caps.reasoningLevels,
-            savedLevel: settings.reasoningLevel,
+            savedLevel: requestContext?.reasoningLevel ?? settings.reasoningLevel,
             defaultEffort: caps.reasoningDefault,
           );
     final msgs = _buildHistoryMessages(chat, reply, cfg);
@@ -4420,6 +4719,21 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
           break;
         }
       }
+    }
+    // L42: частичный текст уходит модели как её собственный
+    // оборванный ответ, следом — явная инструкция дописать его
+    // по исходному заданию, а не начать документ заново.
+    if (existingReply != null && continuationText != null) {
+      if (reply.content.trim().isNotEmpty) {
+        msgs.add(<String, dynamic>{
+          'role': 'assistant',
+          'content': reply.content,
+        });
+      }
+      msgs.add(<String, dynamic>{
+        'role': 'user',
+        'content': continuationText,
+      });
     }
 
     ChatMessage? toolMsg;
@@ -4445,6 +4759,18 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
           preliminaryCost,
     ];
     final sources = <String>[];
+    // L42: стоимость и источники уже полученных раундов прерванного
+    // ответа не теряются и не дублируются: старые TextPart с
+    // метаданными снимаются, итог пересобирается одной частью.
+    if (existingReply != null) {
+      for (final part in List<MessagePart>.of(reply.parts)) {
+        if (part is TextPart && part.text.isEmpty) {
+          if (part.cost != null) roundCosts.add(part.cost!);
+          _mergeSources(sources, part.sources);
+          reply.parts.remove(part);
+        }
+      }
+    }
     // F4-markdown-root: слушатель onPaced (перезапись reply.content из
     // pacer.displayed) и подписка pacer?.displayed.addListener(onPaced)
     // удалены — это был КОРЕНЬ потери/дублирования пар `**`. Взаимодействие
@@ -4477,6 +4803,10 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         toolNeedsFetch: toolNeedsFetch,
         toolSuppressSearch: toolSuppressSearch,
         toolFetchUrls: toolFetchUrls,
+        searchEnabledOverride: requestContext?.searchEnabled,
+        searchModeOverride: requestContext?.searchMode,
+        searchToolModelOverride: requestContext?.searchToolModel,
+        webSearchSupportedOverride: requestContext?.webSearchSupported,
       )) {
         if (ch.toolName != null) {
           final jobId = (ch.toolJobId ?? '').trim();
@@ -4564,7 +4894,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         ..errorCode = 'interrupted'
         ..errorText = 'Ответ прервался, пока приложение было '
             'свёрнуто. Частичный текст сохранён; «Продолжить» '
-            'отправит запрос заново.';
+            'допишет его с того же места.';
     } else if (err != null) {
       reply
         ..errorCode = err.code
@@ -5156,6 +5486,10 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                       message: m,
                       streaming: live,
                       onRegenerate: canRegenerate ? _regenerate : null,
+                      onContinueInterrupted: canRegenerate &&
+                              m.errorCode.trim() == 'interrupted'
+                          ? () => _continueInterrupted(chat, m)
+                          : null,
                       // I2-image-restore-chat: кнопка «Повторить» на
                       // зависшей карточке ожидания — возобновление опроса
                       // той же задачи без нового POST.

@@ -406,6 +406,12 @@ class ChatService {
     bool toolNeedsFetch = false,
     bool toolSuppressSearch = false,
     List<String> toolFetchUrls = const <String>[],
+    // L42: снимок поиска исходного запроса для «Продолжить»:
+    // null — текущие глобальные настройки, как раньше.
+    bool? searchEnabledOverride,
+    String? searchModeOverride,
+    String? searchToolModelOverride,
+    bool? webSearchSupportedOverride,
   }) async* {
     _wasCancelled = false;
     _searchPending = true;
@@ -433,6 +439,10 @@ class ChatService {
         toolNeedsFetch: toolNeedsFetch,
         toolSuppressSearch: toolSuppressSearch,
         toolFetchUrls: toolFetchUrls,
+        searchEnabledOverride: searchEnabledOverride,
+        searchModeOverride: searchModeOverride,
+        searchToolModelOverride: searchToolModelOverride,
+        webSearchSupportedOverride: webSearchSupportedOverride,
         holder: holder,
       );
       final res = holder.result;
@@ -580,6 +590,10 @@ class ChatService {
       temperature: temperature,
       reasoningEffort: reasoningEffort,
       tools: const <Tool>[],
+      searchEnabledOverride: searchEnabledOverride,
+      searchModeOverride: searchModeOverride,
+      searchToolModelOverride: searchToolModelOverride,
+      webSearchSupportedOverride: webSearchSupportedOverride,
       holder: holder,
     );
     final res = holder.result;
@@ -618,6 +632,10 @@ class ChatService {
     bool toolNeedsFetch = false,
     bool toolSuppressSearch = false,
     List<String> toolFetchUrls = const <String>[],
+    bool? searchEnabledOverride,
+    String? searchModeOverride,
+    String? searchToolModelOverride,
+    bool? webSearchSupportedOverride,
     required _RoundHolder holder,
   }) {
     final src = _round(
@@ -632,6 +650,10 @@ class ChatService {
       toolNeedsFetch: toolNeedsFetch,
       toolSuppressSearch: toolSuppressSearch,
       toolFetchUrls: toolFetchUrls,
+      searchEnabledOverride: searchEnabledOverride,
+      searchModeOverride: searchModeOverride,
+      searchToolModelOverride: searchToolModelOverride,
+      webSearchSupportedOverride: webSearchSupportedOverride,
       holder: holder,
     );
     final p = pacer;
@@ -1352,6 +1374,10 @@ class ChatService {
     bool toolNeedsFetch = false,
     bool toolSuppressSearch = false,
     List<String> toolFetchUrls = const <String>[],
+    bool? searchEnabledOverride,
+    String? searchModeOverride,
+    String? searchToolModelOverride,
+    bool? webSearchSupportedOverride,
     required _RoundHolder holder,
   }) async* {
     // Автоматических повторов после 400 больше нет: распознанный
@@ -1391,6 +1417,10 @@ class ChatService {
         toolNeedsFetch: toolNeedsFetch,
         toolSuppressSearch: toolSuppressSearch,
         toolFetchUrls: toolFetchUrls,
+        searchEnabledOverride: searchEnabledOverride,
+        searchModeOverride: searchModeOverride,
+        searchToolModelOverride: searchToolModelOverride,
+        webSearchSupportedOverride: webSearchSupportedOverride,
         holder: holder,
       )) {
         yield chunk;
@@ -1471,6 +1501,10 @@ class ChatService {
     bool toolNeedsFetch = false,
     bool toolSuppressSearch = false,
     List<String> toolFetchUrls = const <String>[],
+    bool? searchEnabledOverride,
+    String? searchModeOverride,
+    String? searchToolModelOverride,
+    bool? webSearchSupportedOverride,
     required _RoundHolder holder,
   }) async* {
     final client = http.Client();
@@ -1498,8 +1532,11 @@ class ChatService {
       final isRouterAiConn = _isRouterAi(base);
       // L23-tools-fetch: выжимка по ссылке — только чтение страницы,
       // веб-поиск в этом запросе запрещён, даже если капсула включена.
-      final searchEnabled = chatSearch.enabled && !toolSuppressSearch;
-      var searchMode = SearchModes.fromId(settings.searchMode);
+      final searchEnabled =
+          (searchEnabledOverride ?? chatSearch.enabled) &&
+              !toolSuppressSearch;
+      var searchMode = SearchModes.fromId(
+          searchModeOverride ?? settings.searchMode);
       final firstRound = _searchPending;
       _searchPending = false;
 
@@ -1545,7 +1582,8 @@ class ChatService {
         // (в том числе запасной путь режима «провайдер» для модели без
         // вызова инструментов) — Polza и RouterAI ищут плагином web через
         // текущую модель: отдельная поисковая модель не нужна.
-        final configured = settings.searchToolModel.trim();
+        final configured =
+            (searchToolModelOverride ?? settings.searchToolModel).trim();
         final sm = configured.isNotEmpty
             ? configured
             : ((isPolza || isRouterAiConn) ? model : '');
@@ -1611,7 +1649,8 @@ class ChatService {
         model: model,
         searchEnabled: searchEnabled,
         mode: searchMode,
-        webSearchSupported: settings.webSearchSupported,
+        webSearchSupported:
+            webSearchSupportedOverride ?? settings.webSearchSupported,
         toolsSupported: modelAcceptsTools,
         needsFetch: toolNeedsFetch,
         suppressSearch: toolSuppressSearch,
@@ -1708,7 +1747,7 @@ class ChatService {
             bodyMap,
             _lastUserText(history),
             searchMode.id,
-            settings.searchToolModel,
+            searchToolModelOverride ?? settings.searchToolModel,
           );
         } catch (_) {}
       }
