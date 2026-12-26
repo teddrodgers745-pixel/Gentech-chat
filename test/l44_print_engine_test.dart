@@ -69,6 +69,37 @@ void main() {
       expect(prepared, contains("script-src 'none'"));
       expect(prepared, contains("connect-src 'none'"));
     });
+
+    test('недоверенный HTML санитизируется, https-ссылки целы', () {
+      final prepared = prepareHtmlForPdfPrint(
+          '<html><head><style>@import url(https://evil.example/x.css);'
+          'p{color:red}</style><script>alert(1)</script></head>'
+          '<body><p onclick="evil()">Текст</p>'
+          '<iframe src="https://evil.example"></iframe>'
+          '<img src="https://evil.example/x.png" alt="картинка">'
+          '<a href="javascript:alert(1)">опасная</a>'
+          '<a href="https://pmc.ncbi.nlm.nih.gov/articles/PMC1/">'
+          'источник</a></body></html>');
+      expect(prepared, isNot(contains('<script')));
+      expect(prepared, isNot(contains('<iframe')));
+      expect(prepared, isNot(contains('onclick')));
+      expect(prepared, isNot(contains('javascript:')));
+      expect(prepared, isNot(contains('evil.example')));
+      expect(prepared, contains('color:red'));
+      expect(prepared,
+          contains('href="https://pmc.ncbi.nlm.nih.gov/articles/PMC1/"'));
+    });
+
+    test('длинный URL коротким текстом, адрес сохранён', () {
+      final html = markdownToPrintHtml(
+        title: 'T',
+        text: 'Источник https://pmc.ncbi.nlm.nih.gov/articles/'
+            'PMC4448683/ с длинным адресом.',
+      );
+      expect(html,
+          contains('href="https://pmc.ncbi.nlm.nih.gov/articles/PMC4448683/"'));
+      expect(html, contains('pmc.ncbi.nlm.nih.gov/…'));
+    });
   });
 
   group('L44-PREAMBLE: мета-инструкции начала и конца', () {

@@ -24,7 +24,7 @@ import 'canvas_edit.dart';
 import 'canvas_store.dart';
 import 'export_menu.dart';
 import 'generated_file_service.dart'
-    show GeneratedFileSource, HtmlPdfPrinter, buildGeneratedFileData;
+    show GeneratedFileSource, HtmlPdfPrinter, PdfExportService;
 
 /// L36-export-menu-top (Tedd, 2026-12-25): шапка Canvas — просто
 /// информация «Markdown · версий: 1», не кнопка. Иконка справа
@@ -78,7 +78,7 @@ String canvasInitialExportFormat(
 
 /// Байты экспорта в выбранном формате. L44: тот же единый путь
 /// сборки, что просмотрщик и карточка файла
-/// (buildGeneratedFileData): PDF печатает адаптер Chromium для
+/// (PdfExportService): PDF печатает адаптер Chromium для
 /// HTML, markdown и кода одинаково в обоих местах, текстовые
 /// форматы — исходник как есть. Раньше Canvas собирал PDF своим
 /// путём и перевод в PDF там не делался, а в просмотрщике
@@ -93,7 +93,7 @@ Future<({String name, Uint8List bytes, String mime})>
   Future<CanvasPdfFonts> Function()? fontsLoader,
   HtmlPdfPrinter? htmlPdfPrinter,
 }) async {
-  final data = await buildGeneratedFileData(
+  final data = await PdfExportService.buildSnapshot(
     source: GeneratedFileSource(
       title: title,
       text: text,

@@ -23,6 +23,56 @@ String _escapeHtml(String s) => s
     .replaceAll('>', '&gt;')
     .replaceAll('"', '&quot;');
 
+
+/// L44 (ревью Астры): HTML модели — недоверенный. Перед печатью
+/// вырезаются script/iframe/object/embed/form/base/link,
+/// обработчики событий on*, внешние импорты/картинки/шрифты и
+/// опасные протоколы ссылок; разрешённые inline-стили и обычные
+/// https-ссылки сохраняются. Нативно JS и сеть тоже выключены —
+/// это второй рубеж, а не единственный.
+String sanitizeHtmlForPdfPrint(String html) {
+  var out = html;
+  out = out.replaceAll(
+      RegExp(r'<(script|iframe|object|embed|form|base|link)\b[^>]*>'
+          r'(.*?</\1\s*>)?',
+          caseSensitive: false, dotAll: true),
+      '');
+  out = out.replaceAll(
+      RegExp(r'<meta\b[^>]*http-equiv\s*=\s*["\x27]?refresh[^>]*>',
+          caseSensitive: false),
+      '');
+  // Обработчики событий и опасные протоколы в атрибутах.
+  out = out.replaceAll(
+      RegExp(r'\son\w+\s*=\s*("[^"]*"|\x27[^\x27]*\x27|[^\s>]+)',
+          caseSensitive: false),
+      '');
+  out = out.replaceAllMapped(
+      RegExp(r'\b(href|src|action)\s*=\s*("([^"]*)"|\x27([^\x27]*)\x27)',
+          caseSensitive: false), (m) {
+    final attr = m.group(1)!.toLowerCase();
+    final value = (m.group(3) ?? m.group(4) ?? '').trim();
+    final low = value.toLowerCase();
+    final dangerous = low.startsWith('javascript:') ||
+        low.startsWith('vbscript:') ||
+        low.startsWith('data:text/html') ||
+        low.startsWith('file:') ||
+        low.startsWith('content:');
+    final externalResource = attr == 'src' &&
+        (low.startsWith('http://') || low.startsWith('https://') ||
+            low.startsWith('//'));
+    if (dangerous || externalResource) return '$attr="#"';
+    return m.group(0)!;
+  });
+  // Внешние импорты и url() в стилях.
+  out = out.replaceAll(
+      RegExp(r'@import[^;]+;', caseSensitive: false), '');
+  out = out.replaceAll(
+      RegExp(r'url\(\s*["\x27]?(https?:)?//[^)]*\)',
+          caseSensitive: false),
+      'none');
+  return out;
+}
+
 /// Печатная нормализация HTML перед адаптером Chromium.
 ///
 /// Контрольный документ Tedd несёт двойные поля: @page margin
@@ -33,7 +83,8 @@ String _escapeHtml(String s) => s
 /// задумано. CSP режет внешние загрузки и скрипты в самой
 /// копии печати; нативно JS и сеть тоже выключены. Сам
 /// HTML-файл пользователя не меняется.
-String prepareHtmlForPdfPrint(String html) {
+String prepareHtmlForPdfPrint(String rawHtml) {
+  final html = sanitizeHtmlForPdfPrint(rawHtml);
   const style = '<style id="gentech-print-normalize">'
       '@page { size: A4; margin: 12mm; }'
       'html, body { width: auto !important; max-width: none !important;'
@@ -91,6 +142,23 @@ String _markWideTables(String bodyHtml) {
   );
 }
 
+
+/// Длинные автолинкованные URL видимым текстом — домен с
+/// многоточием, адрес в href сохраняется целиком: таблица не
+/// распирается сырой ссылкой, ссылка остаётся кликабельной.
+String _shortenLongLinkText(String bodyHtml) {
+  return bodyHtml.replaceAllMapped(
+    RegExp(r'<a href="(https?://[^"]+)">([^<]+)</a>'),
+    (m) {
+      final href = m.group(1)!;
+      final text = m.group(2)!;
+      if (text != href || href.length <= 48) return m.group(0)!;
+      final host = Uri.tryParse(href)?.host ?? href;
+      return '<a href="$href">$host/…</a>';
+    },
+  );
+}
+
 const String _printCss = '''
 @page { size: A4; margin: 16mm 14mm 18mm 14mm;
   @bottom-center { content: counter(page) " / " counter(pages);
@@ -106,7 +174,7 @@ h2 { font-size: 15pt; line-height: 1.3; margin: 18pt 0 8pt 0;
 h3 { font-size: 12.5pt; margin: 14pt 0 6pt 0; break-after: avoid; }
 h4, h5, h6 { font-size: 11pt; margin: 12pt 0 5pt 0;
   break-after: avoid; }
-p { margin: 0 0 8pt 0; orphans: 2; widows: 2; }
+p { margin: 0 0 8pt 0; orphans: 3; widows: 3; }
 a { color: #1a56a8; text-decoration: none; overflow-wrap: anywhere; }
 ul, ol { margin: 0 0 8pt 0; padding-left: 18pt; }
 li { margin-bottom: 3pt; }
@@ -121,11 +189,11 @@ pre code { background: transparent; padding: 0; font-size: 8.5pt; }
 table { border-collapse: collapse; width: 100%;
   margin: 0 0 12pt 0; font-size: 9.5pt; line-height: 1.4;
   table-layout: auto; }
-table.wide-table { font-size: 8.5pt; line-height: 1.35; }
+table.wide-table { font-size: 9pt; line-height: 1.35; }
 thead { display: table-header-group; }
 th, td { border: 0.5pt solid #b8afa3; padding: 4pt 6pt;
   vertical-align: top; text-align: left;
-  overflow-wrap: break-word; }
+  overflow-wrap: anywhere; }
 th { background: #e8ded2; font-weight: bold; }
 tr { break-inside: avoid; }
 hr { border: none; border-top: 0.7pt solid #b8afa3;
@@ -145,11 +213,11 @@ String markdownToPrintHtml({
   required String text,
 }) {
   final clean = stripModelFilePreamble(text);
-  final body = _markWideTables(md.markdownToHtml(
+  final body = _shortenLongLinkText(_markWideTables(md.markdownToHtml(
     clean,
     extensionSet: md.ExtensionSet.gitHubFlavored,
     encodeHtml: true,
-  ));
+  )));
   return '<!doctype html><html lang="ru"><head><meta charset="utf-8">'
       '<title>${_escapeHtml(title)}</title>'
       '<style>$_printCss</style></head><body>$body</body></html>';

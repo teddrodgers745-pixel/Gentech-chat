@@ -235,6 +235,28 @@ Future<GeneratedFileData> buildGeneratedFileData({
   );
 }
 
+
+/// L44 (ревью Астры): единый сервис экспорта снимка документа.
+/// Canvas и просмотрщик вызывают только его, собственных
+/// конвертаций у экранов нет — расхождения форматов между
+/// экранами исключены по построению.
+class PdfExportService {
+  const PdfExportService._();
+
+  static Future<GeneratedFileData> buildSnapshot({
+    required GeneratedFileSource source,
+    required String requestedFormat,
+    Future<CanvasPdfFonts> Function()? fontsLoader,
+    HtmlPdfPrinter? htmlPdfPrinter,
+  }) =>
+      buildGeneratedFileData(
+        source: source,
+        requestedFormat: requestedFormat,
+        fontsLoader: fontsLoader,
+        htmlPdfPrinter: htmlPdfPrinter,
+      );
+}
+
 /// Собирает файл и пишет байты в приватную папку приложения.
 /// Имя на диске детерминировано парой сообщение+хэш исходника:
 /// пересборка после правки пишет новый файл и не трогает старый,

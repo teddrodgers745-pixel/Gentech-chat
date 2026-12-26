@@ -265,7 +265,7 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
       });
     }
     try {
-      final data = await buildGeneratedFileData(
+      final data = await PdfExportService.buildSnapshot(
         source: _source,
         requestedFormat: format,
       );

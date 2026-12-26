@@ -21,6 +21,7 @@ import android.print.PrintDocumentInfo
 import android.provider.MediaStore
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
@@ -545,6 +546,16 @@ class GentechDownloadsPlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
                     if (request?.isForMainFrame == true) {
                         fail(error?.description?.toString())
                     }
+                }
+
+                override fun onRenderProcessGone(
+                    view: WebView?,
+                    detail: RenderProcessGoneDetail?,
+                ): Boolean {
+                    // Рендер-процесс WebView умер: честная ошибка
+                    // вместо зависания, очередь идёт дальше.
+                    fail("Рендер HTML для PDF прервался, документ не изменён")
+                    return true
                 }
 
                 override fun onPageFinished(view: WebView?, url: String?) {
