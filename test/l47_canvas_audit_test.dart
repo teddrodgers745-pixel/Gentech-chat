@@ -382,23 +382,6 @@ void main() {
             messageId: 'm47v',
             meta: meta,
             pdfRenderer: const _FakePdfRenderer(),
-            pdfInspectLoader: (path) async => <String, dynamic>{
-              'links': <dynamic>[],
-              'hits': <dynamic>[],
-              'hasText': true,
-              'lines': <dynamic>[
-                <String, dynamic>{
-                  'page': 0,
-                  'text': 'Второй абзац документа.',
-                  'left': 72.0,
-                  'top': 400.0,
-                  'right': 520.0,
-                  'bottom': 430.0,
-                  'pageWidth': 595.28,
-                  'pageHeight': 841.89,
-                },
-              ],
-            },
             pdfInspectLoader: (path, query) async =>
                 <String, dynamic>{
               'links': <dynamic>[],
