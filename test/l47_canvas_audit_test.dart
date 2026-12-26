@@ -338,6 +338,7 @@ void main() {
       await _until(
           tester, find.byKey(const ValueKey('file_viewer_pdf_page_0')));
       expect(find.text('Исходник'), findsNothing);
+    });
   });
 
   group('L47-SEARCH: выход из поиска убирает пометки', () {
