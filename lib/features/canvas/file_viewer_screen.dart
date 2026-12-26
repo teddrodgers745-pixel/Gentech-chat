@@ -128,6 +128,7 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
   bool _busy = false;
   String? _error;
   Future<void>? _converting;
+  int _convertToken = 0;
 
   /// Хэш текста, из которого собран показанный файл. Отличается от
   /// хэша текущего источника — файл устарел, показываем пометку.
@@ -254,6 +255,8 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
   }
 
   Future<void> _convertInner(String format) async {
+    final token = ++_convertToken;
+    final previousFormat = _data?.format ?? _format;
     if (mounted) {
       setState(() {
         _busy = true;
@@ -295,7 +298,7 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
             ? meta.localPath
             : await _writeTempPdf(data);
       }
-      if (!mounted) return;
+      if (!mounted || token != _convertToken) return;
       setState(() {
         _data = data;
         _meta = meta;
@@ -308,12 +311,22 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
       _loadResumePage();
       widget.onMetaChanged?.call(meta);
     } catch (_) {
-      if (!mounted) return;
+      if (!mounted || token != _convertToken) return;
       setState(() {
         _busy = false;
-        _error = 'Не удалось собрать файл в формате '
-            '${generatedFileFormatLabel(format)}. Документ не изменён.';
+        // L43: прежний формат остаётся показанным и выбранным:
+        // раньше _format залипал на PDF после ошибки и повторный
+        // выбор PDF в меню был no-op — «переход в PDF не работает».
+        _format = previousFormat;
+        _error = _data == null
+            ? 'Не удалось собрать файл в формате '
+                '${generatedFileFormatLabel(format)}. Документ не изменён.'
+            : null;
       });
+      if (_data != null) {
+        _snack('Не удалось собрать файл в формате '
+            '${generatedFileFormatLabel(format)}. Документ не изменён.');
+      }
     }
   }
 

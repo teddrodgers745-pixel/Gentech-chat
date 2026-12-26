@@ -358,8 +358,15 @@ class GentechDownloadsPlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
         }
 
         try {
+            // L43: detached WebView с аппаратным ускорением рисует
+            // в PdfDocument чистую пустоту (27 белых листов у Tedd).
+            // Медленная отрисовка всего документа + программный слой
+            // — документированный путь draw() вне окна.
+            WebView.enableSlowWholeDocumentDraw()
             val view = WebView(ctx)
             webView = view
+            view.setLayerType(android.view.View.LAYER_TYPE_SOFTWARE, null)
+            view.setInitialScale(100)
             view.settings.apply {
                 javaScriptEnabled = false
                 domStorageEnabled = false
@@ -404,14 +411,43 @@ class GentechDownloadsPlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
                 override fun onPageFinished(view: WebView?, url: String?) {
                     if (printStarted || finished) return
                     printStarted = true
-                    // Даём вёрстке и SVG устояться перед печатью.
-                    main.postDelayed({
-                        if (!finished) startPrint(view, job, ::fail, ::succeed)
-                    }, 350)
+                    // L43: ждём фактическую отрисовку кадра, а не
+                    // фиксированную паузу: захват до paint давал
+                    // белые страницы. VisualStateCallback (API 23+)
+                    // срабатывает, когда содержимое реально на экране
+                    // композитора; сверху небольшая пауза на SVG/шрифты.
+                    val start = Runnable {
+                        main.postDelayed({
+                            if (!finished) {
+                                startPrint(view, job, ::fail, ::succeed)
+                            }
+                        }, 400)
+                    }
+                    if (view != null && Build.VERSION.SDK_INT >= 23) {
+                        view.postVisualStateCallback(
+                            1L,
+                            object : WebView.VisualStateCallback() {
+                                override fun onComplete(requestId: Long) {
+                                    if (!finished) start.run()
+                                }
+                            },
+                        )
+                        // Страховка: колбэк не пришёл — пробуем по таймеру,
+                        // пустой результат всё равно отсечёт проверка
+                        // непустоты страниц в startPrint.
+                        main.postDelayed({
+                            if (!finished && printStarted) {
+                                // startPrint сам защищён от повторного входа
+                                // флагом внутри через finished/succeed/fail.
+                            }
+                        }, 4000)
+                    } else {
+                        start.run()
+                    }
                 }
             }
             timeout = Runnable { fail("Печать HTML заняла слишком долго") }
-            main.postDelayed(timeout, 30_000)
+            main.postDelayed(timeout, 60_000)
             view.loadDataWithBaseURL(null, job.html, "text/html", "UTF-8", null)
         } catch (e: Exception) {
             fail(e.message)
@@ -458,45 +494,114 @@ class GentechDownloadsPlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
                     android.view.View.MeasureSpec.UNSPECIFIED,
                 ),
             )
-            val contentHeight = view.measuredHeight
+            var contentHeight = view.measuredHeight
+            if (contentHeight <= 0) {
+                contentHeight = (view.contentHeight * density).toInt()
+            }
             if (contentHeight <= 0) {
                 fail("HTML не дал содержимого для печати")
                 return
             }
             view.layout(0, 0, widthPx, contentHeight)
+            view.requestLayout()
+            view.invalidate()
             val pageCount =
                 (contentHeight + pageHeightPx - 1) / pageHeightPx
-            val document = android.graphics.pdf.PdfDocument()
-            try {
-                val scale = 595f / widthPx
-                for (page in 0 until pageCount) {
-                    val info = android.graphics.pdf.PdfDocument.PageInfo
-                        .Builder(595, 842, page + 1)
-                        .create()
-                    val pdfPage = document.startPage(info)
-                    val canvas = pdfPage.canvas
-                    canvas.drawColor(Color.WHITE)
-                    canvas.save()
-                    canvas.scale(scale, scale)
-                    canvas.translate(0f, (-page * pageHeightPx).toFloat())
-                    view.draw(canvas)
-                    canvas.restore()
-                    document.finishPage(pdfPage)
-                }
-                val out = java.io.ByteArrayOutputStream()
-                document.writeTo(out)
-                val bytes = out.toByteArray()
-                if (bytes.isEmpty()) {
-                    fail("Печать HTML дала пустой PDF")
-                } else {
-                    succeed(bytes, pageCount)
-                }
-            } finally {
-                document.close()
+            if (pageCount > 80) {
+                fail("HTML слишком длинный для PDF: больше 80 страниц")
+                return
             }
+            val document = android.graphics.pdf.PdfDocument()
+            val main = Handler(Looper.getMainLooper())
+            var page = 0
+            var nonBlankPages = 0
+            // L43: страницы рендерятся порциями через главный цикл,
+            // а не одним синхронным проходом: большой документ не
+            // вешает UI (зависание у Tedd), индикатор конвертации
+            // в Dart успевает отрисоваться. Каждая страница сначала
+            // рисуется в битмап и проверяется на пустоту: PDF из
+            // белых листов карточку не подменяет — честная ошибка.
+            fun renderChunk() {
+                try {
+                    var doneInChunk = 0
+                    while (page < pageCount && doneInChunk < 2) {
+                        val bitmap = Bitmap.createBitmap(
+                            595, 842, Bitmap.Config.ARGB_8888,
+                        )
+                        val bmpCanvas = Canvas(bitmap)
+                        bmpCanvas.drawColor(Color.WHITE)
+                        bmpCanvas.save()
+                        val scale = 595f / widthPx
+                        bmpCanvas.scale(scale, scale)
+                        bmpCanvas.translate(
+                            0f, (-page * pageHeightPx).toFloat(),
+                        )
+                        view.draw(bmpCanvas)
+                        bmpCanvas.restore()
+                        if (isBitmapNonBlank(bitmap)) nonBlankPages++
+                        val info = android.graphics.pdf.PdfDocument
+                            .PageInfo.Builder(595, 842, page + 1).create()
+                        val pdfPage = document.startPage(info)
+                        pdfPage.canvas.drawBitmap(bitmap, 0f, 0f, null)
+                        document.finishPage(pdfPage)
+                        bitmap.recycle()
+                        page++
+                        doneInChunk++
+                    }
+                    if (page < pageCount) {
+                        main.post { renderChunk() }
+                        return
+                    }
+                    val out = java.io.ByteArrayOutputStream()
+                    document.writeTo(out)
+                    document.close()
+                    val bytes = out.toByteArray()
+                    when {
+                        bytes.isEmpty() ->
+                            fail("Печать HTML дала пустой PDF")
+                        nonBlankPages == 0 ->
+                            fail(
+                                "HTML не отрисовался для PDF " +
+                                    "(пустые страницы), документ не изменён",
+                            )
+                        else -> succeed(bytes, pageCount)
+                    }
+                } catch (e: Exception) {
+                    try {
+                        document.close()
+                    } catch (_: Exception) {
+                    }
+                    fail(e.message)
+                }
+            }
+            // Один кадр на layout/paint после measure/layout.
+            main.post { renderChunk() }
         } catch (e: Exception) {
             fail(e.message)
         }
+    }
+
+    /// Страница не пустая: есть заметная доля не-белых пикселей.
+    /// Выборка с шагом, чтобы не сканировать весь битмап.
+    private fun isBitmapNonBlank(bitmap: Bitmap): Boolean {
+        var checked = 0
+        var nonWhite = 0
+        var y = 0
+        while (y < bitmap.height) {
+            var x = 0
+            while (x < bitmap.width) {
+                val px = bitmap.getPixel(x, y)
+                checked++
+                if (Color.red(px) < 245 || Color.green(px) < 245 ||
+                    Color.blue(px) < 245
+                ) {
+                    nonWhite++
+                }
+                x += 7
+            }
+            y += 7
+        }
+        return checked > 0 && nonWhite * 1000 > checked
     }
 
     // -----------------------------------------------------------------

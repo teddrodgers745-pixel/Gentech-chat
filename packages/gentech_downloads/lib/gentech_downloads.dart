@@ -7,6 +7,8 @@
 // канала нет или он возвращает null — вызывающий код уходит в
 // фолбэк в папку приложения / честно показывает ошибку.
 
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
@@ -59,13 +61,21 @@ class GentechDownloads {
     required String html,
     required String title,
   }) async {
-    final result = await _channel.invokeMapMethod<String, dynamic>(
-      'htmlToPdf',
-      <String, dynamic>{'html': html, 'title': title},
-    );
+    // L43: честный таймаут вместо вечного зависания конвертации.
+    final result = await _channel
+        .invokeMapMethod<String, dynamic>(
+          'htmlToPdf',
+          <String, dynamic>{'html': html, 'title': title},
+        )
+        .timeout(const Duration(seconds: 70));
     final bytes = result?['bytes'];
     if (bytes is! Uint8List || bytes.isEmpty) {
       throw StateError('Печать HTML не отдала PDF');
+    }
+    // L43: битый/пустой результат карточку не подменяет.
+    if (bytes.length < 5 ||
+        String.fromCharCodes(bytes.sublist(0, 5)) != '%PDF-') {
+      throw StateError('Печать HTML отдала не PDF');
     }
     final count = result?['pageCount'];
     return (

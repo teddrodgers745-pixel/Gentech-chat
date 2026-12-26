@@ -267,6 +267,101 @@ Future<Uint8List> buildCanvasPdf({
   required CanvasPdfFonts fonts,
   bool compress = true,
 }) async {
+  try {
+    return await _buildCanvasPdfMain(
+      title: title,
+      text: text,
+      type: type,
+      fonts: fonts,
+      compress: compress,
+    );
+  } catch (_) {
+    // L43: сложная пагинация (склейки заголовков, outline, таблицы)
+    // на отдельных документах может падать/вешать MultiPage —
+    // конвертация в PDF из-за этого не должна умирать целиком.
+    // Запасная сборка тем же видом первого варианта, но простыми
+    // блоками без склеек и закладок: текст, заголовки, ссылки.
+    return _buildCanvasPdfSimple(
+      title: title,
+      text: text,
+      type: type,
+      fonts: fonts,
+      compress: compress,
+    );
+  }
+}
+
+Future<Uint8List> _buildCanvasPdfSimple({
+  required String title,
+  required String text,
+  required CanvasDocType type,
+  required CanvasPdfFonts fonts,
+  required bool compress,
+}) async {
+  final styles = _Styles(fonts);
+  final fullTitle = _fullPdfTitle(title, text, type);
+  final blocks = <pw.Widget>[];
+  if (type == CanvasDocType.code) {
+    blocks.add(pw.Text(sanitizeForPdfFont(fullTitle),
+        style: styles.heading(1)));
+    blocks.addAll(_codeChunks(styles, text));
+  } else {
+    final nodes = md.Document(
+      extensionSet: md.ExtensionSet.gitHubFlavored,
+      encodeHtml: false,
+    ).parseLines(text.split('\n'));
+    final hasHeading = nodes.any(
+        (n) => n is md.Element && RegExp(r'^h[1-6]$').hasMatch(n.tag));
+    if (!hasHeading && fullTitle.trim().isNotEmpty) {
+      blocks.add(pw.Text(sanitizeForPdfFont(fullTitle),
+          style: styles.heading(1)));
+    }
+    // Те же блоки, но без _assembleBlocks: никаких Inseparable.
+    blocks.addAll(_renderBlocks(_PdfBuild(styles), nodes));
+    if (blocks.isEmpty) {
+      blocks.add(_paragraph(
+          styles, [pw.TextSpan(text: sanitizeForPdfFont(text))]));
+    }
+  }
+  final doc = pw.Document(
+    compress: compress,
+    title: sanitizeForPdfFont(fullTitle),
+    author: 'GenTech Chat',
+    creator: 'GenTech Chat',
+    producer: 'GenTech Chat',
+  );
+  doc.addPage(
+    pw.MultiPage(
+      pageFormat: PdfPageFormat.a4,
+      margin: const pw.EdgeInsets.fromLTRB(48, 44, 48, 48),
+      maxPages: 160,
+      theme: pw.ThemeData.withFont(
+        base: fonts.regular,
+        bold: fonts.bold,
+        italic: fonts.italic,
+        boldItalic: fonts.bold,
+        fontFallback: [fonts.mono],
+      ),
+      footer: (context) => pw.Align(
+        alignment: pw.Alignment.centerRight,
+        child: pw.Text(
+          '${context.pageNumber} / ${context.pagesCount}',
+          style: styles.small,
+        ),
+      ),
+      build: (_) => blocks,
+    ),
+  );
+  return _cleanProducer(await doc.save());
+}
+
+Future<Uint8List> _buildCanvasPdfMain({
+  required String title,
+  required String text,
+  required CanvasDocType type,
+  required CanvasPdfFonts fonts,
+  bool compress = true,
+}) async {
   final styles = _Styles(fonts);
   final fullTitle = _fullPdfTitle(title, text, type);
   final build = _PdfBuild(styles);

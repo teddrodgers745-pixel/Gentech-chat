@@ -178,6 +178,10 @@ Future<GeneratedFileData> buildGeneratedFileData({
       type: source.type,
       fonts: await (fontsLoader ?? loadCanvasPdfFonts)(),
     );
+    if (bytes.length < 5 ||
+        String.fromCharCodes(bytes.sublist(0, 5)) != '%PDF-') {
+      throw StateError('Генератор не отдал PDF');
+    }
     return GeneratedFileData(
       fileName: fileName,
       format: format,
