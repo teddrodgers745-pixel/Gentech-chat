@@ -165,6 +165,7 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
   List<PdfSearchHit> _searchHits = const <PdfSearchHit>[];
   int _searchHitIndex = -1;
   bool _searchHasText = true;
+  int _searchToken = 0;
 
   int get _searchTotal => _searchHits.length;
 
@@ -198,8 +199,11 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
         ? const <PdfLinkAnnotation>[]
         : parsePdfLinkAnnotations(bytes);
     _searchPagesText = null;
+    _searchToken++;
+    _searchQuery = '';
     _searchHits = const <PdfSearchHit>[];
     _searchHitIndex = -1;
+    _searchBusy = false;
     final path = _pdfPath;
     if (path != null && bytes != null) {
       loadPdfLinkAnnotations(
@@ -282,6 +286,10 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
   Future<void> _convertInner(String format) async {
     final token = ++_convertToken;
     final previousFormat = _data?.format ?? _format;
+    // L47-аудит: снимок источника фиксируется до await; хэш и
+    // мета считаются от него, а не от текста после печати —
+    // правка во время конвертации честно помечает файл устаревшим.
+    final sourceSnapshot = _source;
     if (mounted) {
       setState(() {
         _busy = true;
@@ -291,34 +299,26 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
     }
     try {
       final data = await PdfExportService.buildSnapshot(
-        source: _source,
+        source: sourceSnapshot,
         requestedFormat: format,
       );
-      GeneratedFileMeta meta;
+      GeneratedFileMeta? meta;
       try {
         meta = await storeGeneratedFileData(
           messageId: widget.messageId,
-          sourceText: _source.text,
+          sourceText: sourceSnapshot.text,
           data: data,
         );
       } catch (_) {
-        // Записать в папку приложения не удалось: превью всё равно
-        // показываем из памяти, карточка честно останется с прежним
-        // файлом или без файла, а не с выдуманным путём.
-        meta = GeneratedFileMeta(
-          fileName: data.fileName,
-          format: data.format,
-          mimeType: data.mimeType,
-          sizeBytes: data.bytes.length,
-          pageCount: data.pageCount,
-          localPath: _meta?.localPath ?? '',
-          sourceHash: generatedFileSourceHash(_source.text),
-          createdAt: DateTime.now(),
-        );
+        // L47-аудит: записать не удалось — превью показываем из
+        // памяти, но мету в чат НЕ отправляем: раньше карточка
+        // получала новый формат/размер с путём старого файла.
+        meta = null;
       }
       String? pdfPath;
       if (data.format == 'pdf') {
-        pdfPath = meta.localPath.isNotEmpty &&
+        pdfPath = meta != null &&
+                meta.localPath.isNotEmpty &&
                 await File(meta.localPath).exists()
             ? meta.localPath
             : await _writeTempPdf(data);
@@ -326,15 +326,16 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
       if (!mounted || token != _convertToken) return;
       setState(() {
         _data = data;
-        _meta = meta;
+        if (meta != null) _meta = meta;
         _pdfPath = pdfPath;
-        _previewHash = meta.sourceHash;
+        _previewHash =
+            meta?.sourceHash ?? generatedFileSourceHash(sourceSnapshot.text);
         _busy = false;
         _initialPage = 1;
         _refreshLinks(data.format == 'pdf' ? data.bytes : null);
       });
       _loadResumePage();
-      widget.onMetaChanged?.call(meta);
+      if (meta != null) widget.onMetaChanged?.call(meta);
     } catch (_) {
       if (!mounted || token != _convertToken) return;
       setState(() {
@@ -422,8 +423,25 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
   /// страницам тем же PDFBox, что чтение вложений. Подсветка
   /// слов на битмапе недоступна без координат — честно прыгаем
   /// на страницу и показываем число совпадений на ней.
+  /// L47: закрытие поиска убирает подсветку полностью
+  /// (замечание Tedd: жёлтые и оранжевые пометки оставались).
+  /// Токен отменяет ещё летящий поиск, чтобы он не вернул
+  /// пометки после закрытия.
+  void _closeSearch() {
+    _searchToken++;
+    _searchController.clear();
+    setState(() {
+      _searchOpen = false;
+      _searchBusy = false;
+      _searchQuery = '';
+      _searchHits = const <PdfSearchHit>[];
+      _searchHitIndex = -1;
+    });
+  }
+
   Future<void> _runSearch(String query) async {
     final q = query.trim();
+    final token = ++_searchToken;
     setState(() {
       _searchQuery = q;
       _searchHitIndex = -1;
@@ -474,7 +492,7 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
           }
         }
       }
-      if (!mounted) return;
+      if (!mounted || token != _searchToken) return;
       final found = hits;
       setState(() {
         _searchBusy = false;
@@ -486,7 +504,7 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
         _pdfViewKey.currentState?.jumpToMatch(found.first);
       }
     } catch (_) {
-      if (!mounted) return;
+      if (!mounted || token != _searchToken) return;
       setState(() => _searchBusy = false);
       _snack('Не удалось прочитать текст PDF для поиска.');
     }
@@ -527,6 +545,17 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
               autofocus: true,
               textInputAction: TextInputAction.search,
               onSubmitted: _runSearch,
+              onChanged: (v) {
+                if (v.trim().isEmpty && _searchHits.isNotEmpty) {
+                  _searchToken++;
+                  setState(() {
+                    _searchQuery = '';
+                    _searchHits = const <PdfSearchHit>[];
+                    _searchHitIndex = -1;
+                    _searchBusy = false;
+                  });
+                }
+              },
               decoration: const InputDecoration(
                 hintText: 'Найти в документе',
                 isDense: true,
@@ -561,7 +590,7 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
             key: const ValueKey('file_viewer_search_close'),
             tooltip: 'Закрыть поиск',
             icon: const Icon(Icons.close_rounded),
-            onPressed: () => setState(() => _searchOpen = false),
+            onPressed: _closeSearch,
           ),
         ],
       ),
@@ -676,7 +705,9 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
                   tooltip: 'Найти в документе',
                   icon: const Icon(Icons.search_rounded),
                   onPressed: () =>
-                      setState(() => _searchOpen = !_searchOpen),
+                      _searchOpen
+                          ? _closeSearch()
+                          : setState(() => _searchOpen = true),
                 ),
               if (_isPdf)
                 IconButton(
