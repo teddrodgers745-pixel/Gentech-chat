@@ -228,7 +228,7 @@ void main() {
 
       await pumpCanvas(tester, _longDocument(), systemPanel: true);
       // Шапка — просто информация, формат там не меняется.
-      expect(find.textContaining('PDF · версий:'), findsOneWidget);
+      expect(find.textContaining('Markdown · версий:'), findsOneWidget);
 
       await tester.tap(find.byKey(const ValueKey('canvas_export')));
       await tester.pump(const Duration(milliseconds: 350));
