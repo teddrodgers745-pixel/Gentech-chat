@@ -211,7 +211,7 @@ void main() {
           printedHtml = html;
           printedTitle = title;
           return (
-            bytes: Uint8List.fromList('%PDF-fake'.codeUnits),
+            bytes: Uint8List.fromList('%PDF-fake\n%%EOF'.codeUnits),
             pageCount: 7,
           );
         },
@@ -258,13 +258,13 @@ void main() {
         language: 'html',
         format: 'pdf',
         htmlPdfPrinter: ({required html, required title}) async => (
-          bytes: Uint8List.fromList('%PDF-canvas'.codeUnits),
+          bytes: Uint8List.fromList('%PDF-canvas\n%%EOF'.codeUnits),
           pageCount: 3,
         ),
       );
       expect(data.name, endsWith('.pdf'));
       expect(data.mime, 'application/pdf');
-      expect(String.fromCharCodes(data.bytes), '%PDF-canvas');
+      expect(String.fromCharCodes(data.bytes), '%PDF-canvas\n%%EOF');
     });
   });
 

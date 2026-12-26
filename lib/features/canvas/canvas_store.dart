@@ -37,7 +37,12 @@ class SharedPreferencesCanvasBackend implements CanvasStorageBackend {
   @override
   Future<void> write(String key, String value) async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(key, value);
+    final ok = await prefs.setString(key, value);
+    // L47-аудит: незаписанные данные не должны рапортоваться
+    // успехом — версии терялись молча.
+    if (!ok) {
+      throw StateError('Не удалось записать документ Canvas');
+    }
   }
 }
 
@@ -79,8 +84,17 @@ class CanvasStore {
     required String messageId,
     required CanvasCandidate candidate,
   }) async {
-    final existing = await load(CanvasDocument.idFor(chatId, messageId));
+    final id = CanvasDocument.idFor(chatId, messageId);
+    final existing = await load(id);
     if (existing != null) return existing;
+    // L47-аудит: битая запись не затирается кандидатом молча —
+    // сохраняем её копию рядом, чтобы версии можно было спасти.
+    try {
+      final raw = await _backend.read(_key(id));
+      if (raw != null && raw.isNotEmpty) {
+        await _backend.write('${_key(id)}_corrupt_backup', raw);
+      }
+    } catch (_) {}
     final doc = CanvasDocument.fromCandidate(
       chatId: chatId,
       messageId: messageId,
@@ -105,12 +119,22 @@ class CanvasStore {
       throw CanvasTooLargeException(text.length);
     }
     if (doc.versions.isNotEmpty && doc.text == text) return false;
+    final before = List<CanvasVersion>.of(doc.versions);
     doc.versions.add(CanvasVersion(
       text: text,
       createdAt: now ?? DateTime.now(),
       origin: origin,
     ));
-    await save(doc);
+    try {
+      await save(doc);
+    } catch (_) {
+      // L47-аудит: версия не всплывёт при следующем сохранении,
+      // если UI честно сказал «не удалось».
+      doc.versions
+        ..clear()
+        ..addAll(before);
+      rethrow;
+    }
     return true;
   }
 

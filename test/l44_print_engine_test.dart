@@ -160,7 +160,7 @@ void main() {
         htmlPdfPrinter: ({required html, required title}) async {
           printedHtml = html;
           return (
-            bytes: Uint8List.fromList('%PDF-printed'.codeUnits),
+            bytes: Uint8List.fromList('%PDF-printed\n%%EOF'.codeUnits),
             pageCount: 2,
           );
         },
@@ -181,7 +181,7 @@ void main() {
         required String title,
       }) async =>
           (
-            bytes: Uint8List.fromList('%PDF-same'.codeUnits),
+            bytes: Uint8List.fromList('%PDF-same\n%%EOF'.codeUnits),
             pageCount: 4,
           );
       final viewer = await buildGeneratedFileData(
@@ -224,7 +224,7 @@ void main() {
         source: htmlSource,
         requestedFormat: 'pdf',
         htmlPdfPrinter: ({required html, required title}) async => (
-          bytes: Uint8List.fromList('%PDF-retry'.codeUnits),
+          bytes: Uint8List.fromList('%PDF-retry\n%%EOF'.codeUnits),
           pageCount: 9,
         ),
       );

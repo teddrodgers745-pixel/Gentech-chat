@@ -169,7 +169,7 @@ void main() {
         source: htmlSource,
         requestedFormat: 'pdf',
         htmlPdfPrinter: ({required html, required title}) async => (
-          bytes: Uint8List.fromList('%PDF-printed'.codeUnits),
+          bytes: Uint8List.fromList('%PDF-printed\n%%EOF'.codeUnits),
           pageCount: 3,
         ),
       );

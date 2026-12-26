@@ -105,8 +105,18 @@ Future<CanvasPdfFonts>? _fontsCache;
 
 /// Шрифты PDF из ассетов, один раз на процесс (тот же набор, что
 /// экспорт Canvas в L33).
-Future<CanvasPdfFonts> loadCanvasPdfFonts() =>
-    _fontsCache ??= _loadCanvasPdfFonts();
+Future<CanvasPdfFonts> loadCanvasPdfFonts() {
+  final cached = _fontsCache;
+  if (cached != null) return cached;
+  final future = _loadCanvasPdfFonts();
+  _fontsCache = future;
+  // L47-аудит: упавшая загрузка шрифтов не должна отравлять кэш
+  // на весь процесс — следующий экспорт попробует снова.
+  future.then((_) {}, onError: (_) {
+    if (identical(_fontsCache, future)) _fontsCache = null;
+  });
+  return future;
+}
 
 Future<CanvasPdfFonts> _loadCanvasPdfFonts() async {
   Future<pw.Font> load(String name) async =>
@@ -146,9 +156,17 @@ void validateGeneratedPdf(Uint8List bytes, int? pageCount) {
       String.fromCharCodes(bytes.sublist(0, 5)) != '%PDF-') {
     throw StateError('Печатный движок не отдал PDF');
   }
-  if (pageCount != null && (pageCount <= 0 || pageCount > 200)) {
+  // L47-аудит: обрезанный/битый PDF без %%EOF не должен заменять
+  // хороший файл на карточке.
+  final tailStart = bytes.length > 2048 ? bytes.length - 2048 : 0;
+  final tail = String.fromCharCodes(bytes.sublist(tailStart));
+  if (!tail.contains('%%EOF')) {
+    throw StateError('Печатный движок отдал обрезанный PDF');
+  }
+  final pages = pageCount ?? pdfPageCount(bytes);
+  if (pages != null && (pages <= 0 || pages > 200)) {
     throw StateError('Печатный движок отдал PDF с числом страниц '
-        '$pageCount');
+        '$pages');
   }
 }
 
@@ -190,18 +208,11 @@ Future<GeneratedFileData> buildGeneratedFileData({
       CanvasDocType.code =>
         codeToPrintHtml(title: source.title, text: source.text),
     };
+    ({Uint8List bytes, int? pageCount}) printed;
     try {
-      final printed = await (htmlPdfPrinter ?? _defaultHtmlPdfPrinter)(
+      printed = await (htmlPdfPrinter ?? _defaultHtmlPdfPrinter)(
         html: printHtml,
         title: source.title,
-      );
-      validateGeneratedPdf(printed.bytes, printed.pageCount);
-      return GeneratedFileData(
-        fileName: fileName,
-        format: format,
-        mimeType: 'application/pdf',
-        bytes: printed.bytes,
-        pageCount: printed.pageCount ?? pdfPageCount(printed.bytes),
       );
     } catch (_) {
       if (source.type == CanvasDocType.html) rethrow;
@@ -223,6 +234,16 @@ Future<GeneratedFileData> buildGeneratedFileData({
         pageCount: pdfPageCount(bytes),
       );
     }
+    // Валидация вне catch: битый/слишком длинный результат печати
+    // не маскируется запасным генератором другого вида.
+    validateGeneratedPdf(printed.bytes, printed.pageCount);
+    return GeneratedFileData(
+      fileName: fileName,
+      format: format,
+      mimeType: 'application/pdf',
+      bytes: printed.bytes,
+      pageCount: printed.pageCount ?? pdfPageCount(printed.bytes),
+    );
   }
   // Текстовые форматы: исходный текст документа как есть. Markdown
   // в .txt не «улучшаем» и не режем разметку молча — файл честно
@@ -243,18 +264,47 @@ Future<GeneratedFileData> buildGeneratedFileData({
 class PdfExportService {
   const PdfExportService._();
 
+  /// L47-аудит (эффективность): кэш собранных PDF по хэшу
+  /// исходника. Смена формата туда-обратно и повторный экспорт
+  /// неизменённого документа не печатают заново. Только боевой
+  /// движок: инжекции тестов кэш обходят, чтобы фейк вызывался
+  /// предсказуемо. Держим последние 4 результата.
+  static final Map<String, GeneratedFileData> _pdfCache =
+      <String, GeneratedFileData>{};
+
   static Future<GeneratedFileData> buildSnapshot({
     required GeneratedFileSource source,
     required String requestedFormat,
     Future<CanvasPdfFonts> Function()? fontsLoader,
     HtmlPdfPrinter? htmlPdfPrinter,
-  }) =>
-      buildGeneratedFileData(
-        source: source,
-        requestedFormat: requestedFormat,
-        fontsLoader: fontsLoader,
-        htmlPdfPrinter: htmlPdfPrinter,
-      );
+  }) async {
+    final cacheable =
+        htmlPdfPrinter == null && requestedFormat.toLowerCase() == 'pdf';
+    final key = cacheable
+        ? '${generatedFileSourceHash(source.text)}|${source.type.name}|'
+            '${source.language}|${source.title}'
+        : null;
+    if (key != null) {
+      final hit = _pdfCache.remove(key);
+      if (hit != null) {
+        _pdfCache[key] = hit;
+        return hit;
+      }
+    }
+    final data = await buildGeneratedFileData(
+      source: source,
+      requestedFormat: requestedFormat,
+      fontsLoader: fontsLoader,
+      htmlPdfPrinter: htmlPdfPrinter,
+    );
+    if (key != null && data.format == 'pdf') {
+      _pdfCache[key] = data;
+      while (_pdfCache.length > 4) {
+        _pdfCache.remove(_pdfCache.keys.first);
+      }
+    }
+    return data;
+  }
 }
 
 /// Собирает файл и пишет байты в приватную папку приложения.

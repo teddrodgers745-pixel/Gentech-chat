@@ -30,6 +30,49 @@ String _escapeHtml(String s) => s
 /// опасные протоколы ссылок; разрешённые inline-стили и обычные
 /// https-ссылки сохраняются. Нативно JS и сеть тоже выключены —
 /// это второй рубеж, а не единственный.
+String _decodeAttrEntities(String v) {
+  var out = v.replaceAllMapped(RegExp(r'&#(\d+);?'), (m) {
+    final c = int.tryParse(m.group(1)!);
+    return (c == null || c <= 0 || c > 0x10FFFF)
+        ? ''
+        : String.fromCharCode(c);
+  });
+  out = out.replaceAllMapped(RegExp(r'&#x([0-9a-fA-F]+);?'), (m) {
+    final c = int.tryParse(m.group(1)!, radix: 16);
+    return (c == null || c <= 0 || c > 0x10FFFF)
+        ? ''
+        : String.fromCharCode(c);
+  });
+  return out
+      .replaceAll('&colon;', ':')
+      .replaceAll('&Tab;', '\t')
+      .replaceAll('&NewLine;', '\n')
+      .replaceAll('&amp;', '&');
+}
+
+/// Схема ссылки после декодирования сущностей и удаления
+/// управляющих символов/пробелов, как это делает браузер:
+/// `java&#115;cript:` и ` java\tscript:` не проходят.
+bool _isDangerousUrl(String raw) {
+  final decoded = _decodeAttrEntities(raw);
+  final compact = decoded.replaceAll(RegExp(r'[\x00-\x20\x7f]'), '');
+  final low = compact.toLowerCase();
+  return low.startsWith('javascript:') ||
+      low.startsWith('vbscript:') ||
+      low.startsWith('data:text/html') ||
+      low.startsWith('data:application/xhtml') ||
+      low.startsWith('file:') ||
+      low.startsWith('content:') ||
+      low.startsWith('blob:');
+}
+
+bool _isExternalResource(String raw) {
+  final low = _decodeAttrEntities(raw).trim().toLowerCase();
+  return low.startsWith('http://') ||
+      low.startsWith('https://') ||
+      low.startsWith('//');
+}
+
 String sanitizeHtmlForPdfPrint(String html) {
   var out = html;
   out = out.replaceAll(
@@ -41,27 +84,39 @@ String sanitizeHtmlForPdfPrint(String html) {
       RegExp(r'<meta\b[^>]*http-equiv\s*=\s*["\x27]?refresh[^>]*>',
           caseSensitive: false),
       '');
-  // Обработчики событий и опасные протоколы в атрибутах.
+  // Обработчики событий: пробел или слеш перед on*, значения в
+  // кавычках и без.
   out = out.replaceAll(
-      RegExp(r'\son\w+\s*=\s*("[^"]*"|\x27[^\x27]*\x27|[^\s>]+)',
+      RegExp(r'[\s/]on\w+\s*=\s*("[^"]*"|\x27[^\x27]*\x27|[^\s>]+)',
           caseSensitive: false),
-      '');
+      ' ');
+  // Ссылки/ресурсы: href/src/action/formaction/poster/srcset,
+  // значения в кавычках и без, сущности декодируются перед
+  // проверкой схемы.
   out = out.replaceAllMapped(
-      RegExp(r'\b(href|src|action)\s*=\s*("([^"]*)"|\x27([^\x27]*)\x27)',
+      RegExp(
+          r'\b(href|src|action|formaction|poster)\s*=\s*'
+          r'("([^"]*)"|\x27([^\x27]*)\x27|([^\s>]+))',
           caseSensitive: false), (m) {
     final attr = m.group(1)!.toLowerCase();
-    final value = (m.group(3) ?? m.group(4) ?? '').trim();
-    final low = value.toLowerCase();
-    final dangerous = low.startsWith('javascript:') ||
-        low.startsWith('vbscript:') ||
-        low.startsWith('data:text/html') ||
-        low.startsWith('file:') ||
-        low.startsWith('content:');
-    final externalResource = attr == 'src' &&
-        (low.startsWith('http://') || low.startsWith('https://') ||
-            low.startsWith('//'));
-    if (dangerous || externalResource) return '$attr="#"';
+    final value = m.group(3) ?? m.group(4) ?? m.group(5) ?? '';
+    final resource = attr == 'src' || attr == 'poster';
+    if (_isDangerousUrl(value) ||
+        (resource && _isExternalResource(value))) {
+      return '$attr="#"';
+    }
     return m.group(0)!;
+  });
+  out = out.replaceAllMapped(
+      RegExp(r'\bsrcset\s*=\s*("([^"]*)"|\x27([^\x27]*)\x27|[^\s>]+)',
+          caseSensitive: false), (m) {
+    final value = m.group(2) ?? m.group(3) ?? '';
+    final bad = value
+        .split(',')
+        .any((part) =>
+            _isDangerousUrl(part.trim()) ||
+            _isExternalResource(part.trim()));
+    return bad ? 'srcset=""' : m.group(0)!;
   });
   // Внешние импорты и url() в стилях.
   out = out.replaceAll(
@@ -109,17 +164,34 @@ String prepareHtmlForPdfPrint(String rawHtml) {
       "script-src 'none'; connect-src 'none'; frame-src 'none'; "
       "form-action 'none'; base-uri 'none'"
       '">';
-  final headClose =
-      RegExp(r'</head\s*>', caseSensitive: false).firstMatch(html);
-  if (headClose != null) {
-    return html.replaceRange(headClose.start, headClose.start, style);
+  // L47-аудит: CSP — рано в head, нормализующий стиль — последним
+  // в body, чтобы авторский CSS не перекрывал поля листа и
+  // ширину. Комментарии не должны уводить вставку: ищем вне их.
+  final withoutComments =
+      html.replaceAll(RegExp(r'<!--.*?-->', dotAll: true), '');
+  final cspStart = style.indexOf('<meta');
+  final cssPart = style.substring(0, cspStart);
+  final cspPart = style.substring(cspStart);
+  var out = html;
+  if (RegExp(r'</head\s*>', caseSensitive: false)
+      .hasMatch(withoutComments)) {
+    out = out.replaceFirstMapped(
+        RegExp(r'</head\s*>', caseSensitive: false),
+        (m) => '$cspPart${m.group(0)}');
+  } else if (RegExp(r'<body[^>]*>', caseSensitive: false)
+      .hasMatch(withoutComments)) {
+    out = out.replaceFirstMapped(
+        RegExp(r'<body[^>]*>', caseSensitive: false),
+        (m) => '${m.group(0)}$cspPart');
+  } else {
+    out = '$cspPart$out';
   }
-  final bodyOpen =
-      RegExp(r'<body[^>]*>', caseSensitive: false).firstMatch(html);
-  if (bodyOpen != null) {
-    return html.replaceRange(bodyOpen.end, bodyOpen.end, style);
+  final bodyClose =
+      RegExp(r'</body\s*>', caseSensitive: false).allMatches(out).lastOrNull;
+  if (bodyClose != null) {
+    return out.replaceRange(bodyClose.start, bodyClose.start, cssPart);
   }
-  return '$style$html';
+  return '$out$cssPart';
 }
 
 /// Широким таблицам (4+ колонки) — класс с уменьшенным шрифтом
@@ -213,12 +285,21 @@ String markdownToPrintHtml({
   required String text,
 }) {
   final clean = stripModelFilePreamble(text);
-  final body = _shortenLongLinkText(_markWideTables(md.markdownToHtml(
+  // L47-аудит: markdown — тоже недоверенный вход. Ссылки
+  // javascript:/file: и внешние картинки из него не должны
+  // попадать в экспортируемый PDF; CSP второй рубеж.
+  final body = sanitizeHtmlForPdfPrint(
+      _shortenLongLinkText(_markWideTables(md.markdownToHtml(
     clean,
     extensionSet: md.ExtensionSet.gitHubFlavored,
     encodeHtml: true,
-  )));
+  ))));
   return '<!doctype html><html lang="ru"><head><meta charset="utf-8">'
+      '<meta http-equiv="Content-Security-Policy" content="'
+      "default-src 'none'; style-src 'unsafe-inline'; "
+      "img-src data: blob:; font-src data:; script-src 'none'; "
+      "connect-src 'none'; frame-src 'none'; base-uri 'none'"
+      '">'
       '<title>${_escapeHtml(title)}</title>'
       '<style>$_printCss</style></head><body>$body</body></html>';
 }

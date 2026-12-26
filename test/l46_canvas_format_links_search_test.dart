@@ -179,7 +179,7 @@ void main() {
             htmlPdfPrinter: ({required html, required title}) async {
               printed.add(html);
               return (
-                bytes: Uint8List.fromList('%PDF-1.4 fake'.codeUnits),
+                bytes: Uint8List.fromList('%PDF-1.4 fake\n%%EOF'.codeUnits),
                 pageCount: 2,
               );
             },

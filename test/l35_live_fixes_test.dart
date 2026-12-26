@@ -203,7 +203,7 @@ void main() {
         // печатным движком и разбирает ссылки PDFBox.
         if (call.method == 'htmlToPdf') {
           return <String, dynamic>{
-            'bytes': Uint8List.fromList('%PDF-1.4 fake'.codeUnits),
+            'bytes': Uint8List.fromList('%PDF-1.4 fake\n%%EOF'.codeUnits),
             'pageCount': 1,
           };
         }
