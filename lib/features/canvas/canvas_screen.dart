@@ -883,7 +883,6 @@ class _CanvasScreenState extends State<CanvasScreen> {
       _fragments.add(candidate);
       _fragments.sort((a, b) => a.start.compareTo(b.start));
     });
-    _snack('Фрагмент добавлен. Напишите инструкцию внизу.');
   }
 
   void _onHtmlBlockTap(String text) {
@@ -1798,7 +1797,7 @@ class _BlockEditSheetState extends State<_BlockEditSheet> {
       padding: EdgeInsets.fromLTRB(
           16, 14, 16, 14 + media.viewInsets.bottom),
       child: SizedBox(
-        height: media.size.height * 0.55,
+        height: media.size.height * 0.45,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [

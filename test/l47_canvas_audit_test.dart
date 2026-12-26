@@ -316,6 +316,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 450));
       await _until(
           tester, find.byKey(const ValueKey('canvas_block_sheet_field')));
+      await tester.pumpAndSettle();
       await tester.enterText(
           find.byKey(const ValueKey('canvas_block_sheet_field')),
           'Второй абзац, правка на странице PDF.');

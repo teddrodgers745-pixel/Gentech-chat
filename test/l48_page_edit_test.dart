@@ -141,6 +141,7 @@ void main() {
           find.byKey(const ValueKey('canvas_md_doc_block_2')));
       await _until(
           tester, find.byKey(const ValueKey('canvas_block_sheet_field')));
+      await tester.pumpAndSettle();
       await tester.enterText(
           find.byKey(const ValueKey('canvas_block_sheet_field')),
           'Не сохранять это.');
@@ -154,6 +155,7 @@ void main() {
           find.byKey(const ValueKey('canvas_md_doc_block_2')));
       await _until(
           tester, find.byKey(const ValueKey('canvas_block_sheet_field')));
+      await tester.pumpAndSettle();
       await tester.enterText(
           find.byKey(const ValueKey('canvas_block_sheet_field')),
           'Второй абзац, изменённый нажатием.');
