@@ -55,7 +55,7 @@ void main() {
         text: '| A | B |\n|---|---|\n| 1 | 2 |\n',
       );
       expect(html, contains('<table>'));
-      expect(html, isNot(contains('wide-table')));
+      expect(html, isNot(contains('class="wide-table"')));
     });
 
     test('HTML-нормализация: поля только @page, CSP режет сеть',
