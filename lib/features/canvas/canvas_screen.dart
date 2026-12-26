@@ -437,9 +437,19 @@ class _CanvasScreenState extends State<CanvasScreen> {
             ? meta.localPath
             : await _writeTempPdf(data);
       }
+      // Разбор PDFBox по каналу — только когда есть кому отдать
+      // результат или подменён загрузчик: без канала (тесты)
+      // вызов висел и конвертация не завершалась.
       final links = path == null
           ? const <PdfLinkAnnotation>[]
-          : await loadPdfLinkAnnotations(path: path, bytes: data.bytes);
+          : await loadPdfLinkAnnotations(
+              path: path,
+              bytes: data.bytes,
+              inspectLoader: widget.onMetaChanged == null &&
+                      widget.pdfInspectLoader == null
+                  ? (path) async => null
+                  : widget.pdfInspectLoader,
+            );
       if (!mounted || token != _convertToken) return;
       setState(() {
         _busy = false;
@@ -804,7 +814,11 @@ class _CanvasScreenState extends State<CanvasScreen> {
             MediaQuery.viewPaddingOf(ctx).bottom;
         return Padding(
           padding: EdgeInsets.fromLTRB(16, 14, 16, 14 + bottom),
-          child: Column(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+                maxHeight: MediaQuery.sizeOf(ctx).height * 0.7),
+            child: SingleChildScrollView(
+              child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -853,11 +867,16 @@ class _CanvasScreenState extends State<CanvasScreen> {
                 ],
               ),
             ],
+              ),
+            ),
           ),
         );
       },
     );
-    controller.dispose();
+    // Лист ещё анимируется наружу и перестраивает поле:
+    // освобождать контроллер сразу нельзя.
+    Future<void>.delayed(
+        const Duration(milliseconds: 500), controller.dispose);
     return result;
   }
 

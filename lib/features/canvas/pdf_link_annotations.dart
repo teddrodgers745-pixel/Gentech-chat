@@ -333,8 +333,9 @@ List<PdfTextLine> pdfTextLinesFromInspect(Object? raw) {
 /// разметка markdown и пунктуация по краям не мешают.
 String normalizeBlockMatchText(String text) {
   var s = text.toLowerCase();
-  s = s.replaceAll(RegExp(r'(\p{L})[-‐]\s+(\p{L})', unicode: true),
-      r'$1$2');
+  s = s.replaceAllMapped(
+      RegExp(r'(\p{L})[-‐]\s+(\p{L})', unicode: true),
+      (m) => '${m.group(1)}${m.group(2)}');
   s = s.replaceAll(RegExp(r'[#>*_`~\[\]()|]'), ' ');
   s = s.replaceAll(RegExp(r'\s+'), ' ').trim();
   return s;
