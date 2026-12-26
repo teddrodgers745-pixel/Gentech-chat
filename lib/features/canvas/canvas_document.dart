@@ -135,41 +135,94 @@ String canvasTitleFor(CanvasDocType type, String language, String text,
   return _typeName(type, language);
 }
 
-/// L41: срезает явную служебную преамбулу модели про
-/// невозможность приложить файл («Готовый файл я приложить не
-/// могу, поэтому ниже — текст… скопируйте в Word/Google Docs и
-/// сохраните как PDF») в начале ответа: в документ, карточку и
-/// имя файла она не попадает (живой PDF Tedd 2026-12-26).
-/// Срезается только первый абзац и только при явных маркерах
-/// мета-отказа; обычный текст не калечится, при сомнении
-/// возвращается исходный текст.
+/// L41+L44: срезает явные служебные мета-инструкции модели про
+/// невозможность приложить файл и ручную конвертацию («Прикрепить
+/// бинарный PDF-файл в этом чате я не могу… текст можно перенести
+/// в Word или Google Docs и экспортировать в PDF», «сохраните как
+/// .md и конвертируйте (pandoc, typora, Obsidian)») в начале и
+/// конце документа: в документ, карточку, имя файла и печатный
+/// PDF они не попадают (живые PDF Tedd 2026-12-26).
+///
+/// Режутся только предложения с явными маркерами мета-отказа или
+/// ручного экспорта, в первых и последних абзацах: содержательный
+/// абзац, где отказ стоит рядом с кратким выводом, сохраняет
+/// вывод. Обычный текст про Word/PDF без отказа и инструкции
+/// не калечится; при сомнении возвращается исходный текст.
+final RegExp _metaFileSentenceRe = RegExp(
+  r'(не\s+могу|невозможно|не\s+удастся)[^.!\n]{0,80}'
+  r'(прикрепить|приложить|создать|сгенерировать|отправить|прислать)'
+  r'[^.!\n]{0,60}(файл|pdf|пдф|документ)'
+  r'|(прикрепить|приложить)[^.!\n]{0,60}не\s+могу'
+  r'|ниже\s*[—-]\s*готовый\s+текст'
+  r'|готовый\s+(файл|текст\s+документа)[^.!\n]{0,60}'
+  r'(приложить|прикрепить|ниже)'
+  r'|(скопируйте|вставьте|перенесите|перенести|вставить|скопировать)'
+  r'[^.!\n]{0,80}(word|google\s*docs|гугл\s*док)'
+  r'|(word|google\s*docs)[^.!\n]{0,80}'
+  r'(экспортируйте|сохраните|скачайте|конвертируйте)'
+  r'|(сохраните|сохранить|экспортируйте|конвертируйте|конвертировать)'
+  r'[^.!\n]{0,80}(как\s+pdf|в\s+pdf|как\s+\.md|pandoc|typora|obsidian)'
+  r'|(pandoc|typora|obsidian)[^.!\n]{0,60}(конверт|экспорт|pdf)',
+  caseSensitive: false,
+);
+
+bool _isMetaFileSentence(String sentence) =>
+    _metaFileSentenceRe.hasMatch(sentence.toLowerCase());
+
+/// Убирает мета-предложения из одного абзаца; null — абзац был
+/// целиком служебным.
+String? _stripMetaSentences(String paragraph) {
+  if (!_isMetaFileSentence(paragraph)) return paragraph;
+  final sentences = paragraph
+      .split(RegExp(r'(?<=[.!?])\s+'))
+      .where((s) => s.trim().isNotEmpty)
+      .toList();
+  final kept =
+      sentences.where((s) => !_isMetaFileSentence(s)).toList();
+  if (kept.length == sentences.length) return paragraph;
+  final rest = kept.join(' ').trim();
+  return rest.isEmpty ? null : rest;
+}
+
 String stripModelFilePreamble(String content) {
-  final raw = content.trimLeft();
-  // Первый абзац: до пустой строки; без пустой строки преамбула
-  // от документа не отделена — не рискуем.
-  final split = raw.indexOf(RegExp(r'\n\s*\n'));
-  if (split <= 0) return content;
-  final head = raw.substring(0, split).trim();
-  if (head.length > 600 || head.startsWith('#')) return content;
-  final low = head.toLowerCase();
-  final refusal = low.contains('приложить не могу') ||
-      low.contains('прикрепить не могу') ||
-      low.contains('не могу приложить') ||
-      low.contains('не могу прикрепить') ||
-      low.contains('не могу создать файл') ||
-      low.contains('не могу сгенерировать файл') ||
-      (low.contains('готовый файл') && low.contains('не могу'));
-  if (!refusal) return content;
-  final meta = low.contains('скопируйте') ||
-      low.contains('сохраните как') ||
-      low.contains('ниже — текст') ||
-      low.contains('ниже - текст') ||
-      low.contains('ниже текст') ||
-      low.contains('word') ||
-      low.contains('google docs') ||
-      low.contains('markdown-редактор');
-  if (!meta) return content;
-  final rest = raw.substring(split).trimLeft();
+  final raw = content.trim();
+  if (raw.isEmpty) return content;
+  final paragraphs = raw.split(RegExp(r'\n\s*\n'));
+  if (paragraphs.length < 2) return content;
+  var changed = false;
+
+  // Начало: первые два абзаца, заголовок не трогаем.
+  for (var i = 0; i < paragraphs.length && i < 2; i++) {
+    final p = paragraphs[i].trim();
+    if (p.startsWith('#') || p.startsWith('```')) break;
+    final stripped = _stripMetaSentences(p);
+    if (stripped == null) {
+      paragraphs[i] = '';
+      changed = true;
+    } else if (stripped != p) {
+      paragraphs[i] = stripped;
+      changed = true;
+    }
+  }
+  // Конец: последние два абзаца (экспортная инструкция после
+  // источников/вывода), заголовок и код не трогаем.
+  for (var i = paragraphs.length - 1;
+      i >= 0 && i >= paragraphs.length - 2;
+      i--) {
+    final p = paragraphs[i].trim();
+    if (p.isEmpty || p.startsWith('#') || p.startsWith('```')) continue;
+    final stripped = _stripMetaSentences(p);
+    if (stripped == null) {
+      paragraphs[i] = '';
+      changed = true;
+    } else if (stripped != p) {
+      paragraphs[i] = stripped;
+      changed = true;
+    }
+  }
+  if (!changed) return content;
+  final rest =
+      paragraphs.where((p) => p.trim().isNotEmpty).join('\n\n').trim();
   return rest.isEmpty ? content : rest;
 }
 
