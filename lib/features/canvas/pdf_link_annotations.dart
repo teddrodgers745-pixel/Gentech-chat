@@ -286,6 +286,135 @@ List<PdfSearchHit> pdfSearchHitsFromInspect(Object? raw) {
   return hits;
 }
 
+/// L48: строка текста страницы PDF с прямоугольником в пунктах
+/// слева сверху. Правка прямо на странице: нажатие находит
+/// строку, строка сопоставляется блоку исходника по тексту.
+class PdfTextLine {
+  final int page;
+  final String text;
+  final PdfPageRect rect;
+  final double pageWidth;
+  final double pageHeight;
+
+  const PdfTextLine({
+    required this.page,
+    required this.text,
+    required this.rect,
+    required this.pageWidth,
+    required this.pageHeight,
+  });
+}
+
+List<PdfTextLine> pdfTextLinesFromInspect(Object? raw) {
+  if (raw is! List) return const <PdfTextLine>[];
+  final lines = <PdfTextLine>[];
+  for (final item in raw) {
+    if (item is! Map) continue;
+    final text = item['text'] as String? ?? '';
+    if (text.trim().isEmpty) continue;
+    lines.add(PdfTextLine(
+      page: _num(item['page'], 0).toInt(),
+      text: text,
+      rect: PdfPageRect(
+        left: _num(item['left'], 0),
+        top: _num(item['top'], 0),
+        right: _num(item['right'], 0),
+        bottom: _num(item['bottom'], 0),
+      ),
+      pageWidth: _num(item['pageWidth'], 595.28),
+      pageHeight: _num(item['pageHeight'], 841.89),
+    ));
+  }
+  return lines;
+}
+
+/// Нормализация для сопоставления строки PDF блоку исходника:
+/// нижний регистр, пробелы схлопнуты, перенос по слогам склеен,
+/// разметка markdown и пунктуация по краям не мешают.
+String normalizeBlockMatchText(String text) {
+  var s = text.toLowerCase();
+  s = s.replaceAll(RegExp(r'(\p{L})[-‐]\s+(\p{L})', unicode: true),
+      r'$1$2');
+  s = s.replaceAll(RegExp(r'[#>*_`~\[\]()|]'), ' ');
+  s = s.replaceAll(RegExp(r'\s+'), ' ').trim();
+  return s;
+}
+
+/// Индекс блока исходника, которому принадлежит строка PDF,
+/// или null. Блок подходит, если нормализованная строка целиком
+/// внутри блока или блок целиком внутри строки; из подходящих
+/// берётся с самым длинным перекрытием, при равенстве первый.
+int? matchPdfLineToBlock(String lineText, List<String> blockTexts) {
+  final line = normalizeBlockMatchText(lineText);
+  if (line.length < 3) return null;
+  int? best;
+  var bestScore = 0;
+  for (var i = 0; i < blockTexts.length; i++) {
+    final block = normalizeBlockMatchText(blockTexts[i]);
+    if (block.isEmpty) continue;
+    int score;
+    if (block.contains(line)) {
+      score = line.length * 2;
+    } else if (line.contains(block)) {
+      score = block.length * 2;
+    } else {
+      // Частичное перекрытие: общая самая длинная серия слов
+      // строки, встречающаяся в блоке (таблицы, подписи).
+      final words = line.split(' ');
+      score = 0;
+      for (var len = words.length; len >= 3; len--) {
+        var found = false;
+        for (var start = 0; start + len <= words.length; start++) {
+          final probe = words.sublist(start, start + len).join(' ');
+          if (probe.length >= 12 && block.contains(probe)) {
+            score = probe.length;
+            found = true;
+            break;
+          }
+        }
+        if (found) break;
+      }
+      if (score == 0) continue;
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      best = i;
+    }
+  }
+  return best;
+}
+
+/// Строка под точкой нажатия (нормированные координаты страницы
+/// 0..1 слева сверху) или ближайшая в пределах порога.
+PdfTextLine? pdfLineAtPoint(
+  List<PdfTextLine> lines,
+  int page,
+  double nx,
+  double ny,
+) {
+  PdfTextLine? nearest;
+  var nearestDist = double.infinity;
+  for (final line in lines) {
+    if (line.page != page || line.pageWidth <= 0 || line.pageHeight <= 0) {
+      continue;
+    }
+    final x = nx * line.pageWidth;
+    final y = ny * line.pageHeight;
+    final r = line.rect;
+    final dx = x < r.left ? r.left - x : (x > r.right ? x - r.right : 0.0);
+    final dy = y < r.top ? r.top - y : (y > r.bottom ? y - r.bottom : 0.0);
+    final dist = dx * dx + dy * dy;
+    if (dist < nearestDist) {
+      nearestDist = dist;
+      nearest = line;
+    }
+  }
+  // Порог ~28 пунктов: нажатие рядом со строкой ещё её, нажатие
+  // в пустом поле страницы блок не выдумывает.
+  if (nearest == null || nearestDist > 28 * 28) return null;
+  return nearest;
+}
+
 /// Ссылки PDF: сначала PDFBox по пути файла (видит сжатые
 /// аннотации Chromium), при недоступности канала — прежний
 /// текстовый разбор байтов (наши markdown-PDF).

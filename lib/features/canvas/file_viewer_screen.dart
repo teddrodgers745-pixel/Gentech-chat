@@ -993,6 +993,12 @@ class PdfPagesView extends StatefulWidget {
   final List<PdfSearchHit> highlights;
   final int currentHighlight;
 
+  /// L48: правка прямо на странице (Canvas, формат PDF):
+  /// короткое неподвижное нажатие отдаёт страницу и нормированную
+  /// точку 0..1 слева сверху, ссылки при этом не открываются.
+  /// null — обычный просмотр со ссылками.
+  final void Function(int page, Offset normalized)? onTextTap;
+
   const PdfPagesView({
     super.key,
     required this.path,
@@ -1005,6 +1011,7 @@ class PdfPagesView extends StatefulWidget {
     this.links = const <PdfLinkAnnotation>[],
     this.highlights = const <PdfSearchHit>[],
     this.currentHighlight = -1,
+    this.onTextTap,
   });
 
   @override
@@ -1605,7 +1612,24 @@ class _PdfPagesViewState extends State<PdfPagesView>
                 _linkTapTimer?.cancel();
                 _linkTapTimer =
                     Timer(const Duration(milliseconds: 280), () {
-                  if (mounted) _onPageTap(page, pos, width);
+                  if (!mounted) return;
+                  final onTextTap = widget.onTextTap;
+                  if (onTextTap != null) {
+                    // L48: режим правки — нажатие правит текст,
+                    // ссылки случайно не открываются.
+                    final height = width * aspect;
+                    onTextTap(
+                      page,
+                      Offset(
+                        (pos.dx / width).clamp(0.0, 1.0),
+                        height <= 0
+                            ? 0
+                            : (pos.dy / height).clamp(0.0, 1.0),
+                      ),
+                    );
+                  } else {
+                    _onPageTap(page, pos, width);
+                  }
                 });
               },
               child: Stack(

@@ -31,6 +31,7 @@ import java.io.File
  */
 object PdfInspect {
     private const val MAX_HITS = 500
+    private const val MAX_LINES = 8000
 
     fun inspect(
         context: Context,
@@ -57,6 +58,10 @@ object PdfInspect {
                 "links" to links,
                 "hits" to hits,
                 "hasText" to hasText,
+                // L48: строки текста с координатами — правка прямо
+                // на странице PDF: нажатие находит строку, строка
+                // сопоставляется блоку исходника на Dart-стороне.
+                "lines" to extractLines(doc, glyphs),
             )
         }
     }
@@ -311,6 +316,81 @@ object PdfInspect {
         }
         flush()
         return rects
+    }
+
+    /**
+     * L48: строки страницы из глифов: группировка по базовой
+     * линии, текст с пробелами по зазорам, прямоугольник строки
+     * в пунктах PDF слева сверху, как рендер и подсветка.
+     */
+    private fun extractLines(
+        doc: PDDocument,
+        glyphs: List<List<Glyph>>,
+    ): List<Map<String, Any?>> {
+        val lines = ArrayList<Map<String, Any?>>()
+        for (pageIndex in glyphs.indices) {
+            if (lines.size >= MAX_LINES) break
+            val pageGlyphs = glyphs[pageIndex]
+                .filter { it.text.isNotBlank() }
+                .sortedWith(compareBy({ it.y }, { it.x }))
+            if (pageGlyphs.isEmpty()) continue
+            val media = doc.getPage(pageIndex).mediaBox
+            var line = ArrayList<Glyph>()
+            fun flush() {
+                if (line.isEmpty()) return
+                val sorted = line.sortedBy { it.x }
+                val text = StringBuilder()
+                var prev: Glyph? = null
+                for (glyph in sorted) {
+                    val previous = prev
+                    if (previous != null) {
+                        val gap = glyph.x - (previous.x + previous.width)
+                        val threshold = maxOf(
+                            previous.spaceWidth * 0.4f,
+                            previous.height * 0.25f,
+                        )
+                        if (gap > threshold &&
+                            text.isNotEmpty() && text.last() != ' '
+                        ) {
+                            text.append(' ')
+                        }
+                    }
+                    text.append(glyph.text)
+                    prev = glyph
+                }
+                val clean = text.toString()
+                    .replace(Regex("\\s+"), " ").trim()
+                if (clean.isNotEmpty() && lines.size < MAX_LINES) {
+                    lines.add(
+                        mapOf(
+                            "page" to pageIndex,
+                            "text" to clean,
+                            "left" to sorted.minOf { it.x }.toDouble(),
+                            "top" to sorted.minOf { it.y - it.height }
+                                .toDouble(),
+                            "right" to sorted.maxOf { it.x + it.width }
+                                .toDouble(),
+                            "bottom" to sorted.maxOf {
+                                it.y + it.height * 0.25f
+                            }.toDouble(),
+                            "pageWidth" to media.width.toDouble(),
+                            "pageHeight" to media.height.toDouble(),
+                        ),
+                    )
+                }
+                line = ArrayList()
+            }
+            for (glyph in pageGlyphs) {
+                if (line.isNotEmpty() &&
+                    kotlin.math.abs(glyph.y - line.first().y) > 2f
+                ) {
+                    flush()
+                }
+                line.add(glyph)
+            }
+            flush()
+        }
+        return lines
     }
 
     private fun normalizeQuery(query: String): String {
