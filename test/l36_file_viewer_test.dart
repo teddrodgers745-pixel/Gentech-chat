@@ -415,7 +415,7 @@ void main() {
         findsOneWidget);
   });
 
-  testWidgets('Canvas HTML: меню сверху, в выборе формата нет PDF', (tester) async {
+  testWidgets('Canvas HTML: меню сверху, в выборе формата есть PDF печатью (L42)', (tester) async {
     final store = CanvasStore(_FakeBackend());
     final doc = await store.openOrCreate(
       chatId: 'c',
@@ -446,7 +446,7 @@ void main() {
         findsNothing);
     expect(find.text('Поделиться'), findsOneWidget);
     expect(find.text('Сохранить'), findsOneWidget);
-    // Выбор формата списком: HTML и Текст, PDF нет; назад
+    // Выбор формата списком: HTML, PDF (печать WebView, L42) и Текст; назад
     // возвращает в основное меню без смены формата.
     await tester.tap(find.byKey(const ValueKey('canvas_format_row')));
     await tester.pump(const Duration(milliseconds: 150));
@@ -454,7 +454,8 @@ void main() {
         findsOneWidget);
     expect(find.byKey(const ValueKey('canvas_format_txt')),
         findsOneWidget);
-    expect(find.byKey(const ValueKey('canvas_format_pdf')), findsNothing);
+    expect(find.byKey(const ValueKey('canvas_format_pdf')),
+        findsOneWidget);
     expect(
         tester.getRect(find.byKey(const ValueKey('canvas_format_html'))).bottom,
         lessThanOrEqualTo(

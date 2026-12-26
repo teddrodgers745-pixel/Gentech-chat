@@ -549,7 +549,7 @@ void main() {
       expect(made, 'md');
     });
 
-    testWidgets('HTML-документ: в листе HTML и TXT, PDF не предлагается',
+    testWidgets('HTML-документ: в листе HTML, PDF печатью (L42) и TXT',
         (tester) async {
       await pumpMessage(
         tester,
@@ -572,7 +572,8 @@ void main() {
           findsOneWidget);
       expect(
           find.byKey(const ValueKey('make_file_format_txt')), findsOneWidget);
-      expect(find.byKey(const ValueKey('make_file_format_pdf')), findsNothing);
+      expect(find.byKey(const ValueKey('make_file_format_pdf')),
+          findsOneWidget);
     });
   });
 }
