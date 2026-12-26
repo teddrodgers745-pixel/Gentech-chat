@@ -786,13 +786,13 @@ class _CanvasScreenState extends State<CanvasScreen> {
 
   /// Компактный редактор одного блока снизу: текст, «Отмена» и
   /// «Сохранить». Возвращает новый текст или null при отмене.
-  Future<String?> _editTextSheet({
+  Future<({String text, bool fragment})?> _editTextSheet({
     required String initial,
     String? note,
   }) async {
     final p = settings.palette;
     final controller = TextEditingController(text: initial);
-    final result = await showModalBottomSheet<String>(
+    final result = await showModalBottomSheet<({String text, bool fragment})>(
       context: context,
       isScrollControlled: true,
       backgroundColor: p.surface,
@@ -832,6 +832,13 @@ class _CanvasScreenState extends State<CanvasScreen> {
                 mainAxisAlignment: MainAxisAlignment.end,
                 children: [
                   TextButton(
+                    key: const ValueKey('canvas_block_sheet_fragment'),
+                    onPressed: () => Navigator.of(ctx).pop(
+                        (text: controller.text, fragment: true)),
+                    child: const Text('В фрагменты'),
+                  ),
+                  const Spacer(),
+                  TextButton(
                     key: const ValueKey('canvas_block_sheet_cancel'),
                     onPressed: () => Navigator.of(ctx).pop(),
                     child: const Text('Отмена'),
@@ -839,8 +846,8 @@ class _CanvasScreenState extends State<CanvasScreen> {
                   const SizedBox(width: 8),
                   FilledButton(
                     key: const ValueKey('canvas_block_sheet_save'),
-                    onPressed: () =>
-                        Navigator.of(ctx).pop(controller.text),
+                    onPressed: () => Navigator.of(ctx)
+                        .pop((text: controller.text, fragment: false)),
                     child: const Text('Сохранить'),
                   ),
                 ],
@@ -882,8 +889,12 @@ class _CanvasScreenState extends State<CanvasScreen> {
     final edited =
         await _editTextSheet(initial: block.text, note: note);
     if (edited == null || !mounted) return;
-    await _applyDocumentText(
-        applyHtmlBlockEdits(html, blocks, <int, String>{index: edited}));
+    if (edited.fragment) {
+      _addBlockFragment(block.innerStart, block.innerEnd);
+      return;
+    }
+    await _applyDocumentText(applyHtmlBlockEdits(
+        html, blocks, <int, String>{index: edited.text}));
   }
 
   Future<void> _editMdChunk(int index) async {
@@ -891,8 +902,37 @@ class _CanvasScreenState extends State<CanvasScreen> {
     if (index < 0 || index >= chunks.length) return;
     final edited = await _editTextSheet(initial: chunks[index]);
     if (edited == null || !mounted) return;
-    chunks[index] = edited;
+    if (edited.fragment) {
+      final start = _controller.text.indexOf(chunks[index]);
+      if (start >= 0) {
+        _addBlockFragment(start, start + chunks[index].length);
+      }
+      return;
+    }
+    chunks[index] = edited.text;
     await _applyDocumentText(chunks.join('\n\n'));
+  }
+
+  /// Блок целиком — фрагмент для переписывания моделью
+  /// (мультифрагменты без выделения в исходнике).
+  void _addBlockFragment(int start, int end) {
+    final text = _controller.text;
+    if (start < 0 || end > text.length || end <= start) return;
+    final candidate = CanvasFragment(
+      start: start,
+      end: end,
+      text: text.substring(start, end),
+    );
+    final error = validateCanvasFragment(_fragments, candidate);
+    if (error != null) {
+      _snack(error);
+      return;
+    }
+    setState(() {
+      _fragments.add(candidate);
+      _fragments.sort((a, b) => a.start.compareTo(b.start));
+    });
+    _snack('Фрагмент добавлен. Напишите инструкцию внизу.');
   }
 
   void _onHtmlBlockTap(String text) {

@@ -270,11 +270,18 @@ void main() {
 
       await tester.tap(find.text('Правка'));
       await tester.pump();
-      final editor = find.byKey(const ValueKey('canvas_editor'));
-      expect(editor, findsOneWidget);
-      await tester.enterText(editor, '# План запуска\n\nНовый короткий текст.');
-      await tester.pump();
-      await tester.tap(find.byKey(const ValueKey('canvas_save')));
+      // L48: правка документом нажатием на абзац, исходника нет.
+      expect(find.byKey(const ValueKey('canvas_md_document')),
+          findsOneWidget);
+      expect(find.text('Исходник'), findsNothing);
+      await tester.tap(
+          find.byKey(const ValueKey('canvas_md_doc_block_1')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+          find.byKey(const ValueKey('canvas_block_sheet_field')),
+          'Новый короткий текст.');
+      await tester.tap(
+          find.byKey(const ValueKey('canvas_block_sheet_save')));
       await tester.pump();
       expect(env.doc.versions.length, 2);
       expect(env.doc.text, contains('Новый короткий текст'));
@@ -299,19 +306,20 @@ void main() {
       );
       await tester.tap(find.text('Правка'));
       await tester.pump();
-      final editor = find.byKey(const ValueKey('canvas_editor'));
-      final controller =
-          tester.widget<TextField>(editor).controller!;
-      final start = controller.text.indexOf('Абзац 0');
-      controller.selection =
-          TextSelection(baseOffset: start, extentOffset: start + 7);
+      // L48: блок целиком в фрагменты из редактора блока.
+      await tester.tap(
+          find.byKey(const ValueKey('canvas_md_doc_block_1')));
+      await tester.pumpAndSettle();
+      await tester.tap(
+          find.byKey(const ValueKey('canvas_block_sheet_fragment')));
+      await tester.pumpAndSettle();
       await tester.enterText(
           find.byKey(const ValueKey('canvas_instruction')), 'жёстче');
       await tester.tap(find.byKey(const ValueKey('canvas_model_button')));
       await tester.pumpAndSettle();
 
       expect(seen, isNotNull);
-      expect(seen!.fragment, 'Абзац 0');
+      expect(seen!.fragment, contains('Абзац 0'));
       expect(find.byKey(const ValueKey('canvas_accept')), findsOneWidget);
       expect(find.textContaining('0,10 ₽'), findsWidgets);
       // До принятия документ не изменён.
@@ -321,7 +329,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(env.doc.text, contains('ЖЁСТКИЙ ФРАГМЕНТ'));
       expect(env.doc.versions.last.origin, 'Правка: жёстче');
-      expect(controller.text, contains('ЖЁСТКИЙ ФРАГМЕНТ'));
+      expect(env.doc.text, contains('ЖЁСТКИЙ ФРАГМЕНТ'));
     });
 
     testWidgets('отклонение правки модели документ не трогает',
@@ -344,24 +352,32 @@ void main() {
       expect(env.doc.versions.length, 1);
     });
 
-    testWidgets('документ изменился во время запроса — честный отказ',
+    testWidgets('фрагмент устарел после правки — честный отказ',
         (tester) async {
-      late TextEditingController controller;
       final env = await pumpCanvas(
         tester,
-        runner: (req) async {
-          // Пользователь успел переписать текст, пока модель думала.
-          controller.text = 'Совсем другой документ, написанный вручную.';
-          return const CanvasEditOutcome(text: 'ЗАМЕНА МОДЕЛИ');
-        },
+        runner: (req) async =>
+            const CanvasEditOutcome(text: 'ЗАМЕНА МОДЕЛИ'),
       );
       await tester.tap(find.text('Правка'));
       await tester.pump();
-      controller = tester
-          .widget<TextField>(find.byKey(const ValueKey('canvas_editor')))
-          .controller!;
-      controller.selection =
-          const TextSelection(baseOffset: 0, extentOffset: 7);
+      await tester.tap(
+          find.byKey(const ValueKey('canvas_md_doc_block_1')));
+      await tester.pumpAndSettle();
+      await tester.tap(
+          find.byKey(const ValueKey('canvas_block_sheet_fragment')));
+      await tester.pumpAndSettle();
+      // Правка заголовка сдвигает офсеты фрагмента: применение
+      // должно честно отказать, а не писать по старым местам.
+      await tester.tap(
+          find.byKey(const ValueKey('canvas_md_doc_block_0')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+          find.byKey(const ValueKey('canvas_block_sheet_field')),
+          '# Совсем другой заголовок документа');
+      await tester.tap(
+          find.byKey(const ValueKey('canvas_block_sheet_save')));
+      await tester.pumpAndSettle();
       await tester.enterText(
           find.byKey(const ValueKey('canvas_instruction')), 'жёстче');
       await tester.tap(find.byKey(const ValueKey('canvas_model_button')));
@@ -369,7 +385,6 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('canvas_accept')));
       await tester.pumpAndSettle();
       expect(env.doc.text, isNot(contains('ЗАМЕНА МОДЕЛИ')));
-      expect(controller.text, 'Совсем другой документ, написанный вручную.');
       expect(find.textContaining('не совпадает'), findsWidgets);
     });
 

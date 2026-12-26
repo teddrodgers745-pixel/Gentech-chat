@@ -223,6 +223,23 @@ void main() {
             store: store,
             onMetaChanged: metas.add,
             pdfRenderer: const _FakePdfRenderer(),
+            pdfInspectLoader: (path) async => <String, dynamic>{
+              'links': <dynamic>[],
+              'hits': <dynamic>[],
+              'hasText': true,
+              'lines': <dynamic>[
+                <String, dynamic>{
+                  'page': 0,
+                  'text': 'Второй абзац документа.',
+                  'left': 72.0,
+                  'top': 400.0,
+                  'right': 520.0,
+                  'bottom': 430.0,
+                  'pageWidth': 595.28,
+                  'pageHeight': 841.89,
+                },
+              ],
+            },
             htmlPdfPrinter: ({required html, required title}) async {
               printed.add(html);
               return (
@@ -263,20 +280,15 @@ void main() {
           await pumpCanvas(tester, htmlDoc, metas: metas, printed: printed);
       expect(find.textContaining('HTML · версий:'), findsOneWidget);
 
-      // Правка HTML — блоки текстом, не код.
+      // L48: правка HTML — документ, не код и не лента карточек;
+      // исходника в интерфейсе нет вообще.
       await tester.tap(find.text('Правка'));
       await tester.pump();
-      expect(find.byKey(const ValueKey('canvas_html_blocks')),
-          findsOneWidget);
       expect(find.byKey(const ValueKey('canvas_editor')), findsNothing,
-          reason: 'исходный код не должен быть режимом правки');
-      expect(find.text('Текст по блокам'), findsOneWidget);
-      expect(find.text('Исходник'), findsOneWidget);
-
-      await tester.enterText(
-          find.byKey(const ValueKey('canvas_html_block_1')),
-          'Изменённый абзац про гистоны.');
-      await tester.pump();
+          reason: 'исходный код не показывается');
+      expect(find.text('Исходник'), findsNothing);
+      expect(find.textContaining('оформление внутри блока'),
+          findsNothing);
 
       // Конвертация в PDF: шапка про PDF, не HTML.
       await tester.tap(find.text('Просмотр'));
@@ -287,23 +299,29 @@ void main() {
       expect(find.textContaining('PDF ·'), findsOneWidget,
           reason: 'под названием текущий формат PDF');
       expect(find.textContaining('HTML · версий:'), findsNothing);
-      expect(printed.last, contains('Изменённый абзац про гистоны.'),
-          reason: 'правка блока попала в PDF');
       expect(printed.last, contains('color:navy'),
           reason: 'дизайн сохранён');
 
-      // Правка после конвертации — правка PDF по блокам.
+      // Правка после конвертации — сами страницы PDF, нажатие
+      // на текст открывает блок, сохранение пересобирает PDF.
       await tester.tap(find.text('Правка'));
       await tester.pump();
-      expect(find.text('Правка PDF по блокам'), findsOneWidget);
-      expect(find.byKey(const ValueKey('canvas_editor')), findsNothing,
-          reason: 'конвертировал в PDF — править дают не HTML-код');
+      await _until(
+          tester, find.byKey(const ValueKey('file_viewer_pdf_page_0')));
+      expect(find.text('Исходник'), findsNothing);
+      expect(find.textContaining('Абзац'), findsNothing,
+          reason: 'служебных подписей блоков нет');
+      await tester.tap(
+          find.byKey(const ValueKey('file_viewer_pdf_page_0')));
+      await tester.pump(const Duration(milliseconds: 450));
+      await _until(
+          tester, find.byKey(const ValueKey('canvas_block_sheet_field')));
       await tester.enterText(
-          find.byKey(const ValueKey('canvas_html_block_2')),
-          'Второй абзац, правка в PDF.');
-      await tester.pump();
+          find.byKey(const ValueKey('canvas_block_sheet_field')),
+          'Второй абзац, правка на странице PDF.');
       final printsBefore = printed.length;
-      await tester.tap(find.text('Просмотр'));
+      await tester.tap(
+          find.byKey(const ValueKey('canvas_block_sheet_save')));
       await tester.pump();
       for (var i = 0; i < 80 && printed.length == printsBefore; i++) {
         await tester.runAsync(
@@ -311,28 +329,15 @@ void main() {
         await tester.pump();
       }
       expect(printed.length, greaterThan(printsBefore),
-          reason: 'сохранение правки PDF пересобирает PDF');
-      expect(printed.last, contains('Второй абзац, правка в PDF.'));
-      expect(doc.text, contains('Второй абзац, правка в PDF.'),
+          reason: 'сохранение правки на странице пересобирает PDF');
+      expect(printed.last,
+          contains('Второй абзац, правка на странице PDF.'));
+      expect(doc.text, contains('Второй абзац, правка на странице PDF.'),
           reason: 'правка сохранена версией документа');
-
-      // Исходник — только явной кнопкой. Дождаться конца
-      // пересборки: во время конвертации режимы заблокированы.
-      await _until(tester, find.textContaining('PDF ·'));
-      for (var i = 0; i < 40; i++) {
-        await tester.runAsync(
-            () => Future<void>.delayed(const Duration(milliseconds: 50)));
-        await tester.pump();
-      }
-      await tester.tap(find.text('Правка'));
-      await tester.pump();
+      // Остались в правке страницами, исходника нет.
       await _until(
-          tester, find.byKey(const ValueKey('canvas_pdf_source_mode')));
-      await tester.tap(
-          find.byKey(const ValueKey('canvas_pdf_source_mode')));
-      await tester.pump();
-      expect(find.byKey(const ValueKey('canvas_editor')), findsOneWidget);
-    });
+          tester, find.byKey(const ValueKey('file_viewer_pdf_page_0')));
+      expect(find.text('Исходник'), findsNothing);
   });
 
   group('L47-SEARCH: выход из поиска убирает пометки', () {
@@ -377,6 +382,23 @@ void main() {
             messageId: 'm47v',
             meta: meta,
             pdfRenderer: const _FakePdfRenderer(),
+            pdfInspectLoader: (path) async => <String, dynamic>{
+              'links': <dynamic>[],
+              'hits': <dynamic>[],
+              'hasText': true,
+              'lines': <dynamic>[
+                <String, dynamic>{
+                  'page': 0,
+                  'text': 'Второй абзац документа.',
+                  'left': 72.0,
+                  'top': 400.0,
+                  'right': 520.0,
+                  'bottom': 430.0,
+                  'pageWidth': 595.28,
+                  'pageHeight': 841.89,
+                },
+              ],
+            },
             pdfInspectLoader: (path, query) async =>
                 <String, dynamic>{
               'links': <dynamic>[],

@@ -127,7 +127,7 @@ void main() {
     await tester.tap(find.text('Правка'));
     await tester.pump();
 
-    final editor = find.byKey(const ValueKey('canvas_editor'));
+    final editor = find.byKey(const ValueKey('canvas_md_document'));
     final size = tester.getSize(editor);
     // До L32 при экране 412x800 и системной панели 48 редактор был
     // около 546 в высоту и 380 в ширину; теперь заметно больше.
