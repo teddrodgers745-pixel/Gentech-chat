@@ -47,3 +47,11 @@ android {
         minSdk = flutter.minSdkVersion
     }
 }
+
+dependencies {
+    // L46: PDFBox-Android для настоящего разбора PDF (аннотации
+    // Chromium в сжатых потоках, координаты текста для подсветки
+    // поиска). Та же версия 2.0.27.0, что уже в APK через
+    // read_pdf_text: второй копии библиотеки не появляется.
+    implementation 'com.tom-roush:pdfbox-android:2.0.27.0'
+}

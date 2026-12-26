@@ -14,6 +14,8 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:gentech_downloads/gentech_downloads.dart';
+
 class PdfLinkAnnotation {
   /// Страница с нуля.
   final int page;
@@ -181,4 +183,127 @@ List<PdfLinkAnnotation> parsePdfLinkAnnotations(Uint8List bytes) {
     }
   }
   return links;
+}
+
+// ---------------------------------------------------------------------------
+// L46: настоящий разбор PDF через PDFBox в локальном плагине.
+// Текстовый парсер выше не видит аннотации Chromium/Skia: объекты
+// лежат в сжатых объектных потоках, поэтому ссылки в PDF гистонов
+// (9 аннотаций в файле) в просмотрщике не нажимались. PDFBox
+// читает файл по-настоящему, включая сжатые потоки, и заодно даёт
+// координаты найденного текста для подсветки поиска — раньше
+// поиск только прыгал на страницу, где слово, было непонятно.
+// ---------------------------------------------------------------------------
+
+
+/// Прямоугольник на странице PDF в пунктах, начало координат
+/// слева сверху (как рендер страницы), для подсветки поиска.
+class PdfPageRect {
+  final double left;
+  final double top;
+  final double right;
+  final double bottom;
+
+  const PdfPageRect({
+    required this.left,
+    required this.top,
+    required this.right,
+    required this.bottom,
+  });
+}
+
+/// Одно совпадение поиска: страница с нуля, прямоугольники
+/// подсветки (слово на двух строках — два прямоугольника) и
+/// размер страницы в пунктах для пересчёта под масштаб рендера.
+class PdfSearchHit {
+  final int page;
+  final List<PdfPageRect> rects;
+  final double pageWidth;
+  final double pageHeight;
+
+  const PdfSearchHit({
+    required this.page,
+    required this.rects,
+    required this.pageWidth,
+    required this.pageHeight,
+  });
+}
+
+double _num(Object? v, double fallback) =>
+    v is num ? v.toDouble() : fallback;
+
+/// Ссылки из нативного разбора PDFBox (карты канала плагина).
+List<PdfLinkAnnotation> pdfLinksFromInspect(Object? raw) {
+  if (raw is! List) return const <PdfLinkAnnotation>[];
+  final links = <PdfLinkAnnotation>[];
+  for (final item in raw) {
+    if (item is! Map) continue;
+    final uri = item['uri'] as String?;
+    final dest = item['destPage'];
+    if ((uri == null || uri.isEmpty) && dest is! num) continue;
+    links.add(PdfLinkAnnotation(
+      page: _num(item['page'], 0).toInt(),
+      left: _num(item['left'], 0),
+      bottom: _num(item['bottom'], 0),
+      right: _num(item['right'], 0),
+      top: _num(item['top'], 0),
+      pageWidth: _num(item['pageWidth'], 595.28),
+      pageHeight: _num(item['pageHeight'], 841.89),
+      uri: uri == null || uri.isEmpty ? null : uri,
+      destPage: dest is num ? dest.toInt() : null,
+    ));
+  }
+  return links;
+}
+
+/// Совпадения поиска из нативного разбора PDFBox.
+List<PdfSearchHit> pdfSearchHitsFromInspect(Object? raw) {
+  if (raw is! List) return const <PdfSearchHit>[];
+  final hits = <PdfSearchHit>[];
+  for (final item in raw) {
+    if (item is! Map) continue;
+    final rects = <PdfPageRect>[];
+    final rawRects = item['rects'];
+    if (rawRects is List) {
+      for (final r in rawRects) {
+        if (r is! Map) continue;
+        rects.add(PdfPageRect(
+          left: _num(r['left'], 0),
+          top: _num(r['top'], 0),
+          right: _num(r['right'], 0),
+          bottom: _num(r['bottom'], 0),
+        ));
+      }
+    }
+    if (rects.isEmpty) continue;
+    hits.add(PdfSearchHit(
+      page: _num(item['page'], 0).toInt(),
+      rects: rects,
+      pageWidth: _num(item['pageWidth'], 595.28),
+      pageHeight: _num(item['pageHeight'], 841.89),
+    ));
+  }
+  return hits;
+}
+
+/// Ссылки PDF: сначала PDFBox по пути файла (видит сжатые
+/// аннотации Chromium), при недоступности канала — прежний
+/// текстовый разбор байтов (наши markdown-PDF).
+Future<List<PdfLinkAnnotation>> loadPdfLinkAnnotations({
+  required String path,
+  Uint8List? bytes,
+  Future<Map<String, dynamic>?> Function(String path)? inspectLoader,
+}) async {
+  try {
+    final result = inspectLoader != null
+        ? await inspectLoader(path)
+        : await GentechDownloads.pdfInspect(path: path);
+    final links = pdfLinksFromInspect(result?['links']);
+    if (links.isNotEmpty) return links;
+  } catch (_) {
+    // Канала нет (тесты/не Android): текстовый разбор ниже.
+  }
+  return bytes == null
+      ? const <PdfLinkAnnotation>[]
+      : parsePdfLinkAnnotations(bytes);
 }

@@ -85,6 +85,24 @@ class GentechDownloads {
     );
   }
 
+  /// L46: настоящий разбор PDF через PDFBox-Android в плагине:
+  /// ссылки-аннотации (включая сжатые объектные потоки
+  /// Chromium/Skia, которые текстовый разбор не видит) и, если
+  /// задан [query], совпадения поиска с координатами слов для
+  /// подсветки в просмотрщике. Возвращает карты канала:
+  /// {links: [...], hits: [...], hasText: bool}. Прямоугольники
+  /// ссылок — в пунктах PDF, начало слева внизу; прямоугольники
+  /// совпадений — слева сверху, как рендер страницы.
+  static Future<Map<String, dynamic>?> pdfInspect({
+    required String path,
+    String? query,
+  }) {
+    return _channel.invokeMapMethod<String, dynamic>(
+      'pdfInspect',
+      <String, dynamic>{'path': path, 'query': query},
+    ).timeout(const Duration(seconds: 60));
+  }
+
   static Future<Uint8List> pdfRenderPage({
     required String path,
     required int page,

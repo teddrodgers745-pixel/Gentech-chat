@@ -100,6 +100,10 @@ class GentechDownloadsPlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
             handlePdf(call, result)
             return
         }
+        if (call.method == "pdfInspect") {
+            handlePdfInspect(call, result)
+            return
+        }
         if (call.method != "saveToDownloads") {
             result.notImplemented()
             return
@@ -217,6 +221,33 @@ class GentechDownloadsPlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
                         }
                     }
                 }
+            } catch (e: Exception) {
+                main.post { result.error("pdf_failed", e.message, null) }
+            }
+        }.start()
+    }
+
+    /**
+     * L46: разбор PDF через PDFBox (ссылки-аннотации Chromium и
+     * координаты поиска) в фоновом потоке.
+     */
+    private fun handlePdfInspect(call: MethodCall, result: Result) {
+        val path = call.argument<String>("path")
+        if (path.isNullOrBlank()) {
+            result.error("bad_args", "path is required", null)
+            return
+        }
+        val query = call.argument<String>("query")
+        val ctx = context
+        if (ctx == null) {
+            result.error("pdf_failed", "Нет контекста", null)
+            return
+        }
+        Thread {
+            val main = Handler(Looper.getMainLooper())
+            try {
+                val inspected = PdfInspect.inspect(ctx, path, query)
+                main.post { result.success(inspected) }
             } catch (e: Exception) {
                 main.post { result.error("pdf_failed", e.message, null) }
             }

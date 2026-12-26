@@ -355,7 +355,11 @@ void main() {
     expect(find.textContaining('Найдено: 3'), findsOneWidget);
     expect(find.text('2 / 3'), findsOneWidget);
 
-    // Вперёд — третья страница, назад — снова вторая.
+    // L46: листание по совпадениям, а не по страницам: второе
+    // «ген» ещё на второй странице, третье — на третьей.
+    await tester.tap(find.byKey(const ValueKey('file_viewer_search_next')));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('2 / 3'), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey('file_viewer_search_next')));
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.text('3 / 3'), findsOneWidget);

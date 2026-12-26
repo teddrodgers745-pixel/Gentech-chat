@@ -100,6 +100,11 @@ class FileViewerScreen extends StatefulWidget {
   /// read_pdf_text (PDFBox), в тестах подменяется фейком.
   final Future<List<String>> Function(String path)? pdfTextLoader;
 
+  /// L46: нативный разбор PDF (ссылки Chromium + координаты
+  /// поиска); в тестах подменяется фейком.
+  final Future<Map<String, dynamic>?> Function(
+      String path, String? query)? pdfInspectLoader;
+
   const FileViewerScreen({
     super.key,
     required this.source,
@@ -112,6 +117,7 @@ class FileViewerScreen extends StatefulWidget {
     this.onMetaChanged,
     this.pdfRenderer,
     this.pdfTextLoader,
+    this.pdfInspectLoader,
   });
 
   @override
@@ -153,12 +159,14 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
   List<String>? _searchPagesText;
   bool _searchBusy = false;
   String _searchQuery = '';
-  // Совпадения: (страница с нуля, число вхождений на странице).
-  List<(int, int)> _searchHits = const <(int, int)>[];
+  // L46: совпадения по одному, с координатами подсветки.
+  // Раньше поиск знал только страницу и число вхождений:
+  // слово находилось, но где оно на странице, было непонятно.
+  List<PdfSearchHit> _searchHits = const <PdfSearchHit>[];
   int _searchHitIndex = -1;
+  bool _searchHasText = true;
 
-  int get _searchTotal =>
-      _searchHits.fold<int>(0, (sum, hit) => sum + hit.$2);
+  int get _searchTotal => _searchHits.length;
 
   String get _resumeKey =>
       'pdf_viewer_page_${widget.messageId}_${_previewHash ?? ''}';
@@ -183,12 +191,29 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
   }
 
   void _refreshLinks(Uint8List? bytes) {
+    // Текстовый разбор сразу (наши markdown-PDF), затем PDFBox
+    // по пути файла заменяет список настоящим: аннотации
+    // Chromium в сжатых потоках текстовый разбор не видит.
     _links = bytes == null
         ? const <PdfLinkAnnotation>[]
         : parsePdfLinkAnnotations(bytes);
     _searchPagesText = null;
-    _searchHits = const <(int, int)>[];
+    _searchHits = const <PdfSearchHit>[];
     _searchHitIndex = -1;
+    final path = _pdfPath;
+    if (path != null && bytes != null) {
+      loadPdfLinkAnnotations(
+        path: path,
+        bytes: bytes,
+        inspectLoader: widget.pdfInspectLoader == null
+            ? null
+            : (p) => widget.pdfInspectLoader!(p, null),
+      ).then((links) {
+        if (mounted && _pdfPath == path && links.isNotEmpty) {
+          setState(() => _links = links);
+        }
+      });
+    }
   }
 
   @override
@@ -398,36 +423,67 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
   /// слов на битмапе недоступна без координат — честно прыгаем
   /// на страницу и показываем число совпадений на ней.
   Future<void> _runSearch(String query) async {
-    final q = query.trim().toLowerCase();
+    final q = query.trim();
     setState(() {
-      _searchQuery = query.trim();
+      _searchQuery = q;
       _searchHitIndex = -1;
     });
     if (q.isEmpty) {
-      setState(() => _searchHits = const <(int, int)>[]);
+      setState(() => _searchHits = const <PdfSearchHit>[]);
       return;
     }
     final path = _pdfPath;
     if (path == null) return;
     setState(() => _searchBusy = true);
     try {
-      _searchPagesText ??=
-          await (widget.pdfTextLoader ?? ReadPdfText.getPDFtextPaginated)(
-              path);
-      if (!mounted) return;
-      final hits = <(int, int)>[];
-      for (var i = 0; i < _searchPagesText!.length; i++) {
-        final count =
-            q.allMatches(_searchPagesText![i].toLowerCase()).length;
-        if (count > 0) hits.add((i, count));
+      // L46: сначала PDFBox с координатами подсветки.
+      List<PdfSearchHit>? hits;
+      var hasText = true;
+      try {
+        final inspected = widget.pdfInspectLoader != null
+            ? await widget.pdfInspectLoader!(path, q)
+            : await GentechDownloads.pdfInspect(path: path, query: q);
+        if (inspected != null) {
+          hits = pdfSearchHitsFromInspect(inspected['hits']);
+          hasText = inspected['hasText'] != false;
+          final links = pdfLinksFromInspect(inspected['links']);
+          if (links.isNotEmpty) _links = links;
+        }
+      } catch (_) {
+        hits = null;
       }
+      if (hits == null) {
+        // Канала нет: прежний текстовый поиск по страницам,
+        // совпадения без координат подсветки.
+        _searchPagesText ??=
+            await (widget.pdfTextLoader ?? ReadPdfText.getPDFtextPaginated)(
+                path);
+        final lower = q.toLowerCase();
+        hits = <PdfSearchHit>[];
+        hasText = _searchPagesText!.any((t) => t.trim().isNotEmpty);
+        for (var i = 0; i < _searchPagesText!.length; i++) {
+          final count =
+              lower.allMatches(_searchPagesText![i].toLowerCase()).length;
+          for (var k = 0; k < count; k++) {
+            hits.add(PdfSearchHit(
+              page: i,
+              rects: const <PdfPageRect>[],
+              pageWidth: 595.28,
+              pageHeight: 841.89,
+            ));
+          }
+        }
+      }
+      if (!mounted) return;
+      final found = hits;
       setState(() {
         _searchBusy = false;
-        _searchHits = hits;
-        _searchHitIndex = hits.isEmpty ? -1 : 0;
+        _searchHits = found;
+        _searchHasText = hasText;
+        _searchHitIndex = found.isEmpty ? -1 : 0;
       });
-      if (hits.isNotEmpty) {
-        _pdfViewKey.currentState?.jumpToPage(hits.first.$1 + 1);
+      if (found.isNotEmpty) {
+        _pdfViewKey.currentState?.jumpToMatch(found.first);
       }
     } catch (_) {
       if (!mounted) return;
@@ -443,7 +499,7 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
     setState(() => _searchHitIndex =
         next < 0 ? next + _searchHits.length : next);
     _pdfViewKey.currentState
-        ?.jumpToPage(_searchHits[_searchHitIndex].$1 + 1);
+        ?.jumpToMatch(_searchHits[_searchHitIndex]);
   }
 
   Widget _searchBar(Palette p) {
@@ -452,10 +508,13 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
         : _searchQuery.isEmpty
             ? ''
             : _searchHits.isEmpty
-                ? 'Не найдено'
-                : 'Найдено: $_searchTotal · стр. '
-                    '${_searchHits[_searchHitIndex.clamp(0, _searchHits.length - 1)].$1 + 1} '
-                    '(${_searchHits[_searchHitIndex.clamp(0, _searchHits.length - 1)].$2} на странице)';
+                ? _searchHasText
+                    ? 'Не найдено'
+                    : 'В PDF нет текстового слоя'
+                : 'Найдено: $_searchTotal · '
+                    '${_searchHitIndex.clamp(0, _searchHits.length - 1) + 1}'
+                    ' из $_searchTotal · стр. '
+                    '${_searchHits[_searchHitIndex.clamp(0, _searchHits.length - 1)].page + 1}';
     return Container(
       color: p.surface,
       padding: const EdgeInsets.fromLTRB(12, 6, 4, 6),
@@ -709,7 +768,7 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
     final data = _data;
     if (data == null) {
       if (_format == 'pdf' && _pdfPath != null) {
-        return _PdfPagesView(
+        return PdfPagesView(
           key: _pdfViewKey,
           path: _pdfPath!,
           renderer: _renderer,
@@ -719,6 +778,8 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
           initialPage: _initialPage,
           onPageChanged: _saveResumePage,
           links: _links,
+          highlights: _searchHits,
+          currentHighlight: _searchHitIndex,
         );
       }
       return const Center(child: CircularProgressIndicator(strokeWidth: 2));
@@ -733,7 +794,7 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
             'Файл можно сохранить или отправить из меню сверху.',
           );
         }
-        return _PdfPagesView(
+        return PdfPagesView(
           key: _pdfViewKey,
           path: path,
           renderer: _renderer,
@@ -743,6 +804,8 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
           initialPage: _initialPage,
           onPageChanged: _saveResumePage,
           links: _links,
+          highlights: _searchHits,
+          currentHighlight: _searchHitIndex,
         );
       case 'html':
         return CanvasHtmlPreview(
@@ -865,7 +928,7 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
 /// Ошибка рендера — честная панель с
 /// «Сохранить»/«Поделиться», а не пустой экран. Ссылки внутри
 /// PDF — картинка страницы, не нажимаются.
-class _PdfPagesView extends StatefulWidget {
+class PdfPagesView extends StatefulWidget {
   final String path;
   final PdfPageRenderer renderer;
   final Palette palette;
@@ -881,7 +944,13 @@ class _PdfPagesView extends StatefulWidget {
   /// открывает URI или прыгает на страницу оглавления.
   final List<PdfLinkAnnotation> links;
 
-  const _PdfPagesView({
+  /// L46: совпадения поиска с координатами подсветки и индекс
+  /// текущего; подсветка рисуется поверх страницы и
+  /// пересчитывается под текущий масштаб.
+  final List<PdfSearchHit> highlights;
+  final int currentHighlight;
+
+  const PdfPagesView({
     super.key,
     required this.path,
     required this.renderer,
@@ -891,13 +960,15 @@ class _PdfPagesView extends StatefulWidget {
     this.initialPage = 1,
     this.onPageChanged,
     this.links = const <PdfLinkAnnotation>[],
+    this.highlights = const <PdfSearchHit>[],
+    this.currentHighlight = -1,
   });
 
   @override
-  State<_PdfPagesView> createState() => _PdfPagesViewState();
+  State<PdfPagesView> createState() => _PdfPagesViewState();
 }
 
-class _PdfPagesViewState extends State<_PdfPagesView>
+class _PdfPagesViewState extends State<PdfPagesView>
     with SingleTickerProviderStateMixin {
   static const double _margin = 12;
   static const double _gap = 12;
@@ -977,7 +1048,7 @@ class _PdfPagesViewState extends State<_PdfPagesView>
   }
 
   @override
-  void didUpdateWidget(_PdfPagesView oldWidget) {
+  void didUpdateWidget(PdfPagesView oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.initialPage != widget.initialPage &&
         oldWidget.path == widget.path) {
@@ -1025,6 +1096,27 @@ class _PdfPagesViewState extends State<_PdfPagesView>
     } else {
       _vScroll.jumpTo(target);
     }
+  }
+
+  /// L46: прыжок к совпадению поиска: страница и место слова
+  /// на ней, а не только начало страницы.
+  void jumpToMatch(PdfSearchHit hit) {
+    if (!_vScroll.hasClients) return;
+    final page = hit.page + 1;
+    var target = _pageOffset(page);
+    if (hit.rects.isNotEmpty && hit.pageHeight > 0) {
+      final pageDisplayHeight =
+          (_heights[hit.page] ?? _pageWidth * 1.414) * _scale;
+      target += hit.rects.first.top / hit.pageHeight * pageDisplayHeight;
+      target -= _viewport.height / 3;
+    }
+    target = target.clamp(0.0, _vScroll.position.maxScrollExtent);
+    setState(() => _currentPage = page);
+    widget.onPageChanged?.call(page);
+    _showIndicator();
+    _vScroll.animateTo(target,
+        duration: const Duration(milliseconds: 300),
+        curve: Curves.easeOutCubic);
   }
 
   /// L40: лента миниатюр страниц снизу, тап — переход.
@@ -1436,7 +1528,9 @@ class _PdfPagesViewState extends State<_PdfPagesView>
                   if (mounted) _onPageTap(page, pos, width);
                 });
               },
-              child: Image.memory(
+              child: Stack(
+                children: [
+                  Image.memory(
               bytes,
               key: ValueKey('file_viewer_pdf_page_$page'),
               width: width,
@@ -1453,6 +1547,36 @@ class _PdfPagesViewState extends State<_PdfPagesView>
                   style: TextStyle(color: p.muted),
                 ),
               ),
+                  ),
+                  // L46: подсветка совпадений поиска поверх
+                  // страницы; текущее — сильнее остальных.
+                  for (var hi = 0; hi < widget.highlights.length; hi++)
+                    if (widget.highlights[hi].page == page)
+                      for (final rect in widget.highlights[hi].rects)
+                        Positioned(
+                          key: ValueKey(
+                              'file_viewer_search_highlight_${page}_$hi'),
+                          left: rect.left /
+                              widget.highlights[hi].pageWidth *
+                              width,
+                          top: rect.top /
+                              widget.highlights[hi].pageHeight *
+                              width *
+                              aspect,
+                          width: (rect.right - rect.left) /
+                              widget.highlights[hi].pageWidth *
+                              width,
+                          height: (rect.bottom - rect.top) /
+                              widget.highlights[hi].pageHeight *
+                              width *
+                              aspect,
+                          child: ColoredBox(
+                            color: hi == widget.currentHighlight
+                                ? const Color(0x99FF9800)
+                                : const Color(0x55FFEB3B),
+                          ),
+                        ),
+                ],
               ),
             ),
           );
