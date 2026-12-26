@@ -16,7 +16,8 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
 import '../../app_state.dart';
-import '../../models/generated_file.dart' show GeneratedFileMeta;
+import '../../models/generated_file.dart'
+    show GeneratedFileMeta, generatedFileSourceHash;
 import '../../theme.dart';
 import '../../widgets/file_preview_screen.dart' show prepareHtmlDocument;
 import '../../widgets/message_view.dart' show RichMarkdown;
@@ -34,7 +35,6 @@ import 'generated_file_service.dart'
         GeneratedFileSource,
         HtmlPdfPrinter,
         PdfExportService,
-        generatedFileSourceHash,
         storeGeneratedFileData;
 import 'pdf_link_annotations.dart'
     show PdfLinkAnnotation, loadPdfLinkAnnotations;
@@ -1515,7 +1515,8 @@ class _CanvasHtmlPreviewState extends State<CanvasHtmlPreview> {
 
   Future<void> _init() async {
     try {
-      final controller = WebViewController()
+      late final WebViewController controller;
+      controller = WebViewController()
         ..setJavaScriptMode(JavaScriptMode.unrestricted)
         ..setBackgroundColor(const Color(0xFFFFFFFF))
         // L46: клик по внешней ссылке перехватываем в странице и

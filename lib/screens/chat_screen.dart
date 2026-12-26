@@ -5384,8 +5384,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     final candidate =
         canvasCandidateFor(message.content, force: toolDocument);
     if (candidate == null) return;
-    final store = CanvasStore();
-    final doc = await store.openOrCreate(
+    final canvasStore = CanvasStore();
+    final doc = await canvasStore.openOrCreate(
       chatId: chat.id,
       messageId: message.id,
       candidate: candidate,
@@ -5395,7 +5395,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       MaterialPageRoute<void>(
         builder: (_) => CanvasScreen(
           document: doc,
-          store: store,
+          store: canvasStore,
           editRunner: _canvasEdit,
           // Открыли из карточки готового файла (или авто-открытие
           // после запроса файла): формат в шапке Canvas тот же,
