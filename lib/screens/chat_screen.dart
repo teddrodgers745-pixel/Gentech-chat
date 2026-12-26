@@ -5401,6 +5401,15 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
           // после запроса файла): формат в шапке Canvas тот же,
           // что у файла, «Поделиться»/«Сохранить» дают его же.
           initialExportFormat: message.generatedFile?.format,
+          // L46: смена формата в Canvas пересобирает файл —
+          // карточка под ответом показывает новый формат.
+          onMetaChanged: (meta) {
+            message.generatedFile = meta;
+            message.requestedFileFormat = meta.format;
+            store.touch(chat);
+            store.save();
+            if (mounted) setState(() {});
+          },
         ),
       ),
     );

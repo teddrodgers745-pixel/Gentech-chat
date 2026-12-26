@@ -12,6 +12,7 @@
 //    длинный ответ и уточнение не сворачиваются.
 
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -198,6 +199,21 @@ void main() {
       const channel = MethodChannel('app.gentech/downloads');
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(channel, (call) async {
+        // L46: выбор формата в Canvas сразу конвертирует общим
+        // печатным движком и разбирает ссылки PDFBox.
+        if (call.method == 'htmlToPdf') {
+          return <String, dynamic>{
+            'bytes': Uint8List.fromList('%PDF-1.4 fake'.codeUnits),
+            'pageCount': 1,
+          };
+        }
+        if (call.method == 'pdfInspect') {
+          return <String, dynamic>{
+            'links': <dynamic>[],
+            'hits': <dynamic>[],
+            'hasText': true,
+          };
+        }
         expect(call.method, 'saveToDownloads');
         final args = call.arguments as Map<dynamic, dynamic>;
         saved.add(args);

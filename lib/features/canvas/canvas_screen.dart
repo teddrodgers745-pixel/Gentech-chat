@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Minkail. All rights reserved.
 
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -11,9 +12,11 @@ import 'package:gentech_downloads/gentech_downloads.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
 import '../../app_state.dart';
+import '../../models/generated_file.dart' show GeneratedFileMeta;
 import '../../theme.dart';
 import '../../widgets/file_preview_screen.dart' show prepareHtmlDocument;
 import '../../widgets/message_view.dart' show RichMarkdown;
@@ -23,8 +26,18 @@ import 'canvas_pdf.dart';
 import 'canvas_edit.dart';
 import 'canvas_store.dart';
 import 'export_menu.dart';
+import 'file_viewer_screen.dart'
+    show ChannelPdfPageRenderer, PdfPageRenderer, PdfPagesView;
 import 'generated_file_service.dart'
-    show GeneratedFileSource, HtmlPdfPrinter, PdfExportService;
+    show
+        GeneratedFileData,
+        GeneratedFileSource,
+        HtmlPdfPrinter,
+        PdfExportService,
+        generatedFileSourceHash,
+        storeGeneratedFileData;
+import 'pdf_link_annotations.dart'
+    show PdfLinkAnnotation, loadPdfLinkAnnotations;
 
 /// L36-export-menu-top (Tedd, 2026-12-25): шапка Canvas — просто
 /// информация «Markdown · версий: 1», не кнопка. Иконка справа
@@ -127,12 +140,25 @@ class CanvasScreen extends StatefulWidget {
   /// формат игнорируется, берётся формат по типу.
   final String? initialExportFormat;
 
+  /// L46: формат изменён в Canvas и файл пересобран — карточка в
+  /// чате показывает новый формат/размер/страницы, как после
+  /// смены формата в просмотрщике.
+  final void Function(GeneratedFileMeta meta)? onMetaChanged;
+
+  /// Инъекции для тестов: фейковый печатный движок и рендер
+  /// страниц PDF без Android.
+  final HtmlPdfPrinter? htmlPdfPrinter;
+  final PdfPageRenderer? pdfRenderer;
+
   const CanvasScreen({
     super.key,
     required this.document,
     required this.store,
     this.editRunner,
     this.initialExportFormat,
+    this.onMetaChanged,
+    this.htmlPdfPrinter,
+    this.pdfRenderer,
   });
 
   @override
@@ -154,6 +180,22 @@ class _CanvasScreenState extends State<CanvasScreen> {
   /// Выбранный формат в меню экспорта: с ним работают
   /// «Поделиться» и «Сохранить».
   late String _exportFormat;
+
+  /// L46: результат явной смены формата в Canvas. Раньше выбор
+  /// формата только запоминался для «Поделиться»/«Сохранить», а
+  /// сам документ на экране не менялся — Tedd: «в канвасе ни в
+  /// какую изменить не получается», в просмотрщике получалось,
+  /// потому что там выбор сразу пересобирает превью. Теперь
+  /// Canvas делает то же: конвертирует общим PdfExportService,
+  /// показывает результат (PDF страницами, текст текстом) и
+  /// обновляет карточку в чате.
+  GeneratedFileData? _converted;
+  String? _convertedPath;
+  String? _convertedHash;
+  List<PdfLinkAnnotation> _convertedLinks =
+      const <PdfLinkAnnotation>[];
+  Future<void>? _converting;
+  int _convertToken = 0;
 
   CanvasDocument get _doc => widget.document;
   bool get _dirty => _controller.text != _doc.text;
@@ -240,7 +282,7 @@ class _CanvasScreenState extends State<CanvasScreen> {
       selectedFormat: _exportFormat,
       labelFor: (format) =>
           canvasExportFormatLabel(format, _doc.type, _doc.language),
-      onFormatChanged: (format) => _exportFormat = format,
+      onFormatChanged: _changeExportFormat,
       keyPrefix: 'canvas',
       menuWidth: 224,
       shareKey: 'canvas_export_share',
@@ -252,6 +294,98 @@ class _CanvasScreenState extends State<CanvasScreen> {
         await _share();
       case 'save':
         await _saveFile();
+    }
+  }
+
+  /// Явный выбор формата в меню: конвертируем снимок документа
+  /// тем же путём, что просмотрщик, и показываем результат в
+  /// превью. Ошибка честная: прежний формат и прежнее превью
+  /// остаются, повторный выбор того же формата снова пытается.
+  void _changeExportFormat(String format) {
+    if (format == _exportFormat &&
+        _converted != null &&
+        _convertedHash == generatedFileSourceHash(_controller.text)) {
+      return;
+    }
+    final future = _convertExportFormat(format);
+    _converting = future;
+  }
+
+  Future<void> _convertExportFormat(String format) async {
+    final token = ++_convertToken;
+    final previousFormat = _converted?.format ?? _exportFormat;
+    // Несохранённая ручная правка сначала становится версией,
+    // чтобы карточка и превью соответствовали документу.
+    if (_dirty && !await _saveManual()) return;
+    if (!mounted || token != _convertToken) return;
+    setState(() {
+      _busy = true;
+      _exportFormat = format;
+      _mode = _CanvasMode.preview;
+    });
+    try {
+      final source = GeneratedFileSource(
+        title: _doc.title,
+        text: _controller.text,
+        type: _doc.type,
+        language: _doc.language,
+      );
+      final data = await PdfExportService.buildSnapshot(
+        source: source,
+        requestedFormat: format,
+        fontsLoader: _pdfFonts,
+        htmlPdfPrinter: widget.htmlPdfPrinter,
+      );
+      GeneratedFileMeta? meta;
+      try {
+        meta = await storeGeneratedFileData(
+          messageId: _doc.messageId,
+          sourceText: _controller.text,
+          data: data,
+        );
+      } catch (_) {
+        meta = null;
+      }
+      String? path;
+      if (data.format == 'pdf') {
+        path = meta != null &&
+                meta.localPath.isNotEmpty &&
+                await File(meta.localPath).exists()
+            ? meta.localPath
+            : await _writeTempPdf(data);
+      }
+      final links = path == null
+          ? const <PdfLinkAnnotation>[]
+          : await loadPdfLinkAnnotations(path: path, bytes: data.bytes);
+      if (!mounted || token != _convertToken) return;
+      setState(() {
+        _busy = false;
+        _converted = data;
+        _convertedPath = path;
+        _convertedHash = generatedFileSourceHash(_controller.text);
+        _convertedLinks = links;
+      });
+      if (meta != null) widget.onMetaChanged?.call(meta);
+    } catch (_) {
+      if (!mounted || token != _convertToken) return;
+      setState(() {
+        _busy = false;
+        _exportFormat = previousFormat;
+      });
+      _snack('Не удалось собрать файл в формате '
+          '${canvasExportFormatLabel(format, _doc.type, _doc.language)}. '
+          'Документ не изменён.');
+    }
+  }
+
+  Future<String?> _writeTempPdf(GeneratedFileData data) async {
+    try {
+      final tmp = await getTemporaryDirectory();
+      final file = File('${tmp.path}/canvas_${data.fileName}');
+      await file.writeAsBytes(data.bytes, flush: true);
+      return file.path;
+    } catch (_) {
+      return null;
     }
   }
 
@@ -378,6 +512,40 @@ class _CanvasScreenState extends State<CanvasScreen> {
   }
 
   Widget _buildPreview(Palette p) {
+    final converted = _converted;
+    if (converted != null &&
+        _convertedHash == generatedFileSourceHash(_controller.text) &&
+        converted.format == _exportFormat) {
+      // Показан именно выбранный формат, как в просмотрщике.
+      if (converted.format == 'pdf' && _convertedPath != null) {
+        return PdfPagesView(
+          key: ValueKey('canvas_pdf_preview_${_convertedPath!}'),
+          path: _convertedPath!,
+          renderer:
+              widget.pdfRenderer ?? const ChannelPdfPageRenderer(),
+          palette: p,
+          onSave: _saveFile,
+          onShare: _share,
+          links: _convertedLinks,
+        );
+      }
+      if (converted.format == 'txt') {
+        return SingleChildScrollView(
+          key: const ValueKey('canvas_text_preview'),
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
+          child: SelectableText(
+            utf8.decode(converted.bytes, allowMalformed: true),
+            style: fontStyle(
+              settings.codeFont,
+              size: 13.5,
+              color: p.text,
+              height: 1.5,
+            ),
+          ),
+        );
+      }
+      // md/html/код: исходник и есть превью формата ниже.
+    }
     final text = _controller.text;
     switch (_doc.type) {
       case CanvasDocType.markdown:
@@ -1199,7 +1367,20 @@ class _CanvasScreenState extends State<CanvasScreen> {
 
   /// Байты экспорта в формате, выбранном в шапке.
   Future<({String name, Uint8List bytes, String mime})>
-      _exportData() {
+      _exportData() async {
+    // «Поделиться»/«Сохранить» сразу после выбора формата в том
+    // же меню ждут конвертацию, а не молча ничего не делают.
+    if (_converting != null) await _converting;
+    final converted = _converted;
+    if (converted != null &&
+        converted.format == _exportFormat &&
+        _convertedHash == generatedFileSourceHash(_controller.text)) {
+      return (
+        name: converted.fileName,
+        bytes: converted.bytes,
+        mime: converted.mimeType,
+      );
+    }
     return buildCanvasExportData(
       title: _doc.title,
       text: _controller.text,
@@ -1207,11 +1388,12 @@ class _CanvasScreenState extends State<CanvasScreen> {
       language: _doc.language,
       format: _exportFormat,
       fontsLoader: _pdfFonts,
+      htmlPdfPrinter: widget.htmlPdfPrinter,
     );
   }
 
   Future<void> _share() async {
-    if (_busy) return;
+    if (_busy && _converting == null) return;
     setState(() => _busy = true);
     try {
       final data = await _exportData();
@@ -1232,7 +1414,7 @@ class _CanvasScreenState extends State<CanvasScreen> {
   /// фолбэк — прежняя папка приложения. Снек показывает точный
   /// путь, чтобы файл находился в файловом менеджере.
   Future<void> _saveFile() async {
-    if (_busy) return;
+    if (_busy && _converting == null) return;
     setState(() => _busy = true);
     try {
       final data = await _exportData();
@@ -1260,6 +1442,19 @@ class _CanvasScreenState extends State<CanvasScreen> {
   }
 }
 
+/// L46: внешняя ссылка HTML-превью, которую можно открыть по
+/// явному нажатию пользователя. Только http/https/mailto;
+/// javascript:, data:, file: и прочее не открывается никогда.
+Uri? htmlPreviewExternalUri(String raw) {
+  final uri = Uri.tryParse(raw.trim());
+  if (uri == null) return null;
+  if (uri.scheme == 'http' || uri.scheme == 'https') {
+    return uri.host.isEmpty ? null : uri;
+  }
+  if (uri.scheme == 'mailto' && uri.path.isNotEmpty) return uri;
+  return null;
+}
+
 /// HTML-превью Canvas: локальный HTML из строки в WebView.
 /// Изоляция: CSP режет внешние загрузки (default-src 'none',
 /// connect-src 'none', картинки/медиа только data:/blob:, скрипты и
@@ -1269,7 +1464,16 @@ class _CanvasScreenState extends State<CanvasScreen> {
 /// но сети и файлов у него нет.
 class CanvasHtmlPreview extends StatefulWidget {
   final String html;
-  const CanvasHtmlPreview({super.key, required this.html});
+
+  /// Открытие внешней ссылки по нажатию; в тестах подменяется,
+  /// по умолчанию системный браузер.
+  final Future<bool> Function(Uri uri)? onOpenExternalLink;
+
+  const CanvasHtmlPreview({
+    super.key,
+    required this.html,
+    this.onOpenExternalLink,
+  });
 
   @override
   State<CanvasHtmlPreview> createState() => _CanvasHtmlPreviewState();
@@ -1314,14 +1518,52 @@ class _CanvasHtmlPreviewState extends State<CanvasHtmlPreview> {
       final controller = WebViewController()
         ..setJavaScriptMode(JavaScriptMode.unrestricted)
         ..setBackgroundColor(const Color(0xFFFFFFFF))
+        // L46: клик по внешней ссылке перехватываем в странице и
+        // открываем снаружи по явному нажатию. Раньше навигация
+        // просто блокировалась: нажатие было, ничего не
+        // происходило. Автоматическая навигация и редиректы
+        // по-прежнему запрещены делегатом ниже, открывается
+        // только то, на что нажал пользователь.
+        ..addJavaScriptChannel(
+          'GentechLink',
+          onMessageReceived: (message) async {
+            final uri = htmlPreviewExternalUri(message.message);
+            if (uri == null) return;
+            final open = widget.onOpenExternalLink;
+            if (open != null) {
+              await open(uri);
+            } else {
+              await launchUrl(uri,
+                  mode: LaunchMode.externalApplication);
+            }
+          },
+        )
         ..setNavigationDelegate(
           NavigationDelegate(
+            onPageFinished: (_) async {
+              try {
+                await controller.runJavaScript(
+                  "document.addEventListener('click',function(e){"
+                  "var a=e.target.closest?e.target.closest('a[href]'):null;"
+                  "if(!a)return;"
+                  "var h=a.href||'';"
+                  "if(h.indexOf('http://')===0||h.indexOf('https://')===0||"
+                  "h.indexOf('mailto:')===0){e.preventDefault();"
+                  "GentechLink.postMessage(h);}},true);",
+                );
+              } catch (_) {
+                // Страница без DOM/скриптов: ссылки останутся
+                // заблокированной навигацией, превью не ломается.
+              }
+            },
             onNavigationRequest: (request) {
               final url = request.url.toLowerCase();
               if (url.startsWith('http://') ||
                   url.startsWith('https://') ||
                   url.startsWith('file://') ||
-                  url.startsWith('content://')) {
+                  url.startsWith('content://') ||
+                  url.startsWith('javascript:') ||
+                  url.startsWith('data:')) {
                 return NavigationDecision.prevent;
               }
               return NavigationDecision.navigate;
