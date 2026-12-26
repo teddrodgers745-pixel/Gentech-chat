@@ -1,11 +1,13 @@
 // Локальный плагин GenTech Chat: сохранение файла в публичную
 // папку Download/GenTech через MediaStore Downloads (Android 10+,
-// без разрешений) и рендер страниц PDF системным PdfRenderer для
-// встроенного просмотрщика файла (L36). На Android ниже 10 и
-// других платформах канала нет или он возвращает null —
-// вызывающий код уходит в фолбэк в папку приложения / честно
-// показывает ошибку рендера.
+// без разрешений), рендер страниц PDF системным PdfRenderer для
+// встроенного просмотрщика файла (L36), печать HTML в настоящий
+// PDF локальным WebView (L42) и foreground service генерации с
+// уведомлением (L42). На Android ниже 10 и других платформах
+// канала нет или он возвращает null — вызывающий код уходит в
+// фолбэк в папку приложения / честно показывает ошибку.
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 class GentechDownloads {
@@ -48,6 +50,30 @@ class GentechDownloads {
   /// PNG одной страницы PDF шириной около [width] пикселей.
   /// Страница нумеруется с нуля. Рендер локальный, файл никуда
   /// не отправляется.
+  /// L42: печатает HTML в настоящий PDF локальным WebView
+  /// (PrintDocumentAdapter, A4) и возвращает байты с числом
+  /// страниц. Внешние загрузки страницы запрещены нативно:
+  /// документ автономен, сети у печати нет. Ошибка печати —
+  /// PlatformException, HTML вызывающего кода не теряется.
+  static Future<({Uint8List bytes, int? pageCount})> htmlToPdf({
+    required String html,
+    required String title,
+  }) async {
+    final result = await _channel.invokeMapMethod<String, dynamic>(
+      'htmlToPdf',
+      <String, dynamic>{'html': html, 'title': title},
+    );
+    final bytes = result?['bytes'];
+    if (bytes is! Uint8List || bytes.isEmpty) {
+      throw StateError('Печать HTML не отдала PDF');
+    }
+    final count = result?['pageCount'];
+    return (
+      bytes: bytes,
+      pageCount: count is num && count > 0 ? count.toInt() : null,
+    );
+  }
+
   static Future<Uint8List> pdfRenderPage({
     required String path,
     required int page,
@@ -63,4 +89,72 @@ class GentechDownloads {
     }
     return bytes;
   }
+}
+
+/// L42: foreground service на время активной генерации.
+///
+/// Одна служба и одно уведомление «GenTech генерирует ответ» на все
+/// параллельные генерации по чатам: [sync] получает общее число
+/// живых генераций, служба стартует при первой, обновляет счётчик
+/// и останавливается при нуле, в простое не висит. Разрешение
+/// уведомлений запрашивается один раз за процесс при первой
+/// генерации; отказ службу не запускает и генерацию не ломает —
+/// в фоне честно работает прежний прерванный ответ с «Продолжить».
+class GenerationForegroundService {
+  static const MethodChannel _channel = MethodChannel('app.gentech/downloads');
+
+  static Future<void> _chain = Future<void>.value();
+  static bool _running = false;
+  static bool _permissionAsked = false;
+  static bool _permissionGranted = false;
+
+  /// Синхронизирует службу с числом живых генераций. Вызовы
+  /// сериализуются: быстрые старт/стоп не гоняются между собой.
+  static Future<void> sync(int activeGenerations) {
+    _chain = _chain.then((_) => _sync(activeGenerations)).catchError((_) {});
+    return _chain;
+  }
+
+  static Future<void> _sync(int activeGenerations) async {
+    try {
+      if (activeGenerations <= 0) {
+        if (_running) {
+          await _channel.invokeMethod<bool>(
+            'generationService',
+            <String, dynamic>{'count': 0},
+          );
+          _running = false;
+        }
+        return;
+      }
+      if (!_permissionGranted) {
+        if (_permissionAsked) return;
+        _permissionAsked = true;
+        _permissionGranted =
+            await _channel.invokeMethod<bool>('notificationPermission') ??
+                false;
+        if (!_permissionGranted) return;
+      }
+      final started = await _channel.invokeMethod<bool>(
+        'generationService',
+        <String, dynamic>{'count': activeGenerations},
+      );
+      _running = started ?? false;
+    } catch (_) {
+      // Канала нет (не Android/тесты) или система запретила старт:
+      // генерация продолжается, фон деградирует до L41.
+      _running = false;
+    }
+  }
+
+  @visibleForTesting
+  static void resetForTest() {
+    _chain = Future<void>.value();
+    _running = false;
+    _permissionAsked = false;
+    _permissionGranted = false;
+  }
+
+  @visibleForTesting
+  static bool get runningForTest => _running;
 }

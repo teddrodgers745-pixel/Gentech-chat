@@ -345,17 +345,21 @@ void main() {
       expect(formatSelected(tester, 'md'), isFalse);
     });
 
-    test('форматы по типам: HTML без PDF, код с расширением языка',
+    test('форматы по типам: HTML с PDF печатью, код с расширением языка',
         () {
       expect(canvasExportFormats(CanvasDocType.markdown, ''),
           <String>['md', 'pdf', 'txt']);
       expect(canvasExportFormats(CanvasDocType.html, 'html'),
-          <String>['html', 'txt']);
+          <String>['html', 'pdf', 'txt']);
       expect(canvasExportFormats(CanvasDocType.code, 'dart'),
           <String>['dart', 'pdf', 'txt']);
-      // Недоступный предвыбор игнорируется.
+      // L42: предвыбор PDF для HTML принимается (печать WebView),
+      // недоступный формат по-прежнему игнорируется.
       expect(
           canvasInitialExportFormat(CanvasDocType.html, 'html', 'pdf'),
+          'pdf');
+      expect(
+          canvasInitialExportFormat(CanvasDocType.html, 'html', 'docx'),
           'html');
       expect(
           canvasInitialExportFormat(CanvasDocType.markdown, '', 'pdf'),

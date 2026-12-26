@@ -173,14 +173,16 @@ FileIntent? detectFileIntent(
 }
 
 /// Форматы, которые приложение честно собирает из документа этого
-/// типа, в порядке показа в листе выбора. HTML в PDF не собираем:
-/// PDF из исходника — не рендер страницы (решение L33).
+/// типа, в порядке показа в листе выбора. L42: HTML в PDF теперь
+/// собирается настоящей печатью страницы WebView локально (решение
+/// Tedd: HTML модели не вырезать, дать перевод в PDF одним кликом),
+/// а не выдачей исходника за PDF.
 List<String> availableGeneratedFormats(CanvasDocType type, String language) {
   switch (type) {
     case CanvasDocType.markdown:
       return const <String>['pdf', 'md', 'txt'];
     case CanvasDocType.html:
-      return const <String>['html', 'txt'];
+      return const <String>['html', 'pdf', 'txt'];
     case CanvasDocType.code:
       final native = canvasExportExtension(type, language);
       return <String>[

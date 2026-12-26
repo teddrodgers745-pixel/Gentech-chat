@@ -15,7 +15,11 @@ Runs in CI after `flutter create`. Performs:
   5. full rewrite of res/values/styles.xml and res/values-night/styles.xml
      so windowBackground and windowSplashScreenBackground are #1B1A19
      (warm charcoal, matches the in-app splash);
-  6. native ABIs limited to arm64-v8a + armeabi-v7a (Tedd's final
+  6. foreground service of generation (L42): permissions
+     FOREGROUND_SERVICE, FOREGROUND_SERVICE_DATA_SYNC and
+     POST_NOTIFICATIONS plus the dataSync service declaration, so a
+     generation survives the app being backgrounded;
+  7. native ABIs limited to arm64-v8a + armeabi-v7a (Tedd's final
      decision 2026-12-24: keep 32-bit devices, drop x86_64
      emulators/Chromebooks; universal APK with OCR was 175.8 MB).
      abiFilters alone is NOT enough: the Flutter Gradle plugin
@@ -44,6 +48,21 @@ SPLASH_BG = "#1B1A19"
 PERMISSIONS = (
     "android.permission.INTERNET",
     "android.permission.RECORD_AUDIO",
+    # L42: foreground service генерации. Тип dataSync требует своё
+    # разрешение на Android 14+ вдобавок к FOREGROUND_SERVICE;
+    # POST_NOTIFICATIONS запрашивается в рантайме на Android 13+.
+    "android.permission.FOREGROUND_SERVICE",
+    "android.permission.FOREGROUND_SERVICE_DATA_SYNC",
+    "android.permission.POST_NOTIFICATIONS",
+)
+
+GENERATION_SERVICE = (
+    "app.gentech.gentech_downloads.GenerationForegroundService"
+)
+GENERATION_SERVICE_XML = (
+    f'<service android:name="{GENERATION_SERVICE}" '
+    'android:exported="false" '
+    'android:foregroundServiceType="dataSync"/>'
 )
 
 STYLES_TEMPLATE = """<?xml version="1.0" encoding="utf-8"?>
@@ -65,18 +84,43 @@ STYLES_TEMPLATE = """<?xml version="1.0" encoding="utf-8"?>
 
 
 def patch_manifest() -> None:
+    """Permissions, label and the L42 generation foreground service.
+
+    Raises on any problem: without the service declaration and its
+    permissions the generation dies in the background again (or the
+    service crashes on Android 14+), so failing the build is the
+    correct outcome instead of silently shipping that.
+    """
     path = ROOT / "android" / "app" / "src" / "main" / "AndroidManifest.xml"
     if not path.exists():
-        print("android_patch: manifest not found, skip")
-        return
+        raise FileNotFoundError(
+            f"android_patch: {path} not found, cannot declare "
+            "the generation foreground service"
+        )
     text = path.read_text(encoding="utf-8")
     for perm in PERMISSIONS:
         if perm not in text:
+            if "<application" not in text:
+                raise ValueError(
+                    "android_patch: <application> not found in manifest, "
+                    f"cannot add permission {perm}"
+                )
             text = text.replace(
                 "<application",
                 f'<uses-permission android:name="{perm}"/>\n    <application',
                 1,
             )
+    if GENERATION_SERVICE not in text:
+        if "</application>" not in text:
+            raise ValueError(
+                "android_patch: </application> not found in manifest, "
+                "cannot declare the generation foreground service"
+            )
+        text = text.replace(
+            "</application>",
+            f"        {GENERATION_SERVICE_XML}\n    </application>",
+            1,
+        )
     text = re.sub(
         r'android:label="[^"]*"',
         f'android:label="{APP_LABEL}"',
@@ -84,7 +128,10 @@ def patch_manifest() -> None:
         count=1,
     )
     path.write_text(text, encoding="utf-8")
-    print("android_patch: manifest patched (permissions + label)")
+    print(
+        "android_patch: manifest patched (permissions + label + "
+        "generation foreground service dataSync)"
+    )
 
 
 def patch_application_id() -> None:
@@ -325,7 +372,8 @@ def main() -> None:
     patch_proguard()  # not cosmetic either: R8 fails without it
     patch_abi_filters()  # not cosmetic: no silent universal APK
     patch_abi_packaging()  # not cosmetic: Flutter overrides abiFilters
-    for step in (patch_manifest, patch_application_id, patch_styles):
+    patch_manifest()  # not cosmetic: L42 generation foreground service
+    for step in (patch_application_id, patch_styles):
         try:
             step()
         except Exception as exc:  # cosmetics never fail the build

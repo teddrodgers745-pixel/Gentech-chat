@@ -7,6 +7,8 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show ScrollDirection;
 import 'package:flutter/services.dart';
+import 'package:gentech_downloads/gentech_downloads.dart'
+    show GenerationForegroundService;
 import 'package:path_provider/path_provider.dart';
 
 import '../app_state.dart';
@@ -1178,6 +1180,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       Chat chat, String kind, void Function() cancel) {
     final gen = _ChatGeneration(kind, cancel);
     _generations[chat.id] = gen;
+    // L42: foreground service держит генерацию живой в фоне.
+    unawaited(GenerationForegroundService.sync(_generations.length));
     if (mounted) setState(() {});
     return gen;
   }
@@ -1191,13 +1195,17 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     }
     gen.kind = kind;
     gen.cancel = cancel;
+    unawaited(GenerationForegroundService.sync(_generations.length));
     if (mounted) setState(() {});
   }
 
   void _endGeneration(Chat chat, [_ChatGeneration? gen]) {
     if (gen != null && !identical(_generations[chat.id], gen)) return;
-    if (_generations.remove(chat.id) != null && mounted) {
-      setState(() {});
+    if (_generations.remove(chat.id) != null) {
+      // L42: последняя генерация завершилась — служба останавливается
+      // и уведомление исчезает, в простое ничего не висит.
+      unawaited(GenerationForegroundService.sync(_generations.length));
+      if (mounted) setState(() {});
     }
   }
 
@@ -1609,6 +1617,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       gen.cancel();
     }
     _generations.clear();
+    unawaited(GenerationForegroundService.sync(0));
     ttsService.stop();
     _input.dispose();
     _scroll.removeListener(_onScroll);

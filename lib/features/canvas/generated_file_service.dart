@@ -29,6 +29,7 @@ import 'canvas_document.dart';
 import 'canvas_export_save.dart';
 import 'canvas_pdf.dart';
 import 'file_intent.dart';
+import 'html_pdf_print.dart';
 
 /// Источник сборки файла: текущий документ Canvas, если он уже
 /// открывался и мог быть отредактирован, иначе кандидат из текста
@@ -88,6 +89,17 @@ class GeneratedFileData {
   });
 }
 
+/// L42: печать HTML в PDF локальным WebView плагина. Инъекция для
+/// тестов: фейковый принтер даёт байты без Android.
+typedef HtmlPdfPrinter = Future<({Uint8List bytes, int? pageCount})>
+    Function({required String html, required String title});
+
+Future<({Uint8List bytes, int? pageCount})> _defaultHtmlPdfPrinter({
+  required String html,
+  required String title,
+}) =>
+    GentechDownloads.htmlToPdf(html: html, title: title);
+
 Future<CanvasPdfFonts>? _fontsCache;
 
 /// Шрифты PDF из ассетов, один раз на процесс (тот же набор, что
@@ -125,14 +137,16 @@ String _fileNameFor(String title, CanvasDocType type, String language,
 }
 
 /// Собирает байты файла запрошенного формата из документа.
-/// Неподдерживаемый формат (DOCX/XLSX/PPTX, PDF из HTML) —
-/// ArgumentError: вызывающий код обязан проверить
-/// [isSupportedGeneratedFormat] и честно предложить доступные
-/// форматы, а не изображать готовность.
+/// Неподдерживаемый формат (DOCX/XLSX/PPTX) — ArgumentError:
+/// вызывающий код обязан проверить [isSupportedGeneratedFormat] и
+/// честно предложить доступные форматы, а не изображать готовность.
+/// PDF из HTML печатает WebView локально (L42), PDF из markdown и
+/// кода — генератор L33 первым вариантом вида.
 Future<GeneratedFileData> buildGeneratedFileData({
   required GeneratedFileSource source,
   required String requestedFormat,
   Future<CanvasPdfFonts> Function()? fontsLoader,
+  HtmlPdfPrinter? htmlPdfPrinter,
 }) async {
   if (!isSupportedGeneratedFormat(
       requestedFormat, source.type, source.language)) {
@@ -144,6 +158,19 @@ Future<GeneratedFileData> buildGeneratedFileData({
       resolveGeneratedFormat(requestedFormat, source.type, source.language);
   final fileName =
       _fileNameFor(source.title, source.type, source.language, format);
+  if (format == 'pdf' && source.type == CanvasDocType.html) {
+    final printed = await (htmlPdfPrinter ?? _defaultHtmlPdfPrinter)(
+      html: prepareHtmlForPdfPrint(source.text),
+      title: source.title,
+    );
+    return GeneratedFileData(
+      fileName: fileName,
+      format: format,
+      mimeType: 'application/pdf',
+      bytes: printed.bytes,
+      pageCount: printed.pageCount ?? pdfPageCount(printed.bytes),
+    );
+  }
   if (format == 'pdf') {
     final bytes = await buildCanvasPdf(
       title: source.title,
@@ -180,12 +207,14 @@ Future<GeneratedFileMeta> generateAndStoreFile({
   required String requestedFormat,
   Directory? baseDirectory,
   Future<CanvasPdfFonts> Function()? fontsLoader,
+  HtmlPdfPrinter? htmlPdfPrinter,
   DateTime? now,
 }) async {
   final data = await buildGeneratedFileData(
     source: source,
     requestedFormat: requestedFormat,
     fontsLoader: fontsLoader,
+    htmlPdfPrinter: htmlPdfPrinter,
   );
   return storeGeneratedFileData(
     messageId: messageId,

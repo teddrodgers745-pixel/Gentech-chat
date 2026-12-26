@@ -141,8 +141,9 @@ void main() {
     test('доступные форматы по типу документа, DOCX честно нет', () {
       expect(availableGeneratedFormats(CanvasDocType.markdown, ''),
           <String>['pdf', 'md', 'txt']);
+      // L42: HTML в PDF печатается WebView одним кликом.
       expect(availableGeneratedFormats(CanvasDocType.html, 'html'),
-          <String>['html', 'txt']);
+          <String>['html', 'pdf', 'txt']);
       expect(availableGeneratedFormats(CanvasDocType.code, 'dart'),
           <String>['pdf', 'dart', 'txt']);
       expect(
@@ -150,7 +151,7 @@ void main() {
           isFalse);
       expect(
           isSupportedGeneratedFormat('pdf', CanvasDocType.html, 'html'),
-          isFalse);
+          isTrue);
       expect(resolveGeneratedFormat('file', CanvasDocType.markdown, ''),
           'pdf');
       expect(resolveGeneratedFormat('file', CanvasDocType.html, 'html'),
@@ -268,16 +269,8 @@ void main() {
         buildGeneratedFileData(source: source, requestedFormat: 'docx'),
         throwsArgumentError,
       );
-      const htmlSource = GeneratedFileSource(
-        title: 'Страница',
-        text: '<html><body>x</body></html>',
-        type: CanvasDocType.html,
-        language: 'html',
-      );
-      await expectLater(
-        buildGeneratedFileData(source: htmlSource, requestedFormat: 'pdf'),
-        throwsArgumentError,
-      );
+      // L42: PDF из HTML собирается печатью, а не отказом; фейковый
+      // принтер в тестах L42, здесь DOCX остаётся честно недоступен.
     });
 
     test('хранение байтов и пересборка после правки', () async {

@@ -24,6 +24,8 @@ import 'canvas_pdf.dart';
 import 'canvas_edit.dart';
 import 'canvas_store.dart';
 import 'export_menu.dart';
+import 'generated_file_service.dart' show HtmlPdfPrinter;
+import 'html_pdf_print.dart';
 
 /// L36-export-menu-top (Tedd, 2026-12-25): шапка Canvas — просто
 /// информация «Markdown · версий: 1», не кнопка. Иконка справа
@@ -32,13 +34,13 @@ import 'export_menu.dart';
 /// подпись «Формат», под ней название текущего формата с
 /// шевроном, нажатие открывает выбор формата списком, ниже
 /// ровно «Поделиться» и «Сохранить» без названий форматов.
-/// Действия работают с выбранным форматом. HTML в PDF не
-/// предлагаем: PDF из исходника — не рендер страницы, честнее
-/// только .html.
+/// Действия работают с выбранным форматом. L42: для HTML в меню
+/// есть PDF — настоящая печать страницы WebView локально одним
+/// кликом, HTML при этом не вырезается и остаётся выбором рядом.
 List<String> canvasExportFormats(CanvasDocType type, String language) {
   return switch (type) {
     CanvasDocType.markdown => const <String>['md', 'pdf', 'txt'],
-    CanvasDocType.html => const <String>['html', 'txt'],
+    CanvasDocType.html => const <String>['html', 'pdf', 'txt'],
     CanvasDocType.code => <String>[
         canvasExportExtension(type, language),
         'pdf',
@@ -87,11 +89,25 @@ Future<({String name, Uint8List bytes, String mime})>
   required String language,
   required String format,
   Future<CanvasPdfFonts> Function()? fontsLoader,
+  HtmlPdfPrinter? htmlPdfPrinter,
 }) async {
   final base = canvasExportFileName(title, type, language);
   final dot = base.lastIndexOf('.');
   final stem = dot > 0 ? base.substring(0, dot) : base;
   final name = '$stem.$format';
+  if (format == 'pdf' && type == CanvasDocType.html) {
+    // L42: печать страницы WebView, дизайн документа сохраняется.
+    final printed = htmlPdfPrinter != null
+        ? await htmlPdfPrinter(
+            html: prepareHtmlForPdfPrint(text),
+            title: title,
+          )
+        : await GentechDownloads.htmlToPdf(
+            html: prepareHtmlForPdfPrint(text),
+            title: title,
+          );
+    return (name: name, bytes: printed.bytes, mime: 'application/pdf');
+  }
   if (format == 'pdf') {
     if (fontsLoader == null) {
       throw StateError('Для PDF нужен загрузчик шрифтов');

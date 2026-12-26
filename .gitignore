@@ -2,6 +2,10 @@
 .packages
 build/
 android/
+# L42: локальный плагин gentech_downloads живёт в репозитории,
+# включая его android/ (печать HTML в PDF, foreground service).
+!packages/gentech_downloads/android/
+!packages/gentech_downloads/android/**
 ios/
 .flutter-plugins
 .flutter-plugins-dependencies
