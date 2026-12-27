@@ -248,11 +248,19 @@ Future<GeneratedFileData> buildGeneratedFileData({
   // Текстовые форматы: исходный текст документа как есть. Markdown
   // в .txt не «улучшаем» и не режем разметку молча — файл честно
   // содержит тот же текст, что видит пользователь в Canvas.
+  // L49-B4: экспортируемый HTML — исключение: он санитизируется
+  // так же, как превью и печатный путь (скрипты, обработчики,
+  // внешние загрузки и file/content вырезаны, CSP script-src
+  // 'none' в head), иначе сохранённый файл выполнял бы код модели
+  // при открытии в браузере. Документ в Canvas не меняется.
+  final text = format == 'html'
+      ? isolateHtmlDocument(source.text)
+      : source.text;
   return GeneratedFileData(
     fileName: fileName,
     format: format,
     mimeType: canvasMimeTypeForFile(fileName),
-    bytes: Uint8List.fromList(utf8.encode(source.text)),
+    bytes: Uint8List.fromList(utf8.encode(text)),
   );
 }
 
