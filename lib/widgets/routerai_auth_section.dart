@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import '../app_state.dart';
 import '../core/auth/routerai_auth_service.dart';
 import '../core/catalog/provider_catalog_service.dart';
+import '../core/security/endpoint_policy.dart';
 import '../theme.dart';
 import 'connection_models_panel.dart';
 
@@ -70,8 +71,7 @@ class _RouterAiAuthSectionState extends State<RouterAiAuthSection> {
   /// Карточка раньше знала только OAuth-сессию и показывала
   /// «Не подключено»/«Войдите» при рабочем ключе.
   static String _manualRouterKey() {
-    bool isRouter(String url) =>
-        url.toLowerCase().contains('routerai.ru');
+    bool isRouter(String url) => EndpointPolicy.isRouterAiUrl(url);
     final pr = presets.active;
     if (pr != null && isRouter(pr.baseUrl) && pr.apiKey.trim().isNotEmpty) {
       return pr.apiKey.trim();
