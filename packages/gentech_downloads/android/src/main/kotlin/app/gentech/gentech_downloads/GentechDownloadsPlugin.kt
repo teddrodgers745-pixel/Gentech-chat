@@ -7,6 +7,9 @@ import android.content.ContentValues
 import android.content.Context
 import android.net.Uri
 import android.os.Build
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
@@ -32,6 +35,11 @@ import android.webkit.WebViewClient
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 import io.flutter.embedding.engine.plugins.FlutterPlugin
 import io.flutter.embedding.engine.plugins.activity.ActivityAware
 import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding
@@ -86,6 +94,12 @@ class GentechDownloadsPlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
     }
 
     override fun onMethodCall(call: MethodCall, result: Result) {
+        if (call.method == "secretRead" || call.method == "secretWrite" ||
+            call.method == "secretDelete"
+        ) {
+            handleSecret(call, result)
+            return
+        }
         if (call.method == "htmlToPdf") {
             handleHtmlToPdf(call, result)
             return
@@ -123,6 +137,10 @@ class GentechDownloadsPlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
         // MediaStore IO — не на главном потоке.
         Thread {
             val main = Handler(Looper.getMainLooper())
+            // Сериализация: параллельная первая генерация ключа
+            // Keystore не должна перезаписать ключ под уже
+            // зашифрованными секретами.
+            synchronized(SECRET_LOCK) {
             try {
                 val path = save(ctx, fileName, mimeType, bytes)
                 main.post { result.success(mapOf("path" to path)) }
@@ -130,6 +148,126 @@ class GentechDownloadsPlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
                 main.post { result.error("save_failed", e.message, null) }
             }
         }.start()
+    }
+
+
+    // L49-A: секреты, зашифрованные ключом Android Keystore.
+    // Ключ AES-256-GCM генерируется внутри Keystore и не покидает
+    // его; в приватном SharedPreferences-файле gentech_secure_secrets
+    // лежат только Base64(IV || шифртекст). Файл исключён из Android
+    // Backup правилами в tools/android_patch.py: без ключа Keystore
+    // шифртекст бесполезен, а с ним — не должен уезжать с устройства.
+    private fun handleSecret(call: MethodCall, result: Result) {
+        val ctx = context
+        if (ctx == null) {
+            result.error("no_context", "plugin is not attached", null)
+            return
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+            result.error("keystore_unavailable", "Android Keystore AES requires API 23+", null)
+            return
+        }
+        val name = call.argument<String>("name")
+        if (name.isNullOrBlank() || name.length > 200) {
+            result.error("bad_args", "secret name is required", null)
+            return
+        }
+        // Криптография и диск — не на главном потоке.
+        Thread {
+            val main = Handler(Looper.getMainLooper())
+            try {
+                val prefs = ctx.getSharedPreferences(
+                    SECRET_PREFS, Context.MODE_PRIVATE,
+                )
+                when (call.method) {
+                    "secretRead" -> {
+                        val stored = prefs.getString(name, null)
+                        val value = if (stored == null) null else decryptSecret(stored)
+                        main.post { result.success(value) }
+                    }
+                    "secretWrite" -> {
+                        val value = call.argument<String>("value")
+                        if (value == null) {
+                            main.post {
+                                result.error("bad_args", "secret value is required", null)
+                            }
+                        } else {
+                            val ok = prefs.edit()
+                                .putString(name, encryptSecret(value))
+                                .commit()
+                            main.post { result.success(ok) }
+                        }
+                    }
+                    else -> { // secretDelete
+                        val ok = prefs.edit().remove(name).commit()
+                        main.post { result.success(ok) }
+                    }
+                }
+            } catch (e: Exception) {
+                // Текст исключения может содержать только служебные
+                // детали Keystore, не значение секрета.
+                main.post {
+                    result.error("secret_failed", e.javaClass.simpleName, null)
+                }
+            }
+            }
+        }.start()
+    }
+
+    private fun secretKey(): SecretKey {
+        val keyStore = KeyStore.getInstance("AndroidKeyStore")
+        keyStore.load(null)
+        (keyStore.getEntry(SECRET_KEY_ALIAS, null)
+            as? KeyStore.SecretKeyEntry)?.let { return it.secretKey }
+        val generator = KeyGenerator.getInstance(
+            KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore",
+        )
+        generator.init(
+            KeyGenParameterSpec.Builder(
+                SECRET_KEY_ALIAS,
+                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+            )
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .setRandomizedEncryptionRequired(true)
+                .build(),
+        )
+        return generator.generateKey()
+    }
+
+    private fun encryptSecret(value: String): String {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, secretKey())
+        val iv = cipher.iv
+        val ciphertext = cipher.doFinal(value.toByteArray(Charsets.UTF_8))
+        val packed = ByteArray(1 + iv.size + ciphertext.size)
+        packed[0] = iv.size.toByte()
+        System.arraycopy(iv, 0, packed, 1, iv.size)
+        System.arraycopy(ciphertext, 0, packed, 1 + iv.size, ciphertext.size)
+        return Base64.encodeToString(packed, Base64.NO_WRAP)
+    }
+
+    private fun decryptSecret(stored: String): String {
+        val packed = Base64.decode(stored, Base64.NO_WRAP)
+        require(packed.isNotEmpty()) { "empty secret record" }
+        val ivSize = packed[0].toInt() and 0xFF
+        require(ivSize in 12..16 && packed.size > 1 + ivSize) {
+            "broken secret record"
+        }
+        val iv = packed.copyOfRange(1, 1 + ivSize)
+        val ciphertext = packed.copyOfRange(1 + ivSize, packed.size)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(
+            Cipher.DECRYPT_MODE, secretKey(), GCMParameterSpec(128, iv),
+        )
+        return String(cipher.doFinal(ciphertext), Charsets.UTF_8)
+    }
+
+    private companion object {
+        val SECRET_LOCK = Any()
+        const val SECRET_PREFS = "gentech_secure_secrets"
+        const val SECRET_KEY_ALIAS = "gentech_secrets_v1"
     }
 
     /**
