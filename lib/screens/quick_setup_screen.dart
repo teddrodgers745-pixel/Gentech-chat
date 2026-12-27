@@ -164,13 +164,20 @@ class _QuickSetupScreenState extends State<QuickSetupScreen> {
     }
   }
 
-  Future<http.Response> _getWithAuth(String url, String key) {
-    return http
-        .get(
-          Uri.parse(url),
-          headers: <String, String>{'Authorization': 'Bearer $key'},
-        )
-        .timeout(const Duration(seconds: 30));
+  Future<http.Response> _getWithAuth(String url, String key) async {
+    // L49-A: редирект не уносит Authorization на другой хост.
+    final client = http.Client();
+    try {
+      final request = http.Request('GET', Uri.parse(url))
+        ..followRedirects = false
+        ..headers['Authorization'] = 'Bearer $key';
+      return await client
+          .send(request)
+          .then(http.Response.fromStream)
+          .timeout(const Duration(seconds: 30));
+    } finally {
+      client.close();
+    }
   }
 
   String _describe(int code) {
