@@ -20,7 +20,8 @@ class McpServer {
         'id': id,
         'name': name,
         'url': url,
-        'token': token,
+        // L49-A: токен — только Keystore, не plain JSON.
+        'token': '',
       };
 
   factory McpServer.fromJson(Map<String, dynamic> j) => McpServer(
