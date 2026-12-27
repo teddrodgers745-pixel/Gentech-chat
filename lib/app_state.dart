@@ -1050,13 +1050,22 @@ class AppSettings extends ChangeNotifier {
   }
 
   /// Сохранённый пользователем уровень для модели в конкретном
-  /// подключении, либо null. Без явной идентичности — активная;
-  /// старая запись по одной строке модели не читается: её
-  /// провайдер неизвестен, отдавать её чужому подключению нельзя.
+  /// подключении, либо null. Без явной идентичности — активная.
+  /// Heal L49: старая запись по одной строке модели (до L49)
+  /// при первом чтении мигрирует в ключ этой тройки и удаляется
+  /// (claim-on-first-use): выбор пользователя не теряется при
+  /// обновлении, а второму провайдеру та же запись не достаётся.
   String? reasoningForModel(String modelId, {ModelIdentity? identity}) {
     final id = (identity ?? activeModelIdentity()).withModel(modelId);
     if (id.modelId.isEmpty) return null;
-    return reasoningByModel[id.key];
+    final scoped = reasoningByModel[id.key];
+    if (scoped != null) return scoped;
+    final legacy = reasoningByModel[id.modelId];
+    if (legacy == null) return null;
+    reasoningByModel[id.key] = legacy;
+    reasoningByModel.remove(id.modelId);
+    _persist();
+    return legacy;
   }
 
   void setAdvancedMode(bool v) {
