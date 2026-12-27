@@ -15,6 +15,7 @@
 
 import '../models/generation_schema.dart';
 import '../models/model_id_normalizer.dart';
+import '../models/model_identity.dart';
 import '../models/model_info.dart';
 import '../models/param_spec.dart';
 import 'active_model_controller.dart';
@@ -332,8 +333,9 @@ abstract final class ParameterTranslator {
   ///      [ModelIdNormalizer.withoutProviderPrefix].
   static Future<ModelParameters?> _loadUserOverrideFor(
     String modelId,
-    UserParamOverrideStore ov,
-  ) async {
+    UserParamOverrideStore ov, {
+    ModelIdentity? identity,
+  }) async {
     final raw = modelId.trim();
     final norm = ModelIdNormalizer.normalize(raw);
     final short = ModelIdNormalizer.withoutProviderPrefix(
@@ -346,7 +348,7 @@ abstract final class ParameterTranslator {
     ];
     for (final c in candidates) {
       try {
-        final loaded = await ov.load(c);
+        final loaded = await ov.load(c, identity: identity);
         if (loaded != null && loaded.hasAny) return loaded;
       } catch (_) {}
     }
@@ -355,9 +357,10 @@ abstract final class ParameterTranslator {
 
   static Future<ModelParameters?> resolveParams(
     String modelId,
-    UserParamOverrideStore ov,
-  ) async {
-    final user = await _loadUserOverrideFor(modelId, ov);
+    UserParamOverrideStore ov, {
+    ModelIdentity? identity,
+  }) async {
+    final user = await _loadUserOverrideFor(modelId, ov, identity: identity);
     if (user != null) return user;
     return CuratedParameterCatalog.byId(modelId);
   }
@@ -524,6 +527,7 @@ abstract final class ParameterTranslator {
     required String modelId,
     required Map<String, dynamic> rawParams,
     required Map<String, dynamic> Function() fallback,
+    ModelIdentity? identity,
   }) async {
     var spec = ActiveModelController.mergedParamsFor(modelId);
     if (spec != null && spec.hasAny) {
@@ -532,6 +536,7 @@ abstract final class ParameterTranslator {
       final user = await _loadUserOverrideFor(
         modelId,
         userParamOverrideStore,
+        identity: identity,
       );
       if (user != null && user.hasAny) {
         spec = _userOverBase(user, spec);
@@ -540,7 +545,8 @@ abstract final class ParameterTranslator {
       if (!CuratedParameterCatalog.isLoaded) {
         await CuratedParameterCatalog.load();
       }
-      spec = await resolveParams(modelId, userParamOverrideStore);
+      spec = await resolveParams(modelId, userParamOverrideStore,
+          identity: identity);
     }
 
     final isHeuristicVid = ActiveModelController.isHeuristicVideo(modelId);
@@ -560,7 +566,8 @@ abstract final class ParameterTranslator {
     // (CI run 48927726403: 2 упавших теста).
     final hasSpec = spec != null && spec.hasAny;
     final allowControllerFallback = hasSpec
-        ? ActiveModelController.fallbackSelectionsBelongTo(modelId)
+        ? ActiveModelController.fallbackSelectionsBelongTo(modelId,
+              identity: identity)
         : ActiveModelController.hasNotResolvedAnyModel;
     final p = UniversalParams.fromRaw(
       rawParams,
