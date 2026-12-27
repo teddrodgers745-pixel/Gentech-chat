@@ -13,9 +13,11 @@ import 'package:path_provider/path_provider.dart';
 
 import '../app_state.dart';
 import '../core/catalog/catalog_entry.dart';
+import '../core/security/endpoint_policy.dart';
 import '../core/catalog/provider_catalog_service.dart';
 import '../core/auth/polza_auth_service.dart';
 import '../core/models/active_model_capabilities.dart';
+import '../core/models/model_identity.dart';
 import '../core/storage.dart';
 import '../models.dart';
 import '../models/attachment_draft.dart';
@@ -1099,7 +1101,36 @@ Future<bool> applyChatModel(
 ) async {
   final id = chat.modelId.trim();
   if (id.isEmpty) return false;
-  if (id == effectiveConfig().model.trim()) return false;
+  final current = activeModelIdentity();
+  final chatConnection = chat.modelConnectionId.trim();
+  final chatProvider = chat.modelProviderId.trim();
+  if (chatConnection.isNotEmpty || chatProvider.isNotEmpty) {
+    // L49-B8: модель чата — тройка, а не строка. Тот же id у
+    // другого провайдера не подставляется в текущее подключение.
+    if (id == current.modelId &&
+        (chatConnection.isEmpty ||
+            chatConnection == current.connectionId) &&
+        (chatProvider.isEmpty || chatProvider == current.providerId)) {
+      return false;
+    }
+    if (chatConnection.startsWith('preset:')) {
+      final preset = presets.byId(chatConnection.substring(7));
+      if (preset != null && preset.model.trim() == id) {
+        await presets.setActive(preset.id);
+        return true;
+      }
+      return false;
+    }
+    if ((chatConnection.isNotEmpty &&
+            chatConnection != current.connectionId) ||
+        (chatProvider.isNotEmpty && chatProvider != current.providerId)) {
+      // Подключение чата здесь не переключается (OAuth/настройки —
+      // не этот путь): честно остаёмся на текущей модели.
+      return false;
+    }
+  } else if (id == current.modelId) {
+    return false;
+  }
   await activeModel.setModel(id);
   return true;
 }
@@ -1482,7 +1513,10 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
 
   void _onConfigChanged() {
     final modelId = effectiveConfig().model.trim();
-    if (_typeFor != modelId) {
+    // L49-B8: смена провайдера при той же строке модели — тоже
+    // смена модели: выборы/тип/аудио прошлой не перетекают.
+    final identityKey = activeModelIdentity().key;
+    if (_typeFor != identityKey) {
       // Смена модели: все выбранные медиа-параметры не должны переживать
       // смену модели. Панель ввода заново сообщит дефолты из каталога.
       // Пустая строка означает «пусть тело запроса возьмёт дефолт модели».
@@ -1501,6 +1535,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       // перетекают на новую — до нового каталога композер честно
       // покажет unknown/ручной ввод.
       _audioCapabilities = null;
+      AudioSelectionStore.reset();
     }
     if (ActiveModelController.isHeuristicSearch(modelId) &&
         settings.searchMode == 'off') {
@@ -1574,9 +1609,10 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   Future<void> _refreshAudioCapabilities(String modelId) async {
     final id = modelId.trim();
     if (id.isEmpty) return;
+    final identityKey = activeModelIdentity().key;
     final caps = await _resolveAudioCaps(id);
     if (!mounted) return;
-    if (effectiveConfig().model.trim() != id) return;
+    if (activeModelIdentity().key != identityKey) return;
     setState(() => _audioCapabilities = caps);
   }
 
@@ -1589,15 +1625,17 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   /// Эффективный тип активной модели для панели ввода.
   Future<void> _resolveType(String modelId, {bool force = false}) async {
     final id = modelId.trim();
-    if (!force && id == _typeFor) return;
-    _typeFor = id;
+    final identity = activeModelIdentity();
+    if (!force && identity.key == _typeFor) return;
+    _typeFor = identity.key;
     String t;
     try {
-      t = await ModelTypeOverrideStore.instance.resolveType(id);
+      t = await ModelTypeOverrideStore.instance
+          .resolveType(id, identity: identity);
     } catch (_) {
       t = ModelTypes.unknown;
     }
-    if (!mounted || _typeFor != id) return;
+    if (!mounted || _typeFor != identity.key) return;
     setState(() => _modelType = t);
   }
 
@@ -1722,9 +1760,14 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   /// открытие чата из истории восстанавливает модель этого чата.
   Chat _chatForGeneration([Chat? target]) {
     final chat = target ?? store.current ?? store.createChat();
-    final model = effectiveConfig().model.trim();
-    if (model.isNotEmpty && chat.modelId.trim() != model) {
-      chat.modelId = model;
+    final identity = activeModelIdentity();
+    if (identity.modelId.isNotEmpty &&
+        (chat.modelId.trim() != identity.modelId ||
+            chat.modelConnectionId.trim() != identity.connectionId ||
+            chat.modelProviderId.trim() != identity.providerId)) {
+      chat.modelId = identity.modelId;
+      chat.modelConnectionId = identity.connectionId;
+      chat.modelProviderId = identity.providerId;
       store.touch(chat);
       unawaited(store.save());
     }
@@ -1738,9 +1781,16 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   void _recordChatModel(Chat? chat) {
     final c = chat;
     if (c == null) return;
-    final model = effectiveConfig().model.trim();
-    if (model.isEmpty || c.modelId.trim() == model) return;
-    c.modelId = model;
+    final identity = activeModelIdentity();
+    if (identity.modelId.isEmpty) return;
+    if (c.modelId.trim() == identity.modelId &&
+        c.modelConnectionId.trim() == identity.connectionId &&
+        c.modelProviderId.trim() == identity.providerId) {
+      return;
+    }
+    c.modelId = identity.modelId;
+    c.modelConnectionId = identity.connectionId;
+    c.modelProviderId = identity.providerId;
     store.touch(c);
     unawaited(store.save());
   }
@@ -1760,7 +1810,14 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       _recordChatModel(chat);
       return;
     }
-    if (id == effectiveConfig().model.trim()) return;
+    final current = activeModelIdentity();
+    if (id == current.modelId &&
+        (chat.modelConnectionId.trim().isEmpty ||
+            chat.modelConnectionId.trim() == current.connectionId) &&
+        (chat.modelProviderId.trim().isEmpty ||
+            chat.modelProviderId.trim() == current.providerId)) {
+      return;
+    }
     try {
       await applyChatModel(chat, _activeModel);
     } catch (_) {
@@ -2646,7 +2703,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   /// Текущий тип-переопределение модели (null — «Авто»); пишется в снимок.
   Future<String?> _typeOverrideFor(String modelId) async {
     try {
-      return await ModelTypeOverrideStore.instance.loadOverride(modelId);
+      return await ModelTypeOverrideStore.instance
+          .loadOverride(modelId, identity: activeModelIdentity());
     } catch (_) {
       return null;
     }
@@ -2714,8 +2772,23 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   /// Идентификатор подключения для поиска записи каталога по [baseUrl].
   /// Для Polza достаточно адреса; для остальных — текущее подключение.
   String _catalogConnectionIdFor(String baseUrl) {
-    final url = baseUrl.trim().toLowerCase();
-    if (url.contains('polza.ai')) return 'polza';
+    // L49-B8: каталог (цены, голоса, параметры) — подключения
+    // именно этого адреса: RouterAI не читается из каталога Polza
+    // и наоборот. Пресет с совпавшим маршрутом — его каталог.
+    if (EndpointPolicy.isPolzaUrl(baseUrl) ||
+        EndpointPolicy.isRouterAiUrl(baseUrl)) {
+      final snapshot = _snapshotConnectionId();
+      final activePreset = presets.active;
+      if (snapshot != null &&
+          snapshot.startsWith('preset:') &&
+          activePreset != null &&
+          providerIdForBaseUrl(activePreset.baseUrl,
+                  explicit: activePreset.providerId) ==
+              providerIdForBaseUrl(baseUrl)) {
+        return snapshot;
+      }
+      return EndpointPolicy.isPolzaUrl(baseUrl) ? 'polza' : 'routerai';
+    }
     return _snapshotConnectionId() ?? 'global';
   }
 
@@ -4003,6 +4076,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         spec = await ParameterTranslator.resolveParams(
           modelId,
           userParamOverrideStore,
+          identity: activeModelIdentity(),
         );
       } catch (_) {
         spec = null;
@@ -5210,7 +5284,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                     final passComposerAttachments =
                         caps.supportsReferenceImages || audioComposer;
                     return AdaptiveChatInputBar(
-                      key: ValueKey(caps.normalizedId + effType),
+                      key: ValueKey('${caps.identity.key}|$effType'),
                       config: _currentConfig,
                       capabilities: caps,
                       controller: _input,
@@ -5258,7 +5332,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                         // переходом на LiveScreen.
                         _resetPinchState();
                         ttsService.stop();
-                        final key = effectiveConfig().apiKey.trim();
+                        final key = googleLiveApiKey();
                         Navigator.push(
                           ctx,
                           MaterialPageRoute(
@@ -5359,7 +5433,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         requestedFormat: format,
       );
       message.generatedFile = meta;
-      message.requestedFileFormat = format;
+      // L49-B7: ручное «Сделать файлом»/пересборка не помечает
+      // ответ как сразу запрошенный файлом — иначе обычный
+      // длинный ответ сворачивался в карточку с повторением.
       store.touch(chat);
       await store.save();
       if (mounted) setState(() {});
@@ -5401,11 +5477,12 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
           // после запроса файла): формат в шапке Canvas тот же,
           // что у файла, «Поделиться»/«Сохранить» дают его же.
           initialExportFormat: message.generatedFile?.format,
+          // L49-B7: полный готовый файл, а не только формат.
+          generatedFile: message.generatedFile,
           // L46: смена формата в Canvas пересобирает файл —
           // карточка под ответом показывает новый формат.
           onMetaChanged: (meta) {
             message.generatedFile = meta;
-            message.requestedFileFormat = meta.format;
             store.touch(chat);
             store.save();
             if (mounted) setState(() {});
@@ -5532,7 +5609,6 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                       onOpenCanvasAsync: () => _openCanvas(chat, m),
                       onFileMetaChanged: (meta) {
                         m.generatedFile = meta;
-                        m.requestedFileFormat = meta.format;
                         store.touch(chat);
                         unawaited(store.save());
                         if (mounted) setState(() {});
