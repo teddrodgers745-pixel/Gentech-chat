@@ -76,12 +76,22 @@ bool _isExternalResource(String raw) {
 String sanitizeHtmlForPdfPrint(String html) {
   var out = html;
   out = out.replaceAll(
-      RegExp(r'<(script|iframe|object|embed|form|base|link)\b[^>]*>'
-          r'(.*?</\1\s*>)?',
+      RegExp(
+          r'<(script|iframe|object|embed|form|base|link|frame|frameset|'
+          r'applet|portal)\b[^>]*>(.*?</\1\s*>)?',
           caseSensitive: false, dotAll: true),
       '');
   out = out.replaceAll(
       RegExp(r'<meta\b[^>]*http-equiv\s*=\s*["\x27]?refresh[^>]*>',
+          caseSensitive: false),
+      '');
+  // CSP документа не должна спорить с нашей: чужая политика
+  // вырезается, изолирующая вставляется вызывающим кодом
+  // (isolateHtmlDocument / печатная подготовка).
+  out = out.replaceAll(
+      RegExp(
+          r'<meta\b[^>]*http-equiv\s*=\s*["\x27]?'
+          r'content-security-policy[^>]*>',
           caseSensitive: false),
       '');
   // Обработчики событий: пробел или слеш перед on*, значения в
@@ -95,12 +105,13 @@ String sanitizeHtmlForPdfPrint(String html) {
   // проверкой схемы.
   out = out.replaceAllMapped(
       RegExp(
-          r'\b(href|src|action|formaction|poster)\s*=\s*'
+          r'\b(href|xlink:href|src|action|formaction|poster|background|'
+          r'dynsrc|lowsrc)\s*=\s*'
           r'("([^"]*)"|\x27([^\x27]*)\x27|([^\s>]+))',
           caseSensitive: false), (m) {
     final attr = m.group(1)!.toLowerCase();
     final value = m.group(3) ?? m.group(4) ?? m.group(5) ?? '';
-    final resource = attr == 'src' || attr == 'poster';
+    final resource = attr != 'href' && attr != 'xlink:href';
     if (_isDangerousUrl(value) ||
         (resource && _isExternalResource(value))) {
       return '$attr="#"';
@@ -118,14 +129,67 @@ String sanitizeHtmlForPdfPrint(String html) {
             _isExternalResource(part.trim()));
     return bad ? 'srcset=""' : m.group(0)!;
   });
-  // Внешние импорты и url() в стилях.
+  // Внешние импорты и url() в стилях: остаются только встроенные
+  // data:-картинки/шрифты и фрагменты (#id для SVG-градиентов).
+  // http/https/file/content и относительные пути режутся здесь же,
+  // а не только CSP: экспортированный файл открывается и вне
+  // приложения.
   out = out.replaceAll(
       RegExp(r'@import[^;]+;', caseSensitive: false), '');
-  out = out.replaceAll(
-      RegExp(r'url\(\s*["\x27]?(https?:)?//[^)]*\)',
-          caseSensitive: false),
-      'none');
+  out = out.replaceAllMapped(
+      RegExp(r'url\(\s*(["\x27]?)(.*?)\1\s*\)',
+          caseSensitive: false, dotAll: true), (m) {
+    final value = _decodeAttrEntities(m.group(2) ?? '').trim();
+    final low = value.toLowerCase();
+    final allowed = low.startsWith('#') ||
+        low.startsWith('data:image/') ||
+        low.startsWith('data:font/') ||
+        low.startsWith('data:application/font') ||
+        low.startsWith('data:application/x-font');
+    return allowed ? m.group(0)! : 'none';
+  });
   return out;
+}
+
+/// L49-B4: та же санитизация для превью и экспорта HTML, что и для
+/// печатного пути: код документа не выполняется, внешние загрузки
+/// и file/content вырезаны.
+String sanitizeHtmlDocument(String html) =>
+    sanitizeHtmlForPdfPrint(html);
+
+/// CSP изолированного HTML (превью Canvas/просмотрщика/файла и
+/// экспорт): скриптов нет вовсе, сеть и фреймы закрыты, картинки/
+/// медиа/шрифты — только встроенные data:/blob:. Доверенный
+/// слушатель нажатий редактора вставляется приложением через
+/// evaluateJavascript и политикой документа не является.
+const String htmlDocumentCsp = "default-src 'none'; "
+    "script-src 'none'; "
+    "style-src 'unsafe-inline'; "
+    'img-src data: blob:; '
+    'media-src data: blob:; '
+    'font-src data:; '
+    "connect-src 'none'; "
+    "frame-src 'none'; "
+    "form-action 'none'; "
+    "base-uri 'none'";
+
+/// Санитизированный HTML с изолирующей CSP в начале head — для
+/// превью в WebView и для экспортируемого .html файла одинаково.
+/// Исходный документ в Canvas при этом не меняется.
+String isolateHtmlDocument(String html) {
+  final clean = sanitizeHtmlDocument(html);
+  const meta = '<meta http-equiv="Content-Security-Policy" '
+      'content="$htmlDocumentCsp">';
+  final headRe = RegExp(r'<head[^>]*>', caseSensitive: false);
+  if (headRe.hasMatch(clean)) {
+    return clean.replaceFirstMapped(headRe, (m) => '${m.group(0)}$meta');
+  }
+  final htmlRe = RegExp(r'<html[^>]*>', caseSensitive: false);
+  if (htmlRe.hasMatch(clean)) {
+    return clean.replaceFirstMapped(
+        htmlRe, (m) => '${m.group(0)}<head>$meta</head>');
+  }
+  return '<head>$meta</head>$clean';
 }
 
 /// Печатная нормализация HTML перед адаптером Chromium.
