@@ -23,7 +23,9 @@ import 'generation_event.dart';
 import 'generation_executor.dart';
 import 'generation_request.dart';
 import 'image_dialect.dart';
+import '../models/model_identity.dart';
 import 'media_status_poller.dart';
+import 'model_type_override_store.dart';
 import 'parameter_translator.dart';
 import 'parameter_validation_exception.dart';
 
@@ -704,7 +706,7 @@ class ImagesApiExecutor extends GenerationExecutor {
     try {
       resp = await dio.get<String>(
         '$base/media/$jobId',
-        options: Options(headers: headers),
+        options: Options(headers: headers, followRedirects: false),
         cancelToken: token,
       );
     } on DioException catch (e) {
@@ -1005,6 +1007,15 @@ class ImagesApiExecutor extends GenerationExecutor {
       modelId: request.model,
       rawParams: rawParams,
       fallback: () => ParameterTranslator.translate(rawParams, info),
+      // L49-B8: параметры — только своей тройки подключения.
+      identity: modelIdentityForRoute(
+        baseUrl: base,
+        modelId: request.model,
+        connectionId: ModelTypeOverrideStore.resolveConnectionId(
+          baseUrl: base,
+          apiKey: request.apiKey,
+        ),
+      ),
     );
     // R-MEDIA-1: RouterAI проверяется ПЕРЕД isPolza: старый fallback-слой
     // ModelCatalogAdapter.providerIdFromBaseUrl отвечает 'polza' и для
@@ -1023,7 +1034,7 @@ class ImagesApiExecutor extends GenerationExecutor {
           prompt,
           translated,
         ),
-        options: Options(headers: headers),
+        options: Options(headers: headers, followRedirects: false),
         cancelToken: token,
       );
     }
@@ -1053,7 +1064,7 @@ class ImagesApiExecutor extends GenerationExecutor {
       return dio.post<String>(
         '$base/media',
         data: mediaBody,
-        options: Options(headers: headers),
+        options: Options(headers: headers, followRedirects: false),
         cancelToken: token,
       );
     }
@@ -1061,7 +1072,7 @@ class ImagesApiExecutor extends GenerationExecutor {
       return dio.post<String>(
         '$base${ImageDialectResolver.primaryPath(dialect)}',
         data: _openRouterBody(request.model, prompt, translated),
-        options: Options(headers: headers),
+        options: Options(headers: headers, followRedirects: false),
         cancelToken: token,
       );
     }
@@ -1070,7 +1081,7 @@ class ImagesApiExecutor extends GenerationExecutor {
     final first = await dio.post<String>(
       '$base${ImageDialectResolver.primaryPath(dialect)}',
       data: body,
-      options: Options(headers: headers),
+      options: Options(headers: headers, followRedirects: false),
       cancelToken: token,
     );
     final code = first.statusCode ?? 0;
@@ -1078,7 +1089,7 @@ class ImagesApiExecutor extends GenerationExecutor {
       return dio.post<String>(
         '$base$fallback',
         data: body,
-        options: Options(headers: headers),
+        options: Options(headers: headers, followRedirects: false),
         cancelToken: token,
       );
     }
