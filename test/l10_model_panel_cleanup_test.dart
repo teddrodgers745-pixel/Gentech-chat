@@ -75,6 +75,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../lib/app_state.dart';
 import '../lib/core/catalog/provider_catalog_service.dart';
+import '../lib/core/security/secure_secret_store.dart';
 import '../lib/core/storage.dart';
 import '../lib/widgets/connection_models_panel.dart';
 
@@ -344,7 +345,32 @@ String _modelsBody(List<String> ids) => jsonEncode(<String, dynamic>{
 /// создаётся заново в FakeAsync-зоне ТЕКУЩЕГО теста; future из зоны
 /// чужого теста не завершается никогда, и sync() навсегда висит на
 /// `await loadCache()`, не доходя до _download.
+/// Heal L49: settings.load() читает секреты из Keystore-канала;
+/// без мока канал в FakeAsync-зоне testWidgets не отвечает и
+/// _resetState висел до 10-минутного таймаута (все 3 теста CI
+/// #1056). Секреты — в памяти процесса теста.
+class _MemorySecretBackend implements SecretBackend {
+  final Map<String, String> values = <String, String>{};
+
+  @override
+  Future<String?> read(String name) async => values[name];
+
+  @override
+  Future<bool> write(String name, String value) async {
+    values[name] = value;
+    return true;
+  }
+
+  @override
+  Future<bool> delete(String name) async {
+    values.remove(name);
+    return true;
+  }
+}
+
 Future<void> _resetState(String apiKey) async {
+  secureSecrets.debugSetBackend(_MemorySecretBackend());
+  secureSecrets.debugClearMemory();
   providerCatalog.debugResetForTest();
   SharedPreferences.setMockInitialValues(<String, Object>{});
   await storage.init();
