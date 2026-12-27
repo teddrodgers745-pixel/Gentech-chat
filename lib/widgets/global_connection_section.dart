@@ -12,6 +12,7 @@ import '../core/auth/polza_auth_service.dart';
 // ignore: unused_import
 import '../core/auth/routerai_auth_service.dart';
 import '../core/catalog/provider_catalog_service.dart';
+import '../core/security/endpoint_policy.dart';
 
 /// Секция «НОВОЕ ПОДКЛЮЧЕНИЕ» в настройках: ручной ввод Base URL и
 /// API-ключа для сторонних OpenAI-совместимых API.
@@ -48,8 +49,8 @@ class _GlobalConnectionSectionState extends State<GlobalConnectionSection> {
     // Если в настройках лежит адрес/ключ OAuth-провайдера, в ручные поля
     // их не подставляем: секция предназначена для сторонних API.
     final storedBase = settings.baseUrl.trim();
-    final isOAuthUrl =
-        storedBase.contains('polza.ai') || storedBase.contains('routerai.ru');
+    final isOAuthUrl = EndpointPolicy.isPolzaUrl(storedBase) ||
+        EndpointPolicy.isRouterAiUrl(storedBase);
     _url = TextEditingController(text: isOAuthUrl ? '' : storedBase);
     _key = TextEditingController(text: isOAuthUrl ? '' : settings.apiKey);
     _model = TextEditingController(text: settings.model);
@@ -105,12 +106,20 @@ class _GlobalConnectionSectionState extends State<GlobalConnectionSection> {
       force: true,
     ));
     try {
-      final resp = await http
-          .get(
-            Uri.parse('$base/models'),
-            headers: <String, String>{'Authorization': 'Bearer $key'},
-          )
-          .timeout(const Duration(seconds: 30));
+      // L49-A: редирект не уносит Authorization на другой хост.
+      final client = http.Client();
+      final http.Response resp;
+      try {
+        final request = http.Request('GET', Uri.parse('$base/models'))
+          ..followRedirects = false
+          ..headers['Authorization'] = 'Bearer $key';
+        resp = await client
+            .send(request)
+            .then(http.Response.fromStream)
+            .timeout(const Duration(seconds: 30));
+      } finally {
+        client.close();
+      }
       if (!mounted) return;
       if (resp.statusCode != 200) {
         setState(() {
