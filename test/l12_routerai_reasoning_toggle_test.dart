@@ -199,7 +199,7 @@ void main() {
       );
     });
 
-    test('e2e: тело запроса RouterAI несёт effort тумблера', () async {
+    test('e2e: тело запроса несёт effort тумблера (loopback — custom)', () async {
       HttpOverrides.global = null;
       final bodies = <Map<String, dynamic>>[];
       final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
@@ -234,10 +234,15 @@ void main() {
         await server.close(force: true);
       }
       expect(bodies, hasLength(2));
-      expect(bodies[0]['reasoning'],
-          <String, dynamic>{'effort': 'medium'});
-      expect(
-          bodies[1]['reasoning'], <String, dynamic>{'effort': 'none'});
+      // Heal L49: loopback с routerai.ru в пути — custom-эндпоинт
+      // (провайдер по точному хосту), а не RouterAI. Вкл уходит
+      // плоским reasoning_effort; none custom-эндпоинту не
+      // выдумывается. Объектная форма medium/none настоящего
+      // RouterAI проверена тестом выше по https://routerai.ru.
+      expect(bodies[0]['reasoning_effort'], 'medium');
+      expect(bodies[0].containsKey('reasoning'), isFalse);
+      expect(bodies[1].containsKey('reasoning'), isFalse);
+      expect(bodies[1].containsKey('reasoning_effort'), isFalse);
     });
   });
 
