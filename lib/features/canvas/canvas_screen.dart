@@ -33,6 +33,7 @@ import 'export_menu.dart';
 import 'file_viewer_screen.dart'
     show ChannelPdfPageRenderer, PdfPageRenderer, PdfPagesView;
 import 'html_blocks.dart';
+import 'html_pdf_print.dart' show isolateHtmlDocument;
 import 'generated_file_service.dart'
     show
         GeneratedFileData,
@@ -151,6 +152,14 @@ class CanvasScreen extends StatefulWidget {
   /// формат игнорируется, берётся формат по типу.
   final String? initialExportFormat;
 
+  /// L49-B7: полный готовый файл, из карточки которого открыли
+  /// Canvas. Актуальный по хэшу PDF показывается настоящими
+  /// страницами без новой конвертации; устаревший честно
+  /// предлагается обновить, отсутствующий собирается заново.
+  /// Раньше передавался только формат — шапка говорила PDF, а на
+  /// экране был исходный текст.
+  final GeneratedFileMeta? generatedFile;
+
   /// L46: формат изменён в Canvas и файл пересобран — карточка в
   /// чате показывает новый формат/размер/страницы, как после
   /// смены формата в просмотрщике.
@@ -172,6 +181,7 @@ class CanvasScreen extends StatefulWidget {
     required this.store,
     this.editRunner,
     this.initialExportFormat,
+    this.generatedFile,
     this.onMetaChanged,
     this.htmlPdfPrinter,
     this.pdfRenderer,
@@ -214,6 +224,11 @@ class _CanvasScreenState extends State<CanvasScreen> {
   Future<void>? _converting;
   int _convertToken = 0;
 
+  /// L49-B7: готовый файл, с которым открыли Canvas, устарел
+  /// относительно документа (хэш не совпал). Метка в шапке и
+  /// предложение обновить; после пересборки снимается.
+  bool _generatedFileStale = false;
+
   /// L48: правка выглядит как документ, а не лента карточек
   /// (скрин Tedd на #1047: «это разве пдф?»). PDF правится прямо
   /// на страницах нажатием на текст, HTML — нажатием в превью,
@@ -240,8 +255,83 @@ class _CanvasScreenState extends State<CanvasScreen> {
     _exportFormat = canvasInitialExportFormat(
       _doc.type,
       _doc.language,
-      widget.initialExportFormat,
+      widget.initialExportFormat ?? widget.generatedFile?.format,
     );
+    if (widget.generatedFile != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _initFromGeneratedFile();
+      });
+    }
+  }
+
+  /// L49-B7: Canvas из готового файла. Актуальный по хэшу файл
+  /// становится превью как есть (PDF — настоящими страницами, без
+  /// печати заново); устаревший не показывается как актуальный —
+  /// честное предложение обновить существующей пересборкой
+  /// (снек с действием, раскладка экрана не меняется);
+  /// отсутствующий на устройстве собирается заново тем же путём.
+  Future<void> _initFromGeneratedFile() async {
+    final meta = widget.generatedFile;
+    if (meta == null) return;
+    final formats = canvasExportFormats(_doc.type, _doc.language);
+    if (!formats.contains(meta.format)) return;
+    final stale =
+        meta.sourceHash != generatedFileSourceHash(_controller.text);
+    Uint8List? bytes;
+    if (meta.localPath.isNotEmpty) {
+      try {
+        final file = File(meta.localPath);
+        if (await file.exists()) bytes = await file.readAsBytes();
+      } catch (_) {
+        bytes = null;
+      }
+    }
+    if (!mounted) return;
+    if (bytes == null || bytes.isEmpty) {
+      // Файла на устройстве нет — собираем заново существующим
+      // путём конвертации, карточка обновится через onMetaChanged.
+      _changeExportFormat(meta.format);
+      return;
+    }
+    final data = GeneratedFileData(
+      fileName: meta.fileName,
+      format: meta.format,
+      mimeType: meta.mimeType,
+      bytes: bytes,
+      pageCount: meta.pageCount,
+    );
+    final links = meta.format == 'pdf'
+        ? await loadPdfLinkAnnotations(
+            path: meta.localPath,
+            bytes: bytes,
+            inspectLoader: widget.onMetaChanged == null &&
+                    widget.pdfInspectLoader == null
+                ? (path) async => null
+                : widget.pdfInspectLoader,
+          )
+        : const <PdfLinkAnnotation>[];
+    if (!mounted) return;
+    setState(() {
+      _exportFormat = meta.format;
+      _converted = data;
+      _convertedPath = meta.format == 'pdf' ? meta.localPath : null;
+      _convertedHash = meta.sourceHash;
+      _convertedLinks = links;
+      _generatedFileStale = stale;
+    });
+    if (stale) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: const Text(
+              'Документ изменён после сборки файла.'),
+          duration: const Duration(seconds: 8),
+          action: SnackBarAction(
+            label: 'Обновить',
+            onPressed: () => _changeExportFormat(meta.format),
+          ),
+        ),
+      );
+    }
   }
 
   @override
@@ -328,10 +418,13 @@ class _CanvasScreenState extends State<CanvasScreen> {
     if (!actual) {
       final isDefault = _exportFormat ==
           canvasExportFormats(_doc.type, _doc.language).first;
-      return isDefault
+      final label = isDefault
           ? _typeLabel
           : canvasExportFormatLabel(
               _exportFormat, _doc.type, _doc.language);
+      // L49-B7: устаревший готовый файл честно помечен в той же
+      // строке шапки, а не выглядит актуальным PDF.
+      return _generatedFileStale ? '$label · файл устарел' : label;
     }
     final parts = <String>[
       canvasExportFormatLabel(converted.format, _doc.type, _doc.language),
@@ -457,6 +550,7 @@ class _CanvasScreenState extends State<CanvasScreen> {
         _convertedPath = path;
         _convertedHash = generatedFileSourceHash(source.text);
         _convertedLinks = links;
+        _generatedFileStale = false;
       });
       if (meta != null) widget.onMetaChanged?.call(meta);
     } catch (_) {
@@ -1769,12 +1863,17 @@ Uri? htmlPreviewExternalUri(String raw) {
 }
 
 /// HTML-превью Canvas: локальный HTML из строки в WebView.
-/// Изоляция: CSP режет внешние загрузки (default-src 'none',
-/// connect-src 'none', картинки/медиа только data:/blob:, скрипты и
-/// стили только inline), навигации на http/https/file блокируются,
-/// baseUrl не задаётся — доступа к файлам устройства у страницы нет.
-/// Граница честная: inline-JS выполняется (мини-приложения работают),
-/// но сети и файлов у него нет.
+/// L49-B4: изоляция как в печатном пути — документ санитизируется
+/// (script/iframe/object/embed/form/base/link, on*-обработчики,
+/// опасные протоколы и внешние ресурсы вырезаны), CSP script-src
+/// 'none' + default-src 'none' режет скрипты, сеть и file/content,
+/// навигация разрешена только самой странице about:blank, baseUrl
+/// не задаётся. Код модели не выполняется. JavaScriptMode при этом
+/// unrestricted ровно ради доверенной логики приложения: слушатель
+/// нажатий (ссылки/блоки редактора) вставляется самим приложением
+/// через evaluateJavascript после загрузки; в документе скриптов
+/// не остаётся, а CSP запрещает inline/eval, поэтому выполнить
+/// свой код или дотянуться до каналов страница не может.
 /// Лист редактора блока: поле занимает доступную высоту, кнопки
 /// закреплены снизу и не уезжают за экран за длинным абзацем.
 class _BlockEditSheet extends StatefulWidget {
@@ -1892,28 +1991,8 @@ class _CanvasHtmlPreviewState extends State<CanvasHtmlPreview> {
   bool _loading = true;
   String? _error;
 
-  static const String _csp = "default-src 'none'; "
-      "script-src 'unsafe-inline'; "
-      "style-src 'unsafe-inline'; "
-      'img-src data: blob:; '
-      'media-src data: blob:; '
-      'font-src data:; '
-      "connect-src 'none'; "
-      "frame-src 'none'; "
-      "form-action 'none'; "
-      "base-uri 'none'";
-
-  String _isolatedHtml(String code) {
-    final prepared = prepareHtmlDocument(code);
-    const meta = '<meta http-equiv="Content-Security-Policy" '
-        'content="$_csp">';
-    final headRe = RegExp(r'<head[^>]*>', caseSensitive: false);
-    if (headRe.hasMatch(prepared)) {
-      return prepared.replaceFirstMapped(
-          headRe, (m) => '${m.group(0)}$meta');
-    }
-    return '$meta$prepared';
-  }
+  String _isolatedHtml(String code) =>
+      isolateHtmlDocument(prepareHtmlDocument(code));
 
   @override
   void initState() {
@@ -1981,16 +2060,15 @@ class _CanvasHtmlPreviewState extends State<CanvasHtmlPreview> {
               }
             },
             onNavigationRequest: (request) {
+              // Только сама локальная страница и её якоря: внешние
+              // ссылки открывает доверенный слушатель снаружи по
+              // явному нажатию, навигация документа запрещена вся.
               final url = request.url.toLowerCase();
-              if (url.startsWith('http://') ||
-                  url.startsWith('https://') ||
-                  url.startsWith('file://') ||
-                  url.startsWith('content://') ||
-                  url.startsWith('javascript:') ||
-                  url.startsWith('data:')) {
-                return NavigationDecision.prevent;
+              if (url == 'about:blank' ||
+                  url.startsWith('about:blank#')) {
+                return NavigationDecision.navigate;
               }
-              return NavigationDecision.navigate;
+              return NavigationDecision.prevent;
             },
           ),
         );
