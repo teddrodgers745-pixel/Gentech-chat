@@ -34,7 +34,10 @@ class Preset {
         'name': name,
         'providerId': providerId,
         'baseUrl': baseUrl,
-        'apiKey': apiKey,
+        // L49-A: секрет не сериализуется в plain JSON; ключ пресета
+        // живёт в Keystore (SecureSecretStore), поле оставлено пустым
+        // для совместимости формата экспорта/импорта.
+        'apiKey': '',
         'model': model,
         'stream': stream,
         'temperature': temperature,
