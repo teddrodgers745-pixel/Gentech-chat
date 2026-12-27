@@ -15,13 +15,16 @@ import '../models/gen_error_mapper.dart';
 import '../models/message_part.dart';
 import '../models/model_info.dart' show GenerationRoute, Modality;
 import '../providers/model_catalog_adapter.dart';
+import '../security/endpoint_policy.dart';
 import '../providers/model_info_resolver.dart';
 import 'active_jobs_store.dart';
 import 'artifact_materializer.dart';
 import 'generation_event.dart';
 import 'generation_executor.dart';
 import 'generation_request.dart';
+import '../models/model_identity.dart';
 import 'media_status_poller.dart';
+import 'model_type_override_store.dart';
 import 'parameter_translator.dart';
 import 'parameter_validation_exception.dart';
 
@@ -369,7 +372,8 @@ class AsyncJobExecutor extends GenerationExecutor {
         // (RouterAI content-эндпоинт), плеер по ней не стримит —
         // скачиваем ДО показа и отдаём локальный файл.
         final directHeaders =
-            _materializeVideoHeaders(created.directUrl, request.apiKey);
+            _materializeVideoHeaders(created.directUrl, request.apiKey,
+                baseUrl: request.baseUrl);
         if (directHeaders.isNotEmpty) {
           yield GenProgress(
             jobId: _jobId.isEmpty ? 'direct' : _jobId,
@@ -449,6 +453,7 @@ class AsyncJobExecutor extends GenerationExecutor {
           modelId: request.model,
           jobId: _jobId.isEmpty ? 'direct' : _jobId,
           apiKey: request.apiKey,
+          baseUrl: request.baseUrl,
         );
         if (_cancelled) return;
         if (local != null && local.isNotEmpty) {
@@ -641,7 +646,8 @@ class AsyncJobExecutor extends GenerationExecutor {
           // исторический путь для видео (как до V8). Polza-путь
           // (публичные ссылки) ниже не тронут.
           final authHeaders =
-              _materializeVideoHeaders(res.videoUrl, record.apiKey);
+              _materializeVideoHeaders(res.videoUrl, record.apiKey,
+              baseUrl: record.baseUrl);
           if (authHeaders.isNotEmpty) {
             yield GenProgress(
               jobId: record.jobId,
@@ -738,6 +744,7 @@ class AsyncJobExecutor extends GenerationExecutor {
             modelId: record.model,
             jobId: record.jobId,
             apiKey: record.apiKey,
+            baseUrl: record.baseUrl,
           );
           if (_cancelled) return;
           if (local != null && local.isNotEmpty) {
@@ -851,6 +858,7 @@ class AsyncJobExecutor extends GenerationExecutor {
     String modelId = '',
     String jobId = '',
     String apiKey = '',
+    String baseUrl = '',
   }) async {
     try {
       return await ArtifactMaterializer.materializeVideo(
@@ -858,7 +866,7 @@ class AsyncJobExecutor extends GenerationExecutor {
         client: client,
         prompt: prompt,
         modelId: modelId,
-        headers: _materializeVideoHeaders(url, apiKey),
+        headers: _materializeVideoHeaders(url, apiKey, baseUrl: baseUrl),
       );
     } catch (e, st) {
       await _logJson(<String, dynamic>{
@@ -875,8 +883,16 @@ class AsyncJobExecutor extends GenerationExecutor {
   /// routerai.ru (в том числе content-эндпоинт
   /// {base}/videos/{id}/content) требуют Authorization: Bearer —
   /// без него скачивание падает с 401.
-  static Map<String, String> _materializeVideoHeaders(String url, String apiKey) {
-    if (!url.toLowerCase().contains('routerai.ru')) {
+  static Map<String, String> _materializeVideoHeaders(
+    String url,
+    String apiKey, {
+    String baseUrl = '',
+  }) {
+    // L49-A: Authorization — только ключу RouterAI-подключения и
+    // только на точный домен RouterAI. Ссылка провайдера на чужой
+    // хост с подстрокой routerai.ru ключ не получает.
+    if (!EndpointPolicy.isRouterAiUrl(url) ||
+        !EndpointPolicy.isRouterAiUrl(baseUrl)) {
       return const <String, String>{};
     }
     final cleanKey = apiKey
@@ -934,6 +950,15 @@ class AsyncJobExecutor extends GenerationExecutor {
       modelId: request.model,
       rawParams: rawParams,
       fallback: () => ParameterTranslator.translate(rawParams, info),
+      // L49-B8: параметры — только своей тройки подключения.
+      identity: modelIdentityForRoute(
+        baseUrl: base,
+        modelId: request.model,
+        connectionId: ModelTypeOverrideStore.resolveConnectionId(
+          baseUrl: base,
+          apiKey: request.apiKey,
+        ),
+      ),
     );
     // R-MEDIA-1: RouterAI проверяется ПЕРЕД isPolza — старый
     // fallback-слой отвечает 'polza' и для routerai.ru.
@@ -981,8 +1006,13 @@ class AsyncJobExecutor extends GenerationExecutor {
         if (isPolza) {
           debugPrint('[PolzaVideo] Request body: $body');
         }
+        final request = http.Request('POST', uri)
+          ..followRedirects = false
+          ..headers.addAll(headers)
+          ..body = body;
         resp = await client
-            .post(uri, headers: headers, body: body)
+            .send(request)
+            .then(http.Response.fromStream)
             .timeout(_requestTimeout);
       } on TimeoutException {
         if (isPolza) {
@@ -1106,8 +1136,13 @@ class AsyncJobExecutor extends GenerationExecutor {
     }
     final http.Response resp;
     try {
+      final request = http.Request('POST', uri)
+        ..followRedirects = false
+        ..headers.addAll(headers)
+        ..body = body;
       resp = await client
-          .post(uri, headers: headers, body: body)
+          .send(request)
+          .then(http.Response.fromStream)
           .timeout(_requestTimeout);
     } on TimeoutException {
       throw const NetworkError(
@@ -1242,8 +1277,18 @@ class AsyncJobExecutor extends GenerationExecutor {
       if (uri == null) continue;
       final http.Response resp;
       try {
+        // L49-A: polling URL приходит от провайдера: Authorization
+        // прикладывается, только если адрес остался на origin
+        // подключения. Чужой хост опрашивается без ключа.
+        final pollHeaders = EndpointPolicy.sameOrigin(base, queryUrl)
+            ? _authHeaders(apiKey)
+            : const <String, String>{};
+        final request = http.Request('GET', uri)
+          ..followRedirects = false
+          ..headers.addAll(pollHeaders);
         resp = await client
-            .get(uri, headers: _authHeaders(apiKey))
+            .send(request)
+            .then(http.Response.fromStream)
             .timeout(_requestTimeout);
       } on TimeoutException catch (e) {
         await _logPollError(attempt, queryUrl, 'timeout: $e');
@@ -1753,8 +1798,12 @@ class AsyncJobExecutor extends GenerationExecutor {
     }
     final http.Response resp;
     try {
+      final request = http.Request('GET', uri)
+        ..followRedirects = false
+        ..headers.addAll(_authHeaders(apiKey));
       resp = await client
-          .get(uri, headers: _authHeaders(apiKey))
+          .send(request)
+          .then(http.Response.fromStream)
           .timeout(_requestTimeout);
     } on TimeoutException catch (e) {
       throw PollTransientFailure('timeout: $e');
