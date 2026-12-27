@@ -10,6 +10,8 @@ import 'package:flutter_highlight/themes/github.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
 import '../app_state.dart';
+import '../features/canvas/html_pdf_print.dart'
+    show isolateHtmlDocument;
 import '../theme.dart';
 import 'rich_markdown.dart';
 
@@ -189,22 +191,29 @@ class _WebViewPreviewState extends State<_WebViewPreview> {
 
   Future<void> _init() async {
     try {
-      final html = widget.isSvg
+      // L49-B4: превью файла изолируется так же, как Canvas и
+      // печатный путь: документ санитизируется, CSP script-src
+      // 'none' режет скрипты/сеть/file/content. JS-режима
+      // unrestricted здесь нет — доверенной логики в этом превью
+      // не требуется, поэтому скрипты выключены нативно.
+      final html = isolateHtmlDocument(widget.isSvg
           ? wrapSvgDocument(widget.code)
-          : prepareHtmlDocument(widget.code);
+          : prepareHtmlDocument(widget.code));
       final controller = WebViewController()
-        ..setJavaScriptMode(JavaScriptMode.unrestricted)
+        ..setJavaScriptMode(JavaScriptMode.disabled)
         ..setBackgroundColor(const Color(0xFFFFFFFF))
         ..setNavigationDelegate(
           NavigationDelegate(
             onNavigationRequest: (request) {
-              // Разрешаем только локальную загрузку: переходы в интернет
-              // из предпросмотра блокируем.
-              if (request.url.startsWith('http://') ||
-                  request.url.startsWith('https://')) {
-                return NavigationDecision.prevent;
+              // Только сама локальная страница (about:blank и её
+              // якоря): любая навигация документа — http/https,
+              // file/content, javascript/data — запрещена.
+              final url = request.url.toLowerCase();
+              if (url == 'about:blank' ||
+                  url.startsWith('about:blank#')) {
+                return NavigationDecision.navigate;
               }
-              return NavigationDecision.navigate;
+              return NavigationDecision.prevent;
             },
           ),
         );
