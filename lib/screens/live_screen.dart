@@ -67,10 +67,13 @@ class _LiveScreenState extends State<LiveScreen>
   String _status = 'Готов к запуску';
   String? _errorDetails;
 
-  String get _savedKey {
-    final passed = widget.apiKey?.trim() ?? '';
-    return passed.isNotEmpty ? passed : effectiveConfig().apiKey.trim();
-  }
+  /// L49-A: ключ Live — только отдельное Google-подключение
+  /// (googleLiveApiKey). Переданный извне ключ активного подключения
+  /// Polza/RouterAI игнорируется: его происхождение здесь проверить
+  /// нельзя, а в Google он уходить не должен.
+  String get _savedKey => googleLiveApiKey();
+
+  bool get _liveAvailable => _savedKey.isNotEmpty;
 
   @override
   void initState() {
@@ -84,6 +87,9 @@ class _LiveScreenState extends State<LiveScreen>
       parent: _pulseController,
       curve: Curves.easeInOutSine,
     );
+    if (!_liveAvailable) {
+      _status = 'Нет Google-подключения: введите Google API-ключ';
+    }
     _provider.onState = _onProviderState;
     _provider.statusNotifier.addListener(_onProviderStatus);
   }
@@ -100,6 +106,9 @@ class _LiveScreenState extends State<LiveScreen>
     super.dispose();
   }
 
+  /// Ручной ввод ключа на этом экране — явный ввод именно Google-ключа
+  /// пользователем; сохранённый ключ берётся только из
+  /// Google-подключения (см. _savedKey).
   String _resolveApiKey() =>
       _savedKey.isNotEmpty ? _savedKey : _keyController.text.trim();
 
@@ -440,7 +449,12 @@ class _LiveScreenState extends State<LiveScreen>
     final key = _resolveApiKey();
     if (key.isEmpty) {
       ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-        const SnackBar(content: Text('Введите API-ключ')),
+        const SnackBar(
+          content: Text(
+            'Live недоступен: нет отдельного Google-подключения. '
+            'Введите Google API-ключ.',
+          ),
+        ),
       );
       return;
     }
@@ -479,9 +493,10 @@ class _LiveScreenState extends State<LiveScreen>
         _onInterrupted();
       });
 
-      // Активная модель из настроек (пресет либо глобальные настройки);
-      // пустая строка означает модель по умолчанию провайдера.
-      final modelName = effectiveConfig().model.trim();
+      // Модель Google-подключения; пустая строка — модель по
+      // умолчанию провайдера Live. Модель активного Polza/RouterAI
+      // подключения сюда не подставляется.
+      final modelName = googleLiveModel();
       await _provider.connect(key, modelName: modelName);
       if (!mounted) {
         unawaited(_stopSession());
