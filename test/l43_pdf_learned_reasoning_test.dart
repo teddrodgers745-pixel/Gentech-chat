@@ -179,7 +179,22 @@ void main() {
         source: htmlSource,
         requestedFormat: 'html',
       );
-      expect(utf8.decode(back.bytes), html);
+      // L49-B4: экспорт HTML — тот же документ, но изолированный:
+      // CSP в начале head, скриптов/сети нет. Исходник в Canvas
+      // при этом не меняется.
+      expect(
+        utf8.decode(back.bytes),
+        '<!doctype html><html><head>'
+        '<meta http-equiv="Content-Security-Policy" content="'
+        "default-src 'none'; script-src 'none'; "
+        "style-src 'unsafe-inline'; img-src data: blob:; "
+        "media-src data: blob:; font-src data:; "
+        "connect-src 'none'; frame-src 'none'; "
+        "form-action 'none'; base-uri 'none'\">"
+        '<title>Гистоны</title></head><body>'
+        '<div class="document"><h1>Гистоны</h1><p>Текст.</p></div>'
+        '</body></html>',
+      );
       // Пустая/битая печать не подменяет карточку молча.
       expect(
         () => buildGeneratedFileData(
