@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import '../auth/polza_auth_service.dart';
 import '../auth/routerai_auth_service.dart';
 import '../models/gen_error.dart';
+import '../models/model_identity.dart';
 import 'active_jobs_store.dart';
 import 'async_job_executor.dart';
 import 'audio_executors.dart';
@@ -83,6 +84,11 @@ class GenerationService {
     final type = await ModelTypeOverrideStore.instance.resolveType(
       modelId,
       connectionId: connectionId,
+      identity: modelIdentityForRoute(
+        baseUrl: request.baseUrl,
+        modelId: modelId,
+        connectionId: connectionId,
+      ),
     );
     switch (type) {
       case ModelTypes.image:
