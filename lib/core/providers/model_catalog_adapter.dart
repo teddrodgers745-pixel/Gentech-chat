@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Minkail. All rights reserved.
 
 import '../models/model_info.dart';
+import '../security/endpoint_policy.dart';
 
 /// Базовый контракт адаптера каталога моделей провайдера.
 ///
@@ -95,11 +96,10 @@ abstract class ModelCatalogAdapter {
   /// Определяет идентификатор провайдера по Base URL.
   /// null — провайдер не распознан, нужен явный providerId.
   static String? providerIdFromBaseUrl(String baseUrl) {
-    final uri = Uri.tryParse(baseUrl.trim());
-    final host = (uri?.host ?? '').toLowerCase();
-    if (host.endsWith('openrouter.ai')) return 'openrouter';
-    if (host.endsWith('polza.ai')) return 'polza';
-    if (host.contains('routerai')) return 'routerai';
+    // L49-A: точная граница домена, не подстрока/суффикс без точки.
+    if (EndpointPolicy.isOpenRouterUrl(baseUrl)) return 'openrouter';
+    if (EndpointPolicy.isPolzaUrl(baseUrl)) return 'polza';
+    if (EndpointPolicy.isRouterAiUrl(baseUrl)) return 'routerai';
     return null;
   }
 }
