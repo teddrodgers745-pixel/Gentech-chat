@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Minkail. All rights reserved.
 
+import 'model_identity.dart';
 import 'param_spec.dart';
 
 /// Вид активной модели: что она умеет делать.
@@ -38,6 +39,17 @@ class ActiveModelCapabilities {
   /// Нормализованный идентификатор ([ModelIdNormalizer]): нижний регистр,
   /// без суффиксов '@provider=...' и ':free'.
   final String normalizedId;
+
+  /// L49-B8: подключение и провайдер, в которых разрешена модель.
+  /// Одна строка модели у двух провайдеров — разные снимки.
+  final String connectionId;
+  final String providerId;
+
+  ModelIdentity get identity => ModelIdentity(
+        connectionId: connectionId,
+        providerId: providerId,
+        modelId: modelId,
+      );
 
   /// Вид модели.
   final ActiveModelKind kind;
@@ -101,6 +113,8 @@ class ActiveModelCapabilities {
   const ActiveModelCapabilities({
     required this.modelId,
     required this.normalizedId,
+    this.connectionId = '',
+    this.providerId = '',
     required this.kind,
     this.params,
     this.catalogParams,
