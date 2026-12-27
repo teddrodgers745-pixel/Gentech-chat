@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 
 import '../app_state.dart';
 import '../core/search/search_strategy.dart';
+import '../core/security/endpoint_policy.dart';
 import '../core/storage.dart';
 // F2-settings-probe: авто-проба legacy-инструмента web_search ИСКЛЮЧЕНА
 // из секции «ПОИСК» — она гейтила режим «Провайдер» поддержкой legacy-
@@ -180,9 +181,8 @@ class _SearchSettingsSectionState extends State<SearchSettingsSection> {
   /// как противоречащая контракту F2.
   Widget _providerDetail(Palette p) {
     final cfg = _config();
-    final url = cfg.baseUrl.trim().toLowerCase();
-    final isPolza = url.contains('polza.ai');
-    final isRouterAi = url.contains('routerai.ru');
+    final isPolza = EndpointPolicy.isPolzaUrl(cfg.baseUrl);
+    final isRouterAi = EndpointPolicy.isRouterAiUrl(cfg.baseUrl);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
