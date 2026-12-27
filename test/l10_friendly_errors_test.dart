@@ -434,9 +434,12 @@ void main() {
     expect(newPkce.state, isNot(oldPkce.state));
 
     // Новый callback приходит с новым кодом; обмен — один POST.
+    // L49-A: callback обязан точно совпасть с redirect_uri активной
+    // сессии (порт loopback-сервера нового flow, не старого).
+    final redirectUri = routerAiAuth.debugPendingRedirectUriForTest;
+    expect(redirectUri, isNotNull);
     final ok = await routerAiAuth.handleCallbackUri(Uri.parse(
-      'http://127.0.0.1:18080/auth/routerai/callback'
-      '?code=$newCode&state=${newPkce.state}',
+      '$redirectUri?code=$newCode&state=${newPkce.state}',
     ));
     expect(ok, isTrue);
     expect(routerAiAuth.isAuthenticated, isTrue);
