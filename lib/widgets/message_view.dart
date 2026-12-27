@@ -255,10 +255,15 @@ class MessageView extends StatelessWidget {
           // ответы без файлового намерения не сворачиваются,
           // уточняющий вопрос (canvasCandidate == null) идёт
           // обычным текстом целиком, стриминг не трогаем.
+          // L49-B7: сворачивается только документ, который сразу
+          // запрашивали файлом (инструмент либо файловое намерение
+          // в запросе). Обычный длинный ответ, которому потом
+          // нажали «Сделать файлом», не сворачивается: ответ
+          // остаётся целиком, компактная карточка файла — ниже
+          // без повторения текста.
           final compactDocument = !streaming &&
               canvasCandidate != null &&
               (toolDocument ||
-                  message.generatedFile != null ||
                   message.requestedFileFormat.isNotEmpty) &&
               message.content.trim().length > 700;
 
