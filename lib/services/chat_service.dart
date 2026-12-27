@@ -14,6 +14,8 @@ import '../core/auth/routerai_auth_service.dart';
 import '../core/errors/friendly_error.dart';
 import '../core/generation/active_model_controller.dart';
 import '../core/generation/artifact_materializer.dart';
+import '../core/generation/model_type_override_store.dart';
+import '../core/models/model_identity.dart';
 import '../core/generation/search_capability_resolver.dart';
 // ignore: unused_import
 import '../core/models/message_part.dart';
@@ -26,6 +28,7 @@ import '../core/providers/model_catalog_adapter.dart';
 import '../core/providers/model_info_resolver.dart';
 import '../core/search/search_controller.dart';
 import '../core/search/search_strategy.dart';
+import '../core/security/endpoint_policy.dart';
 // ignore: unused_import
 import '../core/settings/provider_sort_ext.dart';
 import '../core/storage.dart';
@@ -810,7 +813,7 @@ class ChatService {
   /// принимает СВОЙ серверный инструмент поиска {'type':
   /// 'routerai:web_search'} (имя сверено с доками RouterAI в R-CHAT-1). Источники парсятся из citations/annotations ответа.
   static bool _isRouterAi(String baseUrl) =>
-      baseUrl.trim().toLowerCase().contains('routerai.ru');
+      EndpointPolicy.isRouterAiUrl(baseUrl);
 
   /// Признак Polza-подключения. RouterAI исключён ЯВНО по адресу
   /// (см. [_isRouterAi]): старый адаптер может вернуть 'polza' для
@@ -818,9 +821,7 @@ class ChatService {
   /// «plugins: web» и routing 401 — Polza-специфичные поля, отправлять
   /// их RouterAI нельзя.
   static bool _isPolza(String baseUrl) =>
-      !_isRouterAi(baseUrl) &&
-      (ModelCatalogAdapter.providerIdFromBaseUrl(baseUrl) == 'polza' ||
-          baseUrl.trim().toLowerCase().contains('polza.ai'));
+      EndpointPolicy.isPolzaUrl(baseUrl);
 
   /// R-CHAT-1-provider-search: провайдеры, принимающие блок размышлений
   /// в OpenRouter-совместимом формате {"reasoning": {"effort": ...}}.
@@ -1415,8 +1416,18 @@ class ChatService {
     // заведомо падающего запроса: medium при low/high/max уходит
     // как high, none без поддержки — параметр не шлётся.
     var effectiveEffort = reasoningEffort;
+    // L49-B8: выученные уровни — тройки этого маршрута.
+    final learnedIdentity = modelIdentityForRoute(
+      baseUrl: baseUrl,
+      modelId: model,
+      connectionId: ModelTypeOverrideStore.resolveConnectionId(
+        baseUrl: baseUrl,
+        apiKey: apiKey,
+      ),
+    );
     if (_isRouterAi(baseUrl)) {
-      final learned = settings.learnedLevelsFor(baseUrl, model);
+      final learned = settings.learnedLevelsFor(baseUrl, model,
+          identity: learnedIdentity);
       final wanted = (reasoningEffort ?? '').trim().toLowerCase();
       if (learned.isNotEmpty && wanted.isNotEmpty &&
           !learned.contains(wanted)) {
@@ -1458,7 +1469,8 @@ class ChatService {
           ? parseSupportedReasoningEfforts(raw)
           : const <String>[];
       if (learned.isNotEmpty) {
-        settings.rememberReasoningLevels(baseUrl, model, learned);
+        settings.rememberReasoningLevels(baseUrl, model, learned,
+            identity: learnedIdentity);
         final wanted =
             (effectiveEffort ?? reasoningEffort ?? '').trim().toLowerCase();
         final retryEffort = nearestSupportedEffort(wanted, learned) ?? '';
@@ -1650,6 +1662,9 @@ class ChatService {
             apiKey: apiKey,
             searchModelId: sm,
             query: q,
+            // L49-A: короткий контекст темы, чтобы «про это»
+            // разрешалось по разговору, а не искалось буквально.
+            context: _searchContext(history, q),
           );
           if (res.usage != null) {
             yield StreamChunk('', '', usage: res.usage);
@@ -1842,7 +1857,9 @@ class ChatService {
         'Authorization': 'Bearer $cleanKey',
         'Accept': stream ? 'text/event-stream' : 'application/json',
       };
+      // L49-A: редирект не уносит Authorization на другой хост.
       final firstReq = http.Request('POST', uri)
+        ..followRedirects = false
         ..headers.addAll(requestHeaders);
       firstReq.body = jsonEncode(bodyMap);
       final hasSearchTool = bodyMap.toString().contains('web_search') ||
@@ -2182,24 +2199,26 @@ class ChatService {
     required String apiKey,
     required String searchModelId,
     required String query,
+    String context = '',
   }) async {
     var model = searchModelId;
-    var base = baseUrl;
-    var key = apiKey;
+    var toolBase = '';
+    var toolKey = '';
     try {
       final all = await storage.getTools();
-      for (final t in all) {
-        if (!t.isModel) continue;
-        if (t.modelId.trim() != searchModelId) continue;
-        if (t.baseUrl.trim().isNotEmpty) base = t.baseUrl.trim();
-        if (t.modelId.trim().isNotEmpty) model = t.modelId.trim();
-        for (final e in t.headers.entries) {
+      for (final tool in all) {
+        if (!tool.isModel) continue;
+        if (tool.modelId.trim() != searchModelId) continue;
+        toolBase = tool.baseUrl.trim();
+        if (tool.modelId.trim().isNotEmpty) model = tool.modelId.trim();
+        toolKey = tool.apiKey.trim();
+        for (final e in tool.headers.entries) {
           if (e.key.toLowerCase() == 'authorization') {
             var v = e.value.trim();
             if (v.toLowerCase().startsWith('bearer ')) {
               v = v.substring(7).trim();
             }
-            if (v.isNotEmpty) key = v;
+            if (v.isNotEmpty) toolKey = v;
           }
         }
         break;
@@ -2208,8 +2227,19 @@ class ChatService {
       // Хранилище недоступно — используем текущее подключение.
     }
 
-    final normalized = base.trim().replaceAll(RegExp(r'/+$'), '');
-    final uri = Uri.tryParse('$normalized/chat/completions');
+    // L49-A: изоляция ключа поисковой модели. Свой адрес инструмента
+    // получает только свой ключ (ключ основного подключения — лишь
+    // при том же origin); без своего адреса работает пара основного
+    // подключения, ключ инструмента на чужой адрес не уходит.
+    final conn = EndpointPolicy.resolveToolConnection(
+      toolBaseUrl: toolBase,
+      toolApiKey: toolKey,
+      mainBaseUrl: baseUrl,
+      mainApiKey: apiKey,
+    );
+    final normalized = conn.baseUrl;
+    final key = conn.apiKey;
+    final uri = EndpointPolicy.authorizedUri(normalized, '/chat/completions');
     if (uri == null) {
       return const _SearchModelResult(
         error: 'Предзапрос поиска не удался: некорректный адрес модели.',
@@ -2229,8 +2259,14 @@ class ChatService {
       'messages': <Map<String, dynamic>>[
         <String, dynamic>{
           'role': 'user',
-          'content': 'Выполни поиск в интернете по запросу «$query» '
-              'и кратко изложите самое важное со ссылками на источники.',
+          'content': context.trim().isEmpty
+              ? 'Выполни поиск в интернете по запросу «$query» '
+                  'и кратко изложите самое важное со ссылками на источники.'
+              : 'Контекст разговора (тема, к которой может относиться '
+                  'запрос):\n$context\n\nВыполни поиск в интернете по '
+                  'запросу «$query», разрешив отсылки вроде «про это» по '
+                  'контексту выше, и кратко изложите самое важное со '
+                  'ссылками на источники.',
         },
       ],
       'stream': false,
@@ -2257,15 +2293,17 @@ class ChatService {
               'доступа. Войдите через провайдера или укажите ключ.',
         );
       }
+      // L49-A: редирект не должен унести Authorization на другой хост.
+      final request = http.Request('POST', uri)
+        ..followRedirects = false
+        ..headers.addAll(<String, String>{
+          'Content-Type': 'application/json',
+          'Authorization': 'Bearer $cleanKey',
+        })
+        ..body = jsonEncode(body);
       final resp = await client
-          .post(
-            uri,
-            headers: <String, String>{
-              'Content-Type': 'application/json',
-              'Authorization': 'Bearer $cleanKey',
-            },
-            body: jsonEncode(body),
-          )
+          .send(request)
+          .then(http.Response.fromStream)
           .timeout(_toolTimeout);
       if (resp.statusCode < 200 || resp.statusCode >= 300) {
         final f = FriendlyError.fromStatus(resp.statusCode, resp.body);
@@ -2490,13 +2528,17 @@ class ChatService {
       final uri = baseUri.replace(
         queryParameters: <String, String>{'id': generationId},
       );
+      // L49-A: ключ RouterAI — только на точный домен RouterAI и
+      // без редиректов, уносящих Authorization.
+      if (!EndpointPolicy.isRouterAiUrl(baseUrl)) {
+        return (null, false, '$label -> адрес не RouterAI, запрос отменён');
+      }
+      final request = http.Request('GET', uri)
+        ..followRedirects = false
+        ..headers['Authorization'] = 'Bearer $apiKey';
       final resp = await client
-          .get(
-            uri,
-            headers: <String, String>{
-              'Authorization': 'Bearer $apiKey',
-            },
-          )
+          .send(request)
+          .then(http.Response.fromStream)
           .timeout(_toolTimeout);
       if (resp.statusCode < 200 || resp.statusCode >= 300) {
         final retryable = resp.statusCode == 404 ||
@@ -2628,23 +2670,75 @@ class ChatService {
           );
         });
       }
-      final uri = Uri.parse(endpoint);
-      final headers = <String, String>{...tool.headers};
+      final uri = Uri.tryParse(endpoint);
+      if (uri == null ||
+          (uri.scheme != 'http' && uri.scheme != 'https') ||
+          uri.host.isEmpty ||
+          uri.userInfo.isNotEmpty) {
+        return const ToolOutcome(
+          false,
+          'Ошибка: некорректный адрес HTTP-инструмента.',
+        );
+      }
+      // L49-A: секретные заголовки инструмента уходят только на
+      // origin, настроенный в самом инструменте. Если адрес задаёт
+      // модель (шаблон {query} целиком или placeholder в хосте) либо
+      // итоговая ссылка ушла на другой origin, секреты вырезаются.
+      final configured = tool.endpoint.trim();
+      final schemeEnd = configured.indexOf('://');
+      final authorityEnd = schemeEnd < 0
+          ? -1
+          : configured.indexOf('/', schemeEnd + 3);
+      final authority = schemeEnd < 0
+          ? ''
+          : configured.substring(
+              schemeEnd + 3,
+              authorityEnd < 0 ? configured.length : authorityEnd,
+            );
+      final configuredOriginOk = authority.isNotEmpty &&
+          !authority.contains('{') &&
+          EndpointPolicy.sameOrigin(configured, uri.toString());
+      final headers = <String, String>{
+        for (final e in tool.headers.entries)
+          if (e.key.trim().toLowerCase() != 'host' &&
+              e.key.trim().toLowerCase() != 'content-length' &&
+              e.key.trim().toLowerCase() != 'transfer-encoding' &&
+              (configuredOriginOk ||
+                  !EndpointPolicy.isSecretHeaderName(e.key)))
+            e.key: e.value,
+      };
+      final hasSecretHeaders =
+          headers.keys.any(EndpointPolicy.isSecretHeaderName);
       http.Response resp;
       if (tool.method.toUpperCase() == 'GET') {
         final query = <String, String>{
           for (final e in uri.queryParameters.entries) e.key: e.value,
           for (final e in args.entries) e.key: _scalar(e.value),
         };
+        final request = http.Request(
+          'GET',
+          uri.replace(queryParameters: query),
+        )
+          // Редирект с секретными заголовками запрещён: он мог бы
+          // унести их на другой хост. Публичные инструменты без
+          // секретов редиректы сохраняют.
+          ..followRedirects = !hasSecretHeaders
+          ..headers.addAll(headers);
         resp = await client
-            .get(uri.replace(queryParameters: query), headers: headers)
+            .send(request)
+            .then(http.Response.fromStream)
             .timeout(_toolTimeout);
       } else {
         if (!headers.keys.any((k) => k.toLowerCase() == 'content-type')) {
           headers['Content-Type'] = 'application/json';
         }
+        final request = http.Request('POST', uri)
+          ..followRedirects = !hasSecretHeaders
+          ..headers.addAll(headers)
+          ..body = jsonEncode(args);
         resp = await client
-            .post(uri, headers: headers, body: jsonEncode(args))
+            .send(request)
+            .then(http.Response.fromStream)
             .timeout(_toolTimeout);
       }
       final body = resp.body;
@@ -2680,6 +2774,78 @@ class ChatService {
       if (identical(_client, client)) _client = null;
     }
   }
+
+  /// Текст одного сообщения истории (строка или текстовые части).
+  static String _messageText(Map<String, dynamic> m) {
+    final c = m['content'];
+    if (c is String) return c.trim();
+    if (c is List) {
+      final buf = StringBuffer();
+      for (final part in c) {
+        if (part is Map && part['type'] == 'text') {
+          final text = part['text'];
+          if (text is String) buf.write(text);
+        }
+      }
+      return buf.toString().trim();
+    }
+    return '';
+  }
+
+  /// L49-A: короткий релевантный контекст темы для поисковой модели.
+  ///
+  /// Контекст добавляется, только когда запрос отсылает к разговору
+  /// («про это», «об этом», местоимения в коротком запросе): поисковая
+  /// модель разрешает отсылку по теме, а не ищет «про это» буквально.
+  /// Берутся максимум 4 предыдущих сообщения user/assistant, каждое
+  /// обрезано до 400 символов; system-промпт и вся переписка в поиск
+  /// не уходят. Самостоятельный запрос контекста не получает.
+  static String _searchContext(
+    List<Map<String, dynamic>> history,
+    String query,
+  ) {
+    final q = query.trim().toLowerCase();
+    if (q.isEmpty) return '';
+    final explicit = q.contains('про это') ||
+        q.contains('об этом') ||
+        q.contains('про него') ||
+        q.contains('про неё') ||
+        q.contains('про нее') ||
+        q.contains('про них') ||
+        q.contains('об этом') ||
+        q.contains('эту тему') ||
+        q.contains('этой теме');
+    final referential = RegExp(
+      r'(^|\s)(это|этот|эта|эти|он|она|они|его|её|ее|их|там|такой|такая|такие|ещё|еще|подробнее|а что|а как|а почему|а когда|а где)(\s|$|[?.!,])',
+    ).hasMatch(q);
+    if (!explicit && !(referential && q.length <= 80)) return '';
+
+    // Предыдущие сообщения до последнего пользовательского запроса.
+    final lines = <String>[];
+    var skippedLastUser = false;
+    for (final m in history.reversed) {
+      final role = m['role']?.toString() ?? '';
+      if (role != 'user' && role != 'assistant') continue;
+      final text = _messageText(m);
+      if (text.isEmpty) continue;
+      if (!skippedLastUser && role == 'user') {
+        skippedLastUser = true;
+        continue;
+      }
+      final clipped =
+          text.length > 400 ? '${text.substring(0, 400)}…' : text;
+      lines.add('${role == 'user' ? 'Пользователь' : 'Ассистент'}: $clipped');
+      if (lines.length >= 4) break;
+    }
+    return lines.reversed.join('\n');
+  }
+
+  @visibleForTesting
+  static String searchContextForTest(
+    List<Map<String, dynamic>> history,
+    String query,
+  ) =>
+      _searchContext(history, query);
 
   static String _lastUserText(List<Map<String, dynamic>> history) {
     for (final m in history.reversed) {
