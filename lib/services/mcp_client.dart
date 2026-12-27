@@ -31,7 +31,10 @@ class McpClient {
       throw McpClientException('У сервера не указан URL.');
     }
     final uri = Uri.tryParse(url);
-    if (uri == null || (uri.scheme != 'http' && uri.scheme != 'https')) {
+    if (uri == null ||
+        (uri.scheme != 'http' && uri.scheme != 'https') ||
+        uri.host.isEmpty ||
+        uri.userInfo.isNotEmpty) {
       throw McpClientException('URL должен начинаться с http:// или https://.');
     }
 
@@ -46,16 +49,19 @@ class McpClient {
 
     final client = http.Client();
     try {
+      // L49-A: токен MCP — только на настроенный адрес сервера,
+      // редирект не уносит Authorization на другой хост.
+      final request = http.Request('POST', uri)
+        ..followRedirects = false
+        ..headers.addAll(headers)
+        ..body = jsonEncode(<String, dynamic>{
+          'jsonrpc': '2.0',
+          'method': 'tools/list',
+          'id': 1,
+        });
       final resp = await client
-          .post(
-            uri,
-            headers: headers,
-            body: jsonEncode(<String, dynamic>{
-              'jsonrpc': '2.0',
-              'method': 'tools/list',
-              'id': 1,
-            }),
-          )
+          .send(request)
+          .then(http.Response.fromStream)
           .timeout(_timeout);
       if (resp.statusCode < 200 || resp.statusCode >= 300) {
         throw McpClientException(
