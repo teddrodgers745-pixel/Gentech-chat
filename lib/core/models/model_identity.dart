@@ -6,6 +6,8 @@
 // должны перетекать между подключениями молча (аудит Астры:
 // совпадение пресета по одной строке модели включало чужой пресет).
 
+import '../security/endpoint_policy.dart';
+
 /// Тройка, однозначно называющая модель в конкретном подключении.
 class ModelIdentity {
   /// Подключение: 'polza', 'routerai', 'preset:<id>' либо 'global'
@@ -60,22 +62,25 @@ class ModelIdentity {
 /// RouterAI определяет провайдера сам, расхождение пресета с
 /// фактическим маршрутом не должно маскировать чужого провайдера.
 String providerIdForBaseUrl(String baseUrl, {String explicit = ''}) {
-  final url = baseUrl.trim().toLowerCase();
-  if (url.contains('polza.ai')) return 'polza';
-  if (url.contains('routerai')) return 'routerai';
-  if (url.contains('openrouter.ai')) return 'openrouter';
+  // Heal L49: известный провайдер — только по границе домена
+  // хоста (EndpointPolicy), не подстрокой адреса: путь вида
+  // 127.0.0.1/routerai.ru и evilrouterai.example — не RouterAI,
+  // иначе идентичность (и scoped-записи) маскировала бы чужой
+  // маршрут под известный провайдер.
+  if (EndpointPolicy.isPolzaUrl(baseUrl)) return 'polza';
+  if (EndpointPolicy.isRouterAiUrl(baseUrl)) return 'routerai';
+  if (EndpointPolicy.isOpenRouterUrl(baseUrl)) return 'openrouter';
   final declared = explicit.trim().toLowerCase();
   if (declared.isNotEmpty) return declared;
-  final host = Uri.tryParse(url)?.host ?? '';
+  final host = EndpointPolicy.hostOf(baseUrl);
   return host.isNotEmpty ? host : 'custom';
 }
 
 /// Подключение по адресу маршрута (без пресета): каталоговая
 /// конвенция 'polza' / 'routerai' / 'global'.
 String connectionIdForBaseUrl(String baseUrl) {
-  final url = baseUrl.trim().toLowerCase();
-  if (url.contains('polza.ai')) return 'polza';
-  if (url.contains('routerai')) return 'routerai';
+  if (EndpointPolicy.isPolzaUrl(baseUrl)) return 'polza';
+  if (EndpointPolicy.isRouterAiUrl(baseUrl)) return 'routerai';
   return 'global';
 }
 
