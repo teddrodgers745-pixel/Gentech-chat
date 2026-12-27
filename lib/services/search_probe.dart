@@ -4,6 +4,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
+import '../core/security/endpoint_policy.dart';
 
 /// Итог проверки поддержки серверного веб-поиска провайдером.
 enum WebSearchProbeResult {
@@ -37,36 +38,36 @@ Future<WebSearchProbeResult> probeWebSearchSupport({
   required String model,
 }) async {
   final base = baseUrl.trim().replaceAll(RegExp(r'/+$'), '');
-  final uri = Uri.tryParse('$base/chat/completions');
-  if (uri == null ||
-      (uri.scheme != 'http' && uri.scheme != 'https') ||
-      model.trim().isEmpty) {
+  // L49-A: точный адрес запроса и точный домен Polza.
+  final uri = EndpointPolicy.authorizedUri(base, '/chat/completions');
+  if (uri == null || model.trim().isEmpty) {
     return WebSearchProbeResult.error;
   }
   // Документированное имя серверного инструмента поиска провайдера.
   final toolType =
-      base.toLowerCase().contains('polza.ai') ? 'polza:web_search' : 'web_search';
+      EndpointPolicy.isPolzaUrl(base) ? 'polza:web_search' : 'web_search';
   final client = http.Client();
   try {
+    final request = http.Request('POST', uri)
+      ..followRedirects = false
+      ..headers.addAll(<String, String>{
+        'Content-Type': 'application/json',
+        'Authorization': 'Bearer $apiKey',
+      })
+      ..body = jsonEncode(<String, dynamic>{
+        'model': model.trim(),
+        'messages': <Map<String, String>>[
+          <String, String>{'role': 'user', 'content': 'ping'},
+        ],
+        'max_tokens': 1,
+        'stream': false,
+        'tools': <Map<String, String>>[
+          <String, String>{'type': toolType},
+        ],
+      });
     final resp = await client
-        .post(
-          uri,
-          headers: <String, String>{
-            'Content-Type': 'application/json',
-            'Authorization': 'Bearer $apiKey',
-          },
-          body: jsonEncode(<String, dynamic>{
-            'model': model.trim(),
-            'messages': <Map<String, String>>[
-              <String, String>{'role': 'user', 'content': 'ping'},
-            ],
-            'max_tokens': 1,
-            'stream': false,
-            'tools': <Map<String, String>>[
-              <String, String>{'type': toolType},
-            ],
-          }),
-        )
+        .send(request)
+        .then(http.Response.fromStream)
         .timeout(const Duration(seconds: 15));
     if (resp.statusCode >= 200 && resp.statusCode < 300) {
       return WebSearchProbeResult.supported;
