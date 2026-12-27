@@ -8,6 +8,7 @@ import '../catalog/catalog_entry.dart';
 import '../catalog/provider_catalog_service.dart';
 import '../models/model_identity.dart';
 import '../providers/heuristic_rules.dart';
+import '../security/endpoint_policy.dart';
 
 /// Допустимые значения типа модели для ручного override.
 ///
@@ -25,9 +26,13 @@ abstract final class ModelTypes {
 }
 
 /// Хранилище ручного override типа модели. L49-B8: живые пути
-/// ключу по тройке connectionId+providerId+modelId; вызов без
-/// идентичности — старый ключ по строке модели (совместимость),
-/// scoped-чтение старую запись не подхватывает.
+/// ключу по тройке connectionId+providerId+modelId. Heal L49:
+/// legacy-запись по строке модели при scoped-чтении мигрирует
+/// в ключ тройки и удаляется (claim-on-first-use, как в
+/// UserParamOverrideStore) — тип не теряется при обновлении и
+/// не достаётся второму провайдеру. Вызов без идентичности
+/// читает legacy, а при его отсутствии — единственную
+/// scoped-запись модели.
 class ModelTypeOverrideStore {
   static const String _prefix = 'model_type_override_';
   static const String _scopedPrefix = 'model_type_override_v2_';
@@ -43,22 +48,46 @@ class ModelTypeOverrideStore {
     return '$_prefix${modelId.trim()}';
   }
 
+  static String? _valid(String? raw) => switch (raw) {
+        ModelTypes.text ||
+        ModelTypes.image ||
+        ModelTypes.video ||
+        ModelTypes.tts ||
+        ModelTypes.stt =>
+          raw,
+        _ => null,
+      };
+
+  static List<String> _scopedKeysFor(SharedPreferences p, String id) {
+    final out = <String>[];
+    for (final k in p.getKeys()) {
+      if (!k.startsWith(_scopedPrefix)) continue;
+      final parts = k.substring(_scopedPrefix.length).split('|');
+      if (parts.length != 3) continue;
+      if (Uri.decodeComponent(parts.last) == id) out.add(k);
+    }
+    return out;
+  }
+
   Future<String?> loadOverride(String modelId,
       {ModelIdentity? identity}) async {
     final id = modelId.trim();
     if (id.isEmpty) return null;
     try {
       final p = await SharedPreferences.getInstance();
-      final raw = p.getString(keyFor(id, identity: identity));
-      switch (raw) {
-        case ModelTypes.text:
-        case ModelTypes.image:
-        case ModelTypes.video:
-        case ModelTypes.tts:
-        case ModelTypes.stt:
-          return raw;
+      final hit = _valid(p.getString(keyFor(id, identity: identity)));
+      if (hit != null) return hit;
+      if (identity != null && identity.isComplete) {
+        final legacyKey = keyFor(id);
+        final legacy = _valid(p.getString(legacyKey));
+        if (legacy == null) return null;
+        await p.setString(keyFor(id, identity: identity), legacy);
+        await p.remove(legacyKey);
+        return legacy;
       }
-      return null;
+      final keys = _scopedKeysFor(p, id);
+      if (keys.length != 1) return null;
+      return _valid(p.getString(keys.single));
     } catch (_) {
       return null;
     }
@@ -78,6 +107,9 @@ class ModelTypeOverrideStore {
     try {
       final p = await SharedPreferences.getInstance();
       await p.setString(keyFor(id, identity: identity), type);
+      if (identity != null && identity.isComplete) {
+        await p.remove(keyFor(id));
+      }
     } catch (_) {}
   }
 
@@ -87,6 +119,12 @@ class ModelTypeOverrideStore {
     try {
       final p = await SharedPreferences.getInstance();
       await p.remove(keyFor(id, identity: identity));
+      await p.remove(keyFor(id));
+      if (identity == null || !identity.isComplete) {
+        for (final k in _scopedKeysFor(p, id)) {
+          await p.remove(k);
+        }
+      }
     } catch (_) {}
   }
 
@@ -112,9 +150,10 @@ class ModelTypeOverrideStore {
         key == pr.apiKey.trim()) {
       return 'preset:${pr.id}';
     }
-    final lower = url.toLowerCase();
-    if (lower.contains('polza.ai')) return 'polza';
-    if (lower.contains('routerai')) return 'routerai';
+    // Heal L49: известный провайдер — по точному домену хоста,
+    // не подстрокой (evilrouterai.example — не RouterAI).
+    if (EndpointPolicy.isPolzaUrl(url)) return 'polza';
+    if (EndpointPolicy.isRouterAiUrl(url)) return 'routerai';
     if (url.isEmpty || key.isEmpty) {
       if (polzaAuth.isAuthenticated &&
           polzaAuth.accessToken.trim().isNotEmpty) {
