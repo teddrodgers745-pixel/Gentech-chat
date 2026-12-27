@@ -12,6 +12,7 @@ import '../../core/generation/routerai_voice_page_service.dart';
 import '../../core/generation/user_param_override_store.dart';
 import 'widgets/manual_params_sheet.dart';
 import '../../core/models/active_model_capabilities.dart';
+import '../../core/models/model_identity.dart';
 import '../../core/models/param_spec.dart';
 import '../../models/attachment_draft.dart';
 import '../../models/model_config.dart';
@@ -344,6 +345,16 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
   /// панельными чипсами при одиночном override-значении. catalogParams
   /// нет (старые caps/тесты) — фоллбэк на merged params: поведение не
   /// отличается от прежнего.
+  /// L49-B8: идентичность модели панели для override параметров.
+  /// Снимок caps несёт подключение/провайдер резолва; старые caps
+  /// без них (тесты) дополняются активной идентичностью.
+  ModelIdentity get _identity {
+    final capsIdentity = widget.capabilities.identity;
+    if (capsIdentity.isComplete) return capsIdentity;
+    return activeModelIdentity()
+        .withModel(widget.capabilities.modelId);
+  }
+
   ModelParameters? get _pureCatalogParams =>
       widget.capabilities.catalogParams ?? widget.capabilities.params;
 
@@ -401,8 +412,14 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
   @override
   void didUpdateWidget(covariant AdaptiveChatInputBar oldWidget) {
     super.didUpdateWidget(oldWidget);
+    // L49-B8: та же строка модели у другого провайдера — смена
+    // модели для панели (override, голос, выборы не перетекают).
     final modelChanged = oldWidget.capabilities.normalizedId !=
-        widget.capabilities.normalizedId;
+            widget.capabilities.normalizedId ||
+        oldWidget.capabilities.connectionId !=
+            widget.capabilities.connectionId ||
+        oldWidget.capabilities.providerId !=
+            widget.capabilities.providerId;
     final audioCapsChanged = oldWidget.audioCapabilities?.modelId !=
             widget.audioCapabilities?.modelId ||
         oldWidget.audioCapabilities?.providerId !=
@@ -483,15 +500,20 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
   Future<void> _loadOverrideForCurrentModel() async {
     final normId = widget.capabilities.normalizedId;
     if (normId.isEmpty) return;
+    final identityKey = _identity.key;
     ModelParameters? loaded;
     try {
-      loaded = await userParamOverrideStore.loadForModel(normId);
+      loaded = await userParamOverrideStore.loadForModel(normId,
+          identity: _identity);
     } catch (_) {
       loaded = null;
     }
     if (!mounted) return;
-    // Модель сменилась, пока шла загрузка — результат устарел.
-    if (widget.capabilities.normalizedId != normId) return;
+    // Модель/провайдер сменились, пока шла загрузка — устарело.
+    if (widget.capabilities.normalizedId != normId ||
+        _identity.key != identityKey) {
+      return;
+    }
     if (loaded == null || !loaded.hasAny) return;
     setState(() {
       _override = loaded;
@@ -1133,7 +1155,7 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
         catalogParams != null && _sameMediaParams(res, catalogParams);
     if (!res.hasAny || matchesCatalog) {
       final hadOverride = _override != null;
-      await userParamOverrideStore.clear(normId);
+      await userParamOverrideStore.clear(normId, identity: _identity);
       if (!mounted) return;
       setState(() {
         _override = null;
@@ -1159,7 +1181,7 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
     } else if (_isImageMode) {
       res.type = 'image';
     }
-    await userParamOverrideStore.save(normId, res);
+    await userParamOverrideStore.save(normId, res, identity: _identity);
     // V7-3: уведомляем контроллер модели — mergedParamsFor/caps.params
     // обновятся немедленно (ChatScreen вызывает _syncActiveModel).
     widget.onParamsOverrideSaved?.call();
