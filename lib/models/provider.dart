@@ -17,13 +17,14 @@ class Provider {
         'id': id,
         'name': name,
         'baseUrl': baseUrl,
-        'apiKey': apiKey,
+        // L49-A: секрет — только Keystore, не plain JSON.
+        'apiKey': '',
       };
 
   factory Provider.fromJson(Map<String, dynamic> json) => Provider(
         id: json['id'] as String,
         name: json['name'] as String,
         baseUrl: json['baseUrl'] as String,
-        apiKey: json['apiKey'] as String,
+        apiKey: (json['apiKey'] as String?) ?? '',
       );
 }
