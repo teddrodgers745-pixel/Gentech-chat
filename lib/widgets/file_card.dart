@@ -8,6 +8,8 @@ import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../app_state.dart';
+import '../features/canvas/html_pdf_print.dart'
+    show isolateHtmlDocument, sanitizeHtmlDocument;
 import '../theme.dart';
 import 'file_preview_screen.dart';
 
@@ -174,7 +176,16 @@ class FileCard extends StatelessWidget {
         '${dir.path}/${base}_${DateTime.now().millisecondsSinceEpoch}$ext',
       );
     }
-    await file.writeAsString(code, flush: true);
+    // L49-B4: сохраняемый/расшариваемый HTML (и SVG) модели
+    // санитизируется так же, как превью Canvas: код документа не
+    // должен выполняться при открытии файла вне приложения.
+    final lower = safe.toLowerCase();
+    final content = (lower.endsWith('.html') || lower.endsWith('.htm'))
+        ? isolateHtmlDocument(code)
+        : lower.endsWith('.svg')
+            ? sanitizeHtmlDocument(code)
+            : code;
+    await file.writeAsString(content, flush: true);
     return file;
   }
 
