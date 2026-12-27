@@ -10,6 +10,7 @@ import '../catalog/catalog_entry.dart';
 import '../catalog/provider_catalog_service.dart';
 import '../models/active_model_capabilities.dart';
 import '../models/model_id_normalizer.dart';
+import '../models/model_identity.dart';
 import '../models/model_info.dart';
 import '../models/model_presets.dart';
 import '../models/param_spec.dart';
@@ -182,6 +183,12 @@ class ActiveModelController extends ChangeNotifier {
   /// (ключ в кэше — служебный '__none__').
   static String? _lastConnectionId;
 
+  /// L49-B8: провайдер последнего резолва и полная идентичность
+  /// (connectionId+providerId+modelId): кэш параметров и выборы
+  /// панели не перетекают между провайдерами одной строки модели.
+  static String? _lastProviderId;
+  static ModelIdentity? _lastResolvedIdentity;
+
   /// Проверка «reasoning обязателен» для активной модели (задача 4).
   ///
   /// Вызывается из [ChatService] через
@@ -245,9 +252,20 @@ class ActiveModelController extends ChangeNotifier {
   /// (V7-T-DUR-CHIP), и фоллбэк выборов панели работает прежним
   /// контрактом. Здесь (для модели С каталогом) прежнее поведение
   /// A2-9 сохранено: false — фоллбэк не применяется.
-  static bool fallbackSelectionsBelongTo(String modelId) {
+  static bool fallbackSelectionsBelongTo(
+    String modelId, {
+    ModelIdentity? identity,
+  }) {
     final raw = modelId.trim();
     if (raw.isEmpty) return false;
+    if (identity != null && identity.isComplete) {
+      final last = _lastResolvedIdentity;
+      if (last == null ||
+          last.connectionId != identity.connectionId ||
+          last.providerId != identity.providerId) {
+        return false;
+      }
+    }
     final lastRaw = _lastResolvedRawId;
     if (lastRaw != null && lastRaw.isNotEmpty && lastRaw == raw) return true;
     final activeNorm = _activeReasoningNorm;
@@ -517,7 +535,8 @@ class ActiveModelController extends ChangeNotifier {
   /// подключения + разделитель (unit separator, в id моделей не
   /// встречается).
   static String _publishedKeyPrefix() =>
-      '${_lastConnectionId?.trim().isEmpty ?? true ? '__none__' : _lastConnectionId!.trim()}\u001F';
+      '${_lastConnectionId?.trim().isEmpty ?? true ? '__none__' : _lastConnectionId!.trim()}'
+      '\u001F${_lastProviderId?.trim().isEmpty ?? true ? '__none__' : _lastProviderId!.trim()}\u001F';
 
   /// A2-9: тестовый доступ — публикация merged-параметров от имени
   /// конкретного подключения (проверка изоляции кэша A2-9-T-CONN).
@@ -525,14 +544,20 @@ class ActiveModelController extends ChangeNotifier {
   static void debugPublishFor(
     String connectionId,
     String modelId,
-    ModelParameters? params,
-  ) =>
-      _publishParams(_publishedMerged, connectionId, modelId, params);
+    ModelParameters? params, {
+    String providerId = '',
+  }) =>
+      _publishParams(_publishedMerged, connectionId, modelId, params,
+          providerId: providerId);
 
   /// A2-9: тестовый доступ — подмена идентификатора активного
   /// подключения («переключение подключения» в A2-9-T-CONN).
   @visibleForTesting
-  static void debugSetConnectionId(String? id) => _lastConnectionId = id;
+  static void debugSetConnectionId(String? id,
+      {String? providerId}) {
+    _lastConnectionId = id;
+    _lastProviderId = providerId;
+  }
 
   /// A2-9: тестовый доступ — полная очистка кэшей публикаций.
   @visibleForTesting
@@ -540,6 +565,8 @@ class ActiveModelController extends ChangeNotifier {
     _publishedMerged.clear();
     _publishedPureCatalog.clear();
     _lastConnectionId = null;
+    _lastProviderId = null;
+    _lastResolvedIdentity = null;
     _lastResolvedRawId = null;
   }
 
@@ -557,14 +584,16 @@ class ActiveModelController extends ChangeNotifier {
     Map<String, ModelParameters> target,
     String connectionId,
     String rawModelId,
-    ModelParameters? params,
-  ) {
+    ModelParameters? params, {
+    String providerId = '',
+  }) {
     final conn = connectionId.trim().isEmpty ? '__none__' : connectionId.trim();
+    final prov = providerId.trim().isEmpty ? '__none__' : providerId.trim();
     final raw = rawModelId.trim();
     final norm = ModelIdNormalizer.normalize(rawModelId);
     target
-      ..remove('$conn\u001F$raw')
-      ..remove('$conn\u001F$norm');
+      ..remove('$conn\u001F$prov\u001F$raw')
+      ..remove('$conn\u001F$prov\u001F$norm');
     final p = params;
     if (p == null || !p.hasAny) return;
     final d = p.durations;
@@ -588,26 +617,33 @@ class ActiveModelController extends ChangeNotifier {
       confidence: p.confidence,
       isUserDefined: p.isUserDefined,
     );
-    if (raw.isNotEmpty) target['$conn\u001F$raw'] = copy;
-    if (norm.isNotEmpty && norm != raw) target['$conn\u001F$norm'] = copy;
+    if (raw.isNotEmpty) target['$conn\u001F$prov\u001F$raw'] = copy;
+    if (norm.isNotEmpty && norm != raw) {
+      target['$conn\u001F$prov\u001F$norm'] = copy;
+    }
   }
 
   /// Публикует merged-параметры модели (см. [_publishParams]).
   static void _publishMergedParams(
     String connectionId,
     String rawModelId,
-    ModelParameters? params,
-  ) =>
-      _publishParams(_publishedMerged, connectionId, rawModelId, params);
+    ModelParameters? params, {
+    String providerId = '',
+  }) =>
+      _publishParams(_publishedMerged, connectionId, rawModelId, params,
+          providerId: providerId);
 
   /// M3: публикует чистые каталоговые параметры модели
   /// (см. [_publishParams]).
   static void _publishPureCatalogParams(
     String connectionId,
     String rawModelId,
-    ModelParameters? params,
-  ) =>
-      _publishParams(_publishedPureCatalog, connectionId, rawModelId, params);
+    ModelParameters? params, {
+    String providerId = '',
+  }) =>
+      _publishParams(_publishedPureCatalog, connectionId, rawModelId,
+          params,
+          providerId: providerId);
 
   String get currentModelId => _presetController.activePreset?.model ?? '';
 
@@ -765,11 +801,12 @@ class ActiveModelController extends ChangeNotifier {
   /// читается ВСЕГДА, поверх любых catalog/curated. null — override нет.
   Future<ModelParameters?> _loadUserOverride(
     String rawModelId,
-    String norm,
-  ) async {
+    String norm, {
+    ModelIdentity? identity,
+  }) async {
     for (final c in _paramCandidates(rawModelId, norm)) {
       try {
-        final ov = await _overrides.load(c);
+        final ov = await _overrides.load(c, identity: identity);
         if (ov != null && ov.hasAny) return ov;
       } catch (_) {}
     }
@@ -927,8 +964,9 @@ class ActiveModelController extends ChangeNotifier {
   /// провайдера и по совпадению семейства).
   Future<ModelParameters?> _lookupCatalogParams(
     String rawModelId,
-    String norm,
-  ) async {
+    String norm, {
+    ModelIdentity? identity,
+  }) async {
     if (norm.isEmpty && rawModelId.trim().isEmpty) return null;
     final trimmed = rawModelId.trim();
     final shortId = ModelIdNormalizer.withoutProviderPrefix(
@@ -942,7 +980,7 @@ class ActiveModelController extends ChangeNotifier {
 
     for (final c in candidates) {
       try {
-        final ov = await _overrides.load(c);
+        final ov = await _overrides.load(c, identity: identity);
         if (ov != null && ov.hasAny) return ov;
       } catch (_) {}
     }
@@ -1093,8 +1131,6 @@ class ActiveModelController extends ChangeNotifier {
   Future<void> _resolve(String modelId) async {
     final token = ++_resolveToken;
     final norm = ModelIdNormalizer.normalize(modelId);
-    final modelChanged = _lastResolvedModelId != norm;
-    _lastResolvedModelId = norm;
     // A2-9: сырой id последней разрешённой модели — для
     // [fallbackSelectionsBelongTo] (защита от устаревших выборов
     // другой модели).
@@ -1115,15 +1151,29 @@ class ActiveModelController extends ChangeNotifier {
     // merged/чистых параметров. Параметры, опубликованные другим
     // подключением, при новом резолве больше не читаются.
     _lastConnectionId = cid;
+    // L49-B8: полная идентичность резолва. Смена провайдера при той
+    // же строке модели — смена модели для выборов панели и кэшей.
+    final activeIdentity = activeModelIdentity();
+    final identity = ModelIdentity(
+      connectionId: cid ?? activeIdentity.connectionId,
+      providerId: activeIdentity.providerId,
+      modelId: modelId.trim(),
+    );
+    _lastProviderId = identity.providerId;
+    _lastResolvedIdentity = identity;
+    final identityKey =
+        '${identity.connectionId}|${identity.providerId}|$norm';
+    final modelChanged = _lastResolvedModelId != identityKey;
+    _lastResolvedModelId = identityKey;
     if (token != _resolveToken) return;
 
     String? typeOverride;
     try {
-      typeOverride =
-          await ModelTypeOverrideStore.instance.loadOverride(modelId);
+      typeOverride = await ModelTypeOverrideStore.instance
+          .loadOverride(modelId, identity: identity);
       if (typeOverride == null && norm.isNotEmpty && norm != modelId.trim()) {
-        typeOverride =
-            await ModelTypeOverrideStore.instance.loadOverride(norm);
+        typeOverride = await ModelTypeOverrideStore.instance
+            .loadOverride(norm, identity: identity);
       }
     } catch (_) {
       typeOverride = null;
@@ -1142,7 +1192,8 @@ class ActiveModelController extends ChangeNotifier {
     // ---- Параметры генерации (Stage 2b (c): merge по каждому полю) ----
     ModelParameters? params;
     String paramsSource = 'нет';
-    final userOverride = await _loadUserOverride(modelId, norm);
+    final userOverride =
+        await _loadUserOverride(modelId, norm, identity: identity);
     if (token != _resolveToken) return;
 
     ModelParameters? dynamicParams = _paramsFromCatalog(entry);
@@ -1188,7 +1239,7 @@ class ActiveModelController extends ChangeNotifier {
               (params.durations == null || params.durations!.isEmpty))) {
         final catalogFallback = isStrictCatalogMedia
             ? null
-            : await _lookupCatalogParams(modelId, norm);
+            : await _lookupCatalogParams(modelId, norm, identity: identity);
         if (catalogFallback != null &&
             catalogFallback.hasAny &&
             !(kind == ActiveModelKind.video &&
@@ -1317,7 +1368,8 @@ class ActiveModelController extends ChangeNotifier {
     var learnedLevels = const <String>[];
     if (isText && entry != null && reasoningToggle) {
       final baseUrl = effectiveConfig().baseUrl;
-      learnedLevels = settings.learnedLevelsFor(baseUrl, modelId);
+      learnedLevels = settings.learnedLevelsFor(baseUrl, modelId,
+            identity: identity);
       if (learnedLevels.isNotEmpty) {
         reasoningToggle = false;
         reasoningLevels = learnedReasoningUiLevels(learnedLevels);
@@ -1346,7 +1398,8 @@ class ActiveModelController extends ChangeNotifier {
         kind == ActiveModelKind.stt ||
         kind == ActiveModelKind.tts;
 
-    final savedReasoning = settings.reasoningForModel(modelId);
+    final savedReasoning =
+        settings.reasoningForModel(modelId, identity: identity);
     // Тумблер: сохранённый выбор модели ('none' — выкл), по умолчанию
     // включён (medium). Уровней каталога у таких моделей нет, поэтому
     // _resolveReasoningLevel вернул бы '' и блок не ушёл бы вовсе.
@@ -1495,11 +1548,14 @@ class ActiveModelController extends ChangeNotifier {
       _selectedBackground = null;
     }
 
-    _publishMergedParams(cid ?? '__none__', modelId, params);
+    _publishMergedParams(cid ?? '__none__', modelId, params,
+        providerId: identity.providerId);
     // M3-pure-catalog-reset-and-seed: чистые каталоговые параметры
     // публикуются рядом с merged — ActiveModelController.catalogParamsFor
     // и ActiveModelCapabilities.catalogParams.
-    _publishPureCatalogParams(cid ?? '__none__', modelId, pureCatalogParams);
+    _publishPureCatalogParams(
+        cid ?? '__none__', modelId, pureCatalogParams,
+        providerId: identity.providerId);
     // Задача 4 + H3: фиксируем «mandatory» и default_effort для активной
     // модели, чтобы ChatService.reasoningMandatoryProbe и
     // ChatService.reasoningDefaultProbe отвечали корректно.
@@ -1513,6 +1569,8 @@ class ActiveModelController extends ChangeNotifier {
     _current = ActiveModelCapabilities(
       modelId: modelId,
       normalizedId: norm,
+      connectionId: identity.connectionId,
+      providerId: identity.providerId,
       kind: kind,
       params: params,
       catalogParams: pureCatalogParams,
