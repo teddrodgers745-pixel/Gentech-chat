@@ -4,6 +4,8 @@ import 'dart:convert';
 
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../security/secure_secret_store.dart';
+
 /// Запись асинхронной задачи генерации (видео или изображения), которая
 /// переживает перезапуск приложения: идентификатор задачи у провайдера,
 /// адрес и ключ провайдера, модель, промпт и текущий прогресс. Хранится
@@ -99,15 +101,32 @@ class AsyncJobRecord {
   static Map<String, dynamic> _withoutBase64References(
     Map<String, dynamic> params,
   ) {
-    if (!params.containsKey('images')) return params;
-    return Map<String, dynamic>.of(params)..remove('images');
+    // L49-A: параметры записи не должны нести секреты в plain JSON.
+    const secretKeys = <String>{
+      'apiKey',
+      'api_key',
+      'authorization',
+      'access_token',
+      'token',
+      'secret',
+      'password',
+    };
+    final hasSecret = params.keys.any(
+      (k) => secretKeys.contains(k.toLowerCase()),
+    );
+    if (!params.containsKey('images') && !hasSecret) return params;
+    return Map<String, dynamic>.of(params)
+      ..remove('images')
+      ..removeWhere((k, _) => secretKeys.contains(k.toLowerCase()));
   }
 
+  /// L49-A: plain JSON без ключа: apiKey задачи хранит Keystore
+  /// (ActiveJobsStore), поле оставлено пустым для совместимости.
   Map<String, dynamic> toJson() => <String, dynamic>{
         'kind': kind,
         'jobId': jobId,
         'baseUrl': baseUrl,
-        'apiKey': apiKey,
+        'apiKey': '',
         'model': model,
         'prompt': prompt,
         'progress': progress,
@@ -120,12 +139,13 @@ class AsyncJobRecord {
     double? progress,
     bool? cancelled,
     DateTime? createdAt,
+    String? apiKey,
   }) {
     return AsyncJobRecord(
       kind: kind,
       jobId: jobId,
       baseUrl: baseUrl,
-      apiKey: apiKey,
+      apiKey: apiKey ?? this.apiKey,
       model: model,
       prompt: prompt,
       progress: progress ?? this.progress,
@@ -249,17 +269,39 @@ class ActiveJobsStore {
       // вызывающий код (save/updateProgress/remove) мутирует его
       // после чтения. const-список ронял save с
       // «Cannot add to an unmodifiable list».
-      if (raw == null || raw.isEmpty) return <AsyncJobRecord>[];
+      if (raw == null || raw.isEmpty) {
+        secureSecrets.pruneMemory('job.', const <String>{});
+        return <AsyncJobRecord>[];
+      }
       final decoded = jsonDecode(raw);
       if (decoded is! List) return <AsyncJobRecord>[];
       final out = <AsyncJobRecord>[];
       final kept = <AsyncJobRecord>[];
       final now = DateTime.now();
       var hasStale = false;
+      var hasLegacyKey = false;
+      var allLegacyVerified = true;
       for (final e in decoded) {
         if (e is! Map) continue;
         try {
-          final record = AsyncJobRecord.fromJson(Map<String, dynamic>.from(e));
+          var record = AsyncJobRecord.fromJson(Map<String, dynamic>.from(e));
+          // L49-A: ключ задачи — Keystore. Legacy plain-ключ мигрирует
+          // с проверкой; plain-список переписывается без ключей только
+          // когда все миграции подтвердились (или stale-чистка ниже).
+          final secretName = SecretNames.jobApiKey(record.jobId);
+          if (record.apiKey.trim().isNotEmpty) {
+            hasLegacyKey = true;
+            final ok = await secureSecrets.writeVerified(
+              secretName,
+              record.apiKey,
+            );
+            allLegacyVerified = allLegacyVerified && ok;
+          } else {
+            final key = await secureSecrets.read(secretName);
+            if (key != null && key.isNotEmpty) {
+              record = record.copyWith(apiKey: key);
+            }
+          }
           // A2-7-stale: комментарий у AsyncJobRecord.createdAt обещает,
           // что записи старше 24 часов выбрасываются, а не воскрешаются.
           if (now.difference(record.createdAt) > _maxAge) {
@@ -276,9 +318,17 @@ class ActiveJobsStore {
           // Битая запись пропускается.
         }
       }
+      secureSecrets.pruneMemory(
+        'job.',
+        <String>{for (final j in kept) SecretNames.jobApiKey(j.jobId)},
+      );
       if (hasStale) {
         // A2-7-stale: stale-записи удаляются из хранилища при чтении,
         // чтобы не возвращаться при следующем восстановлении.
+        await _persist(kept);
+      } else if (hasLegacyKey && allLegacyVerified) {
+        // L49-A: все legacy-ключи подтверждённо в Keystore — plain
+        // переписывается без ключей.
         await _persist(kept);
       }
       return out;
@@ -290,6 +340,32 @@ class ActiveJobsStore {
   Future<void> _persist(List<AsyncJobRecord> jobs) async {
     try {
       final p = await SharedPreferences.getInstance();
+      // L49-A: ключи — в Keystore, plain JSON — без ключей (toJson).
+      // Секреты задач, исчезнувших из списка, удаляются.
+      final previousIds = <String>{};
+      try {
+        final raw = p.getString(_key);
+        final decoded = raw == null ? null : jsonDecode(raw);
+        if (decoded is List) {
+          for (final e in decoded) {
+            if (e is Map && e['jobId'] != null) {
+              previousIds.add(e['jobId'].toString());
+            }
+          }
+        }
+      } catch (_) {}
+      final keepIds = <String>{for (final j in jobs) j.jobId};
+      for (final job in jobs) {
+        final name = SecretNames.jobApiKey(job.jobId);
+        if (job.apiKey.trim().isEmpty) {
+          await secureSecrets.delete(name);
+        } else {
+          await secureSecrets.writeVerified(name, job.apiKey);
+        }
+      }
+      for (final removedId in previousIds.difference(keepIds)) {
+        await secureSecrets.delete(SecretNames.jobApiKey(removedId));
+      }
       await p.setString(
         _key,
         jsonEncode(jobs.map((j) => j.toJson()).toList()),
