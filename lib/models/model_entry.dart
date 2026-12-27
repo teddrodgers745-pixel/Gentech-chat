@@ -13,6 +13,8 @@ class ModelEntry {
     this.contextLength,
     this.supportsStreaming = true,
     this.isFavorite = false,
+    this.connectionId = '',
+    this.providerId = '',
   });
 
   /// Полный идентификатор модели, как его вернул endpoint
@@ -30,6 +32,18 @@ class ModelEntry {
 
   /// Отмечена ли модель пользователем как избранная.
   final bool isFavorite;
+
+  /// L49-B8: подключение и провайдер записи (избранное одной
+  /// строки модели у двух провайдеров — разные записи).
+  final String connectionId;
+  final String providerId;
+
+  /// Ключ идентичности записи для дедупликации/избранного.
+  String get identityKey => <String>[
+        Uri.encodeComponent(connectionId.trim()),
+        Uri.encodeComponent(providerId.trim().toLowerCase()),
+        Uri.encodeComponent(id.trim()),
+      ].join('|');
 
   /// Короткое имя без префикса владельца: "vendor/name" -> "name".
   /// Если префикса нет, возвращается [id] целиком.
@@ -80,6 +94,8 @@ class ModelEntry {
     int? contextLength,
     bool? supportsStreaming,
     bool? isFavorite,
+    String? connectionId,
+    String? providerId,
   }) {
     return ModelEntry(
       id: id ?? this.id,
@@ -87,6 +103,8 @@ class ModelEntry {
       contextLength: contextLength ?? this.contextLength,
       supportsStreaming: supportsStreaming ?? this.supportsStreaming,
       isFavorite: isFavorite ?? this.isFavorite,
+      connectionId: connectionId ?? this.connectionId,
+      providerId: providerId ?? this.providerId,
     );
   }
 
@@ -125,6 +143,8 @@ class ModelEntry {
       contextLength: contextLength,
       supportsStreaming: supportsStreaming,
       isFavorite: isFavorite,
+      connectionId: (json['connectionId'] as String?) ?? '',
+      providerId: (json['providerId'] as String?) ?? '',
     );
   }
 
@@ -135,6 +155,8 @@ class ModelEntry {
       if (contextLength != null) 'contextLength': contextLength,
       'supportsStreaming': supportsStreaming,
       'isFavorite': isFavorite,
+      if (connectionId.isNotEmpty) 'connectionId': connectionId,
+      if (providerId.isNotEmpty) 'providerId': providerId,
     };
   }
 
@@ -159,7 +181,7 @@ class ModelEntry {
       } else {
         continue;
       }
-      if (entry.id.isEmpty || !seen.add(entry.id)) continue;
+      if (entry.id.isEmpty || !seen.add(entry.identityKey)) continue;
       result.add(entry);
     }
     return result;
@@ -177,12 +199,15 @@ class ModelEntry {
         other.displayName == displayName &&
         other.contextLength == contextLength &&
         other.supportsStreaming == supportsStreaming &&
-        other.isFavorite == isFavorite;
+        other.isFavorite == isFavorite &&
+        other.connectionId == connectionId &&
+        other.providerId == providerId;
   }
 
   @override
   int get hashCode =>
-      Object.hash(id, displayName, contextLength, supportsStreaming, isFavorite);
+      Object.hash(id, displayName, contextLength, supportsStreaming,
+          isFavorite, connectionId, providerId);
 
   @override
   String toString() => 'ModelEntry($id)';
