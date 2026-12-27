@@ -224,13 +224,18 @@ void main() {
       expect(printedTitle, contains('Связь старения'));
     });
 
-    test('возврат к HTML даёт исходник байт в байт', () async {
+    test('возврат к HTML: документ цел, экспорт изолирован (L49-B4)', () async {
       final data = await buildGeneratedFileData(
         source: source,
         requestedFormat: 'html',
       );
       expect(data.format, 'html');
-      expect(utf8.decode(data.bytes), html);
+      // L49-B4: экспортируемый HTML санитизируется и несёт CSP
+      // script-src 'none'; содержимое документа сохраняется.
+      final exported = utf8.decode(data.bytes);
+      expect(exported, contains('Связь старения'));
+      expect(exported, contains('PMC4448683'));
+      expect(exported, contains("script-src 'none'"));
     });
 
     test('ошибка печати честная, HTML не теряется', () async {
@@ -247,7 +252,7 @@ void main() {
         source: source,
         requestedFormat: 'html',
       );
-      expect(utf8.decode(back.bytes), html);
+      expect(utf8.decode(back.bytes), contains('Связь старения'));
     });
 
     test('экспорт Canvas HTML в PDF той же печатью', () async {
