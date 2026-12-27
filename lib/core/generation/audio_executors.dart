@@ -183,8 +183,12 @@ abstract final class _AudioCommon {
       final endpoint = Uri.parse('$base/generation').replace(
         queryParameters: <String, String>{'id': id},
       );
+      final request = http.Request('GET', endpoint)
+        ..followRedirects = false
+        ..headers.addAll(authHeaders(apiKey));
       final resp = await client
-          .get(endpoint, headers: authHeaders(apiKey))
+          .send(request)
+          .then(http.Response.fromStream)
           .timeout(const Duration(seconds: 30));
       if (resp.statusCode < 200 || resp.statusCode >= 300) {
         developer.log(
@@ -501,6 +505,7 @@ class AudioSpeechExecutor extends GenerationExecutor {
       // A2-1: Authorization: Bearer <ключ подключения> — без него
       // живой RouterAI отвечал 401. Префикс 'Bearer ' у ключа снимается.
       final req = http.Request('POST', Uri.parse('$base/audio/speech'))
+        ..followRedirects = false
         ..headers['Content-Type'] = 'application/json'
         ..headers.addAll(_AudioCommon.authHeaders(request.apiKey))
         ..body = jsonEncode(body);
@@ -944,6 +949,7 @@ class AudioTranscriptionExecutor extends GenerationExecutor {
           'POST',
           Uri.parse('$base/audio/transcriptions'),
         )
+          ..followRedirects = false
           ..headers['Content-Type'] = 'application/json'
           ..headers.addAll(_AudioCommon.authHeaders(request.apiKey))
           ..body = jsonEncode(body);
