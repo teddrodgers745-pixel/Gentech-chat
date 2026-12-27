@@ -11,6 +11,8 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../app_state.dart';
 import '../catalog/provider_catalog_service.dart';
 import '../errors/friendly_error.dart';
+import '../security/endpoint_policy.dart';
+import '../security/secure_secret_store.dart';
 import '../storage.dart';
 import 'polza_auth_service.dart' show PkcePair;
 
@@ -119,15 +121,42 @@ class RouterAiTokenStore {
   static const String _kAccessKey = 'routerai_secure_access_token_v1';
   static const String _kAccountKey = 'routerai_account_info_v1';
 
-  Future<void> saveTokens({required String accessToken}) =>
-      storage.setString(_kAccessKey, accessToken);
+  /// L49-A: токен — только Android Keystore. Legacy plain-ключ
+  /// удаляется; при недоступном Keystore токен живёт в памяти
+  /// процесса, а не возвращается в plain SharedPreferences.
+  Future<void> saveTokens({required String accessToken}) async {
+    await secureSecrets.writeVerified(SecretNames.routerAiToken, accessToken);
+    await storage.remove(_kAccessKey);
+  }
 
-  /// Ключ валиден только в форме sk-...: прочее содержимое стирается.
+  /// L49-A: legacy plain-токен мигрирует в Keystore с проверкой
+  /// записи и удаляется только после успеха; явный пустой legacy
+  /// (старый logout писал '') очищает и Keystore. Токен валиден
+  /// только в форме sk-...: прочее содержимое стирается.
   Future<String?> readAccessToken() async {
-    final raw = await storage.getString(_kAccessKey);
+    if (storage.containsKey(_kAccessKey)) {
+      final legacy = await storage.getString(_kAccessKey) ?? '';
+      if (legacy.isEmpty) {
+        await secureSecrets.delete(SecretNames.routerAiToken);
+        await storage.remove(_kAccessKey);
+        return null;
+      }
+      if (!legacy.startsWith('sk-')) {
+        await secureSecrets.delete(SecretNames.routerAiToken);
+        await storage.remove(_kAccessKey);
+        return null;
+      }
+      final migrated = await secureSecrets.migrateLegacy(
+        name: SecretNames.routerAiToken,
+        legacyValue: legacy,
+        deleteLegacy: () => storage.remove(_kAccessKey),
+      );
+      return migrated ?? legacy;
+    }
+    final raw = await secureSecrets.read(SecretNames.routerAiToken);
     if (raw == null || raw.isEmpty) return null;
     if (!raw.startsWith('sk-')) {
-      await storage.setString(_kAccessKey, '');
+      await secureSecrets.delete(SecretNames.routerAiToken);
       return null;
     }
     return raw;
@@ -149,7 +178,8 @@ class RouterAiTokenStore {
   }
 
   Future<void> clear() async {
-    await storage.setString(_kAccessKey, '');
+    await secureSecrets.delete(SecretNames.routerAiToken);
+    await storage.remove(_kAccessKey);
     await storage.setString(_kAccountKey, '');
   }
 }
@@ -393,13 +423,21 @@ class RouterAiAuthService extends ChangeNotifier {
     PkcePair sessionPkce,
     String sessionRedirectUri,
   ) async {
+    final expected = Uri.parse(sessionRedirectUri);
     try {
       await for (final HttpRequest request in server) {
         final uri = request.uri;
 
-        // Игнорируем запросы иконок и preflight-запросы браузера.
-        if (request.method == 'OPTIONS' || uri.path.contains('favicon')) {
-          request.response.statusCode = HttpStatus.noContent;
+        // L49-A: callback принимается только точным GET на
+        // зарегистрированный путь loopback-адреса. Всё остальное
+        // (favicon, чужие пути, DNS-rebinding с чужим Host) — 404,
+        // сессия входа при этом не расходуется.
+        final hostHeader = request.headers.host?.toLowerCase() ?? '';
+        final hostOk = hostHeader.isEmpty ||
+            hostHeader == '127.0.0.1:${expected.port}' ||
+            hostHeader == 'localhost:${expected.port}';
+        if (request.method != 'GET' || uri.path != expected.path || !hostOk) {
+          request.response.statusCode = HttpStatus.notFound;
           await request.response.close();
           continue;
         }
@@ -408,18 +446,27 @@ class RouterAiAuthService extends ChangeNotifier {
             uri.queryParameters.containsKey('error') ||
             uri.queryParameters.containsKey('key') ||
             uri.queryParameters.containsKey('api_key');
-
         if (!hasAuthParams) {
           request.response.statusCode = HttpStatus.notFound;
           await request.response.close();
           continue;
         }
 
-        // Страница успешного завершения в браузер.
-        request.response.statusCode = HttpStatus.ok;
+        // Абсолютный callback для точной проверки в handleCallbackUri:
+        // request.uri относительный (без хоста и порта).
+        final absolute = expected.replace(query: uri.query);
+        final stateOk = EndpointPolicy.constantTimeEquals(
+          uri.queryParameters['state'] ?? '',
+          sessionPkce.state,
+        );
+
+        request.response.statusCode =
+            stateOk ? HttpStatus.ok : HttpStatus.badRequest;
         request.response.headers.contentType =
             ContentType('text', 'html', charset: 'utf-8');
-        request.response.write(_callbackHtml);
+        if (stateOk) {
+          request.response.write(_callbackHtml);
+        }
         await request.response.close();
 
         // Гарантируем, что при обмене используются именно те PKCE и
@@ -427,7 +474,7 @@ class RouterAiAuthService extends ChangeNotifier {
         _pendingPkce = sessionPkce;
         _pendingRedirectUri = sessionRedirectUri;
 
-        await handleCallbackUri(uri);
+        await handleCallbackUri(absolute);
         break;
       }
     } catch (_) {
@@ -471,10 +518,45 @@ class RouterAiAuthService extends ChangeNotifier {
 ''';
 
   /// Обрабатывает редирект от провайдера.
+  ///
+  /// L49-A: callback принимается ровно один раз и только при живой
+  /// PKCE-сессии: точный redirect_uri (схема/хост/порт/путь),
+  /// обязательный непустой state, совпадающий с сессией. Пустой,
+  /// отсутствующий или неверный state, чужой callback и повторный
+  /// callback отклоняются; сессия при этом расходуется, повторный
+  /// вход — только новый PKCE-flow (S256).
   Future<bool> handleCallbackUri(Uri uri) async {
     if (_isExchanging) return false;
 
+    final pkce = _pendingPkce;
+    final redirectUri = _pendingRedirectUri;
+    if (pkce == null || redirectUri == null || redirectUri.isEmpty) {
+      // Нет активной сессии входа: callback (в т.ч. повторный) не
+      // принимается и существующую авторизацию не трогает.
+      return false;
+    }
+
+    // Одноразовость: сессия расходуется до любой асинхронной работы.
+    _pendingPkce = null;
+    _pendingRedirectUri = null;
+    _timeoutTimer?.cancel();
+
     final params = uri.queryParameters;
+    final stateOk = EndpointPolicy.constantTimeEquals(
+      params['state'] ?? '',
+      pkce.state,
+    );
+    if (!EndpointPolicy.isExactCallback(uri, redirectUri) || !stateOk) {
+      final f = FriendlyError.local(
+        'Ошибка безопасности OAuth (неверный callback или state). '
+            'Запустите вход заново.',
+        kind: FriendlyErrorKind.auth,
+        retryable: false,
+      );
+      cancelAuthFlow(error: f.userMessage, friendly: f);
+      return false;
+    }
+
     if (params.containsKey('error')) {
       final desc = params['error_description'] ?? params['error'] ?? 'Отказ';
       final f = FriendlyError.fromProviderMessage(
@@ -485,22 +567,8 @@ class RouterAiAuthService extends ChangeNotifier {
       return false;
     }
 
-    final expectedState = _pendingPkce?.state;
-    final incomingState = params['state'];
-    if (expectedState != null &&
-        incomingState != null &&
-        incomingState.isNotEmpty &&
-        incomingState != expectedState) {
-      final f = FriendlyError.local(
-        'Ошибка безопасности OAuth (несовпадение параметра state).',
-        kind: FriendlyErrorKind.auth,
-        retryable: false,
-      );
-      cancelAuthFlow(error: f.userMessage, friendly: f);
-      return false;
-    }
-
-    // Провайдер мог вернуть готовый ключ прямо в callback.
+    // Провайдер мог вернуть готовый ключ прямо в callback — только
+    // после точной проверки callback и state выше.
     final directKey = params['key'] ?? params['api_key'];
     if (directKey != null && directKey.trim().startsWith('sk-')) {
       return _finalizeLogin(accessToken: directKey.trim());
@@ -517,7 +585,11 @@ class RouterAiAuthService extends ChangeNotifier {
       return false;
     }
 
-    return _exchangeCodeForToken(code);
+    return _exchangeCodeForToken(
+      code,
+      pkce: pkce,
+      callbackUrl: redirectUri,
+    );
   }
 
   /// Обмен authorization_code + code_verifier (PKCE) на ключ RouterAI.
@@ -527,13 +599,15 @@ class RouterAiAuthService extends ChangeNotifier {
   /// L10-friendly-errors: одноразовый код обменивается РОВНО ОДИН раз.
   /// Автоматический повтор того же кода (form-urlencoded fallback) удалён:
   /// повтор входа — только новый PKCE-flow.
-  Future<bool> _exchangeCodeForToken(String code) async {
+  Future<bool> _exchangeCodeForToken(
+    String code, {
+    required PkcePair pkce,
+    required String callbackUrl,
+  }) async {
     if (_isExchanging) return false;
     _isExchanging = true;
 
-    final pkce = _pendingPkce;
-    final callbackUrl = _pendingRedirectUri ?? '';
-    final codeVerifier = pkce?.codeVerifier ?? '';
+    final codeVerifier = pkce.codeVerifier;
 
     debugPrint(
       '[RouterAiAuth] Exchanging code. callback_url: $callbackUrl, '
@@ -562,6 +636,7 @@ class RouterAiAuthService extends ChangeNotifier {
         routeraiTokenEndpoint,
         data: jsonEncode(payload),
         options: Options(
+          followRedirects: false,
           headers: const <String, String>{
             'Content-Type': 'application/json',
             'Accept': 'application/json',
@@ -674,15 +749,23 @@ class RouterAiAuthService extends ChangeNotifier {
         input.startsWith('gentech://')) {
       final uri = Uri.tryParse(input);
       if (uri != null) {
-        // Пользователь вставил полный callback URL вручную: базовый
-        // callback_url совпадает с тем, куда редиректнул сервер.
-        _pendingRedirectUri ??=
-            '${uri.scheme}://${uri.authority}${uri.path}';
+        // L49-A: redirect_uri НЕ выводится из вставленной ссылки:
+        // callback обязан точно совпасть с активной PKCE-сессией.
         return handleCallbackUri(uri);
       }
     }
     if (!input.startsWith('sk-') && _pendingPkce != null) {
-      return _exchangeCodeForToken(input);
+      // Ручной код: та же одноразовая PKCE-сессия, расходуется до обмена.
+      final pkce = _pendingPkce!;
+      final callbackUrl = _pendingRedirectUri ?? '';
+      _pendingPkce = null;
+      _pendingRedirectUri = null;
+      _timeoutTimer?.cancel();
+      return _exchangeCodeForToken(
+        input,
+        pkce: pkce,
+        callbackUrl: callbackUrl,
+      );
     }
     if (!input.startsWith('sk-')) {
       final f = FriendlyError.local(
@@ -739,7 +822,7 @@ class RouterAiAuthService extends ChangeNotifier {
     try {
       final pr = presets.active;
       if (pr == null) return;
-      if (!pr.baseUrl.trim().toLowerCase().contains('routerai.ru')) return;
+      if (!EndpointPolicy.isRouterAiUrl(pr.baseUrl)) return;
       pr.apiKey = token;
       pr.baseUrl = routeraiBaseUrl;
       await presets.upsert(pr);
@@ -869,6 +952,7 @@ class RouterAiAuthService extends ChangeNotifier {
       final res = await _dio.get<dynamic>(
         '$routeraiBaseUrl/models',
         options: Options(
+          followRedirects: false,
           headers: <String, String>{
             'Authorization': 'Bearer $token',
             'Accept': 'application/json',
@@ -888,6 +972,7 @@ class RouterAiAuthService extends ChangeNotifier {
       final res = await _dio.get<dynamic>(
         routeraiCreditsEndpoint,
         options: Options(
+          followRedirects: false,
           headers: <String, String>{
             'Authorization': 'Bearer $token',
             'Accept': 'application/json',
@@ -918,6 +1003,7 @@ class RouterAiAuthService extends ChangeNotifier {
       final res = await _dio.get<dynamic>(
         routeraiKeyEndpoint,
         options: Options(
+          followRedirects: false,
           headers: <String, String>{
             'Authorization': 'Bearer $token',
             'Accept': 'application/json',
@@ -1043,6 +1129,9 @@ class RouterAiAuthService extends ChangeNotifier {
 
   @visibleForTesting
   PkcePair? get debugPendingPkceForTest => _pendingPkce;
+
+  @visibleForTesting
+  String? get debugPendingRedirectUriForTest => _pendingRedirectUri;
 
   /// Отмена текущего ожидания авторизации.
   void cancelAuthFlow({String? error, FriendlyError? friendly}) {
