@@ -8,6 +8,7 @@ import '../app_state.dart';
 import '../core/auth/polza_auth_service.dart';
 import '../core/auth/routerai_auth_service.dart';
 import '../core/catalog/provider_catalog_service.dart';
+import '../core/models/model_identity.dart';
 
 /// Панель моделей внутри карточки подключения.
 class ConnectionModelsPanel extends StatefulWidget {
@@ -217,6 +218,18 @@ class _ConnectionModelsPanelState extends State<ConnectionModelsPanel> {
 
     setState(() => _selectionError = null);
     try {
+      // L49-B8: модель этого подключения не записывается в чужой
+      // активный пресет. Пресет того же адреса — его модель и
+      // обновляем; пресет другого провайдера снимаем, модель
+      // ляжет в системный дефолтный/настройки этого подключения.
+      final active = presets.active;
+      if (active != null &&
+          active.id != PresetStore.defaultPresetId &&
+          providerIdForBaseUrl(active.baseUrl,
+                  explicit: active.providerId) !=
+              providerIdForBaseUrl(_base)) {
+        await presets.clearActive();
+      }
       await presets.updateActivePresetModel(v);
       // L10-model-panel-cleanup-fix: выбор модели должен сохраняться
       // в ПОДКЛЮЧЕНИЕ (настройки), а не только в активный пресет.
