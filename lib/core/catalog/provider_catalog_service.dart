@@ -12,6 +12,7 @@ import '../../app_state.dart';
 import '../auth/polza_auth_service.dart';
 import '../auth/routerai_auth_service.dart';
 import '../generation/curated_parameter_catalog.dart';
+import '../security/endpoint_policy.dart';
 import '../models/model_id_normalizer.dart';
 import '../models/param_spec.dart';
 import 'catalog_entry.dart';
@@ -598,7 +599,15 @@ class ProviderCatalogService extends ChangeNotifier {
       final key = _keyOf(connection.apiKey);
       if (key.isNotEmpty) headers['Authorization'] = 'Bearer $key';
 
-      final resp = await client.get(uri, headers: headers).timeout(_timeout);
+      // L49-A: редирект не уносит Authorization ключа подключения
+      // на другой хост.
+      final request = http.Request('GET', uri)
+        ..followRedirects = false
+        ..headers.addAll(headers);
+      final resp = await client
+          .send(request)
+          .then(http.Response.fromStream)
+          .timeout(_timeout);
       if (resp.statusCode < 200 || resp.statusCode >= 300) {
         debugPrint(
           '[caps] $cid: HTTP ${resp.statusCode}, использую прежний кэш',
@@ -694,10 +703,10 @@ class ProviderCatalogService extends ChangeNotifier {
     if (decoded is! Map) return out;
     final data = decoded['data'] ?? decoded['models'];
     if (data is! List) return out;
-    final String normUrl = connection.baseUrl.toLowerCase();
-    final bool knownProvider = normUrl.contains('polza.ai') ||
-        normUrl.contains('routerai.ru') ||
-        normUrl.contains('openrouter.ai');
+    // L49-A: известный провайдер — по точному домену подключения.
+    final bool knownProvider = EndpointPolicy.isPolzaUrl(connection.baseUrl) ||
+        EndpointPolicy.isRouterAiUrl(connection.baseUrl) ||
+        EndpointPolicy.isOpenRouterUrl(connection.baseUrl);
     if (knownProvider) {
       try {
         final Map<String, dynamic> safeMap = decoded is Map<String, dynamic>
@@ -1065,10 +1074,9 @@ class ProviderCatalogService extends ChangeNotifier {
     for (final id in ids) {
       final c = _connectionForId(id);
       if (c == null) continue;
-      final u = c.baseUrl.toLowerCase();
-      if (u.contains('polza.ai') ||
-          u.contains('routerai.ru') ||
-          u.contains('openrouter.ai')) {
+      if (EndpointPolicy.isPolzaUrl(c.baseUrl) ||
+          EndpointPolicy.isRouterAiUrl(c.baseUrl) ||
+          EndpointPolicy.isOpenRouterUrl(c.baseUrl)) {
         return true;
       }
     }
