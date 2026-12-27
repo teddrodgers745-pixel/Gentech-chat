@@ -10,6 +10,7 @@ import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 
 import '../models/artifact.dart';
+import '../security/endpoint_policy.dart';
 import 'artifact_repository.dart';
 
 /// Материализация артефактов: скачивание изображения по URL из ответа
@@ -285,7 +286,46 @@ abstract final class ArtifactMaterializer {
     final own = client == null;
     final c = client ?? http.Client();
     try {
-      final resp = await c.get(u, headers: headers).timeout(_videoTimeout);
+      // L49-A: редиректы обрабатываются вручную. Секретные заголовки
+      // остаются только на том же origin; переход на другой хост
+      // (CDN провайдера) идёт уже без Authorization.
+      var currentUri = u;
+      var currentHeaders = headers ?? const <String, String>{};
+      http.Response resp;
+      var redirects = 0;
+      while (true) {
+        final request = http.Request('GET', currentUri)
+          ..followRedirects = false
+          ..headers.addAll(currentHeaders);
+        resp = await c
+            .send(request)
+            .then(http.Response.fromStream)
+            .timeout(_videoTimeout);
+        final location = resp.headers['location']?.trim() ?? '';
+        final isRedirect = resp.statusCode == 301 ||
+            resp.statusCode == 302 ||
+            resp.statusCode == 303 ||
+            resp.statusCode == 307 ||
+            resp.statusCode == 308;
+        if (!isRedirect || location.isEmpty || redirects >= 3) break;
+        final next = currentUri.resolve(location);
+        if ((next.scheme != 'http' && next.scheme != 'https') ||
+            next.host.isEmpty ||
+            next.userInfo.isNotEmpty) {
+          break;
+        }
+        if (!EndpointPolicy.sameOrigin(
+          currentUri.toString(),
+          next.toString(),
+        )) {
+          currentHeaders = <String, String>{
+            for (final e in currentHeaders.entries)
+              if (!EndpointPolicy.isSecretHeaderName(e.key)) e.key: e.value,
+          };
+        }
+        currentUri = next;
+        redirects++;
+      }
       final ct = (resp.headers['content-type'] ?? '').toLowerCase();
       // L3-routerai-video-load: статус скачивания доносится вызывающему
       // коду (стадия «загрузка файла») до любой обработки ответа.
