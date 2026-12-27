@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:web_socket_channel/io.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
+import '../../core/security/endpoint_policy.dart';
 import 'live_provider.dart';
 
 /// Live-провайдер голосового режима на собственной реализации WebSocket
@@ -96,8 +97,19 @@ class GeminiLiveProvider extends LiveProvider {
     try {
       // pingInterval держит соединение живым во время долгого размышления
       // моделей extended-thinking (иначе сервер рвёт его по таймауту, 1006).
+      // L49-A: ключ уходит только на точный хост Gemini Live API и
+      // кодируется как query-параметр (не конкатенацией в URL).
+      final endpoint = Uri.parse(_endpoint);
+      if (!EndpointPolicy.isGoogleLiveUrl(_endpoint) ||
+          endpoint.host != EndpointPolicy.googleLiveHost) {
+        throw const GeminiLiveException(
+          'Live недоступен: неверный адрес Google-подключения',
+        );
+      }
       final channel = IOWebSocketChannel.connect(
-        Uri.parse('$_endpoint?key=$key'),
+        endpoint.replace(
+          queryParameters: <String, String>{'key': key},
+        ),
         pingInterval: const Duration(seconds: 15),
       );
       _channel = channel;
