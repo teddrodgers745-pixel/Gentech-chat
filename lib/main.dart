@@ -8,6 +8,7 @@ import 'app_state.dart';
 import 'core/auth/polza_auth_service.dart';
 import 'core/auth/routerai_auth_service.dart';
 import 'core/catalog/provider_catalog_service.dart';
+import 'core/generation/active_jobs_store.dart';
 import 'core/generation/generation_capability_resolver.dart';
 import 'core/generation/reasoning_capability_resolver.dart';
 import 'core/generation/search_capability_resolver.dart';
@@ -19,6 +20,11 @@ import 'theme.dart';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await storage.init();
+  // L50: чаты и настройки входят в Android Backup, секреты — нет.
+  // До загрузки экранов вычищаем все legacy plain-секреты из файла
+  // настроек в Keystore, чтобы облачная копия их не унесла.
+  await storage.sweepLegacyPlainSecrets();
+  await ActiveJobsStore.instance.sweepLegacyPlainKeys();
   await settings.load();
   await store.load();
   await presets.load();

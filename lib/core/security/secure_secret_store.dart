@@ -10,15 +10,18 @@ import 'package:gentech_downloads/gentech_downloads.dart';
 ///  * секрет НИКОГДА не пишется в plain SharedPreferences этим слоем;
 ///  * запись считается успешной только после обратного чтения и
 ///    точного совпадения значения ([writeVerified]);
-///  * миграция legacy-значения удаляет старое plain-значение только
-///    после подтверждённой записи в Keystore ([migrateLegacy]);
+///  * миграция legacy-значения всегда удаляет старое plain-значение
+///    ([migrateLegacy]): FlutterSharedPreferences.xml теперь попадает
+///    в Android Backup (чаты и настройки восстанавливаются, L50),
+///    поэтому plain-секрет не должен оставаться в нём ни при каком
+///    исходе записи в Keystore;
 ///  * обращение к каналу ограничено таймаутом: зависший плагин не
 ///    вешает старт приложения и очередь persist настроек;
 ///  * если Keystore недоступен (не Android, тесты без канала, сбой),
 ///    значение живёт только в памяти процесса ([_memory]) — приложение
 ///    продолжает работать в текущем запуске, но секрет не утекает
-///    в plain-хранилище и не переживает перезапуск. Legacy-значение
-///    при этом НЕ удаляется: миграция повторится при следующем старте.
+///    в plain-хранилище и не переживает перезапуск: после перезапуска
+///    подключение делается заново, как после восстановления backup.
 abstract interface class SecretBackend {
   Future<String?> read(String name);
   Future<bool> write(String name, String value);
@@ -145,13 +148,15 @@ class SecureSecretStore {
   /// Миграция одного legacy-секрета из plain SharedPreferences.
   ///
   /// [legacyValue] — значение из plain-хранилища (null/'' — нет);
-  /// [deleteLegacy] — удаление plain-ключа, вызывается ТОЛЬКО после
-  /// подтверждённой записи в Keystore.
+  /// [deleteLegacy] — удаление plain-ключа. Вызывается ВСЕГДА (L50):
+  /// файл настроек входит в Android Backup, и plain-секрет не должен
+  /// уехать в облачную копию, даже если запись в Keystore не
+  /// подтвердилась.
   ///
   /// Возвращает действующее значение: legacy (если было — оно источник
   /// миграции и побеждает ранее записанное), иначе значение Keystore,
-  /// иначе null. Если Keystore недоступен, legacy возвращается как
-  /// есть и НЕ удаляется — миграция повторится при следующем старте.
+  /// иначе null. Если Keystore недоступен, значение остаётся только
+  /// в памяти процесса до перезапуска.
   Future<String?> migrateLegacy({
     required String name,
     required String? legacyValue,
@@ -161,14 +166,13 @@ class SecureSecretStore {
     if (legacy.isEmpty) {
       return read(name);
     }
-    final verified = await writeVerified(name, legacy);
-    if (verified) {
-      try {
-        await deleteLegacy();
-      } catch (_) {
-        // Plain-значение осталось: при следующем старте миграция
-        // повторится идемпотентно (то же значение перезапишется).
-      }
+    await writeVerified(name, legacy);
+    try {
+      await deleteLegacy();
+    } catch (_) {
+      // Удаление plain-значения не удалось: значение уже в Keystore
+      // или памяти процесса; при следующем старте миграция
+      // повторится идемпотентно (то же значение перезапишется).
     }
     return legacy;
   }

@@ -261,6 +261,44 @@ class ActiveJobsStore {
   Future<List<AsyncJobRecord>> loadAll() =>
       _synchronized(() => _readAll(includeStale: true));
 
+  /// L50: стартовый проход по legacy plain-ключам задач.
+  ///
+  /// Файл настроек входит в Android Backup, поэтому plain-ключ
+  /// задачи не должен оставаться в нём до первого [loadAll] экрана
+  /// чата. В отличие от [loadAll], stale-записи здесь НЕ выбрасываются
+  /// и не «расходуются»: сырой JSON переписывается на месте с пустым
+  /// apiKey, остальные поля записей сохраняются как были, а ключи
+  /// мигрируют в Keystore (или память процесса).
+  Future<void> sweepLegacyPlainKeys() => _synchronized(() async {
+        try {
+          final p = await SharedPreferences.getInstance();
+          final raw = p.getString(_key);
+          if (raw == null || raw.isEmpty) return;
+          final decoded = jsonDecode(raw);
+          if (decoded is! List) return;
+          var changed = false;
+          for (final e in decoded) {
+            if (e is! Map) continue;
+            final key = (e['apiKey'] as String?) ?? '';
+            if (key.trim().isEmpty) continue;
+            final jobId = (e['jobId'] as String?) ?? '';
+            if (jobId.isNotEmpty) {
+              await secureSecrets.writeVerified(
+                SecretNames.jobApiKey(jobId),
+                key,
+              );
+            }
+            e['apiKey'] = '';
+            changed = true;
+          }
+          if (changed) {
+            await p.setString(_key, jsonEncode(decoded));
+          }
+        } catch (_) {
+          // Хранилище недоступно — проход повторится при loadAll.
+        }
+      });
+
   Future<List<AsyncJobRecord>> _readAll({bool includeStale = false}) async {
     try {
       final p = await SharedPreferences.getInstance();
@@ -280,22 +318,20 @@ class ActiveJobsStore {
       final now = DateTime.now();
       var hasStale = false;
       var hasLegacyKey = false;
-      var allLegacyVerified = true;
       for (final e in decoded) {
         if (e is! Map) continue;
         try {
           var record = AsyncJobRecord.fromJson(Map<String, dynamic>.from(e));
-          // L49-A: ключ задачи — Keystore. Legacy plain-ключ мигрирует
-          // с проверкой; plain-список переписывается без ключей только
-          // когда все миграции подтвердились (или stale-чистка ниже).
+          // L49-A/L50: ключ задачи — Keystore. Legacy plain-ключ
+          // мигрирует, а plain-список переписывается без ключей
+          // всегда: файл настроек входит в Android Backup.
           final secretName = SecretNames.jobApiKey(record.jobId);
           if (record.apiKey.trim().isNotEmpty) {
             hasLegacyKey = true;
-            final ok = await secureSecrets.writeVerified(
+            await secureSecrets.writeVerified(
               secretName,
               record.apiKey,
             );
-            allLegacyVerified = allLegacyVerified && ok;
           } else {
             final key = await secureSecrets.read(secretName);
             if (key != null && key.isNotEmpty) {
@@ -326,9 +362,8 @@ class ActiveJobsStore {
         // A2-7-stale: stale-записи удаляются из хранилища при чтении,
         // чтобы не возвращаться при следующем восстановлении.
         await _persist(kept);
-      } else if (hasLegacyKey && allLegacyVerified) {
-        // L49-A: все legacy-ключи подтверждённо в Keystore — plain
-        // переписывается без ключей.
+      } else if (hasLegacyKey) {
+        // L50: plain переписывается без ключей всегда.
         await _persist(kept);
       }
       return out;

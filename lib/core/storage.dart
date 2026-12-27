@@ -17,11 +17,13 @@ import 'security/secure_secret_store.dart';
 /// инструментов, секретные заголовки инструментов и токены MCP
 /// хранятся в Android Keystore ([SecureSecretStore]); в plain JSON
 /// остаются только несекретные поля (toJson моделей вырезает секреты).
-/// Legacy plain-секреты старых версий мигрируют при первом чтении:
-/// запись в Keystore проверяется обратным чтением, и только после
-/// успеха plain-список переписывается без секретов. Если Keystore
-/// недоступен, plain-список не трогается (миграция повторится при
-/// следующем старте), а значения доступны в памяти процесса.
+/// Legacy plain-секреты старых версий мигрируют при первом чтении
+/// и при стартовом проходе [sweepLegacyPlainSecrets]. L50: файл
+/// настроек входит в Android Backup (чаты и настройки
+/// восстанавливаются на новом устройстве), поэтому plain-список
+/// переписывается без секретов ВСЕГДА, даже если запись в Keystore
+/// не подтвердилась: значение тогда живёт только в памяти процесса,
+/// а в облачную копию секрет не попадает.
 class Storage {
   SharedPreferences? _prefs;
 
@@ -73,8 +75,8 @@ class Storage {
       final map = jsonDecode(s) as Map<String, dynamic>;
       final provider = Provider.fromJson(map);
       if (provider.apiKey.trim().isNotEmpty) {
-        // Legacy plain-ключ: миграция с проверкой, plain чистится
-        // только после подтверждённой записи в Keystore.
+        // Legacy plain-ключ: миграция в Keystore, plain чистится
+        // всегда (L50: файл настроек входит в Android Backup).
         final migrated = await secureSecrets.migrateLegacy(
           name: SecretNames.providerApiKey,
           legacyValue: provider.apiKey,
@@ -135,14 +137,11 @@ class Storage {
           .map((e) => Preset.fromJson(Map<String, dynamic>.from(e as Map)))
           .toList();
       var hasLegacy = false;
-      var allVerified = true;
       for (final preset in presets) {
         final name = SecretNames.presetApiKey(preset.id);
         if (preset.apiKey.trim().isNotEmpty) {
           hasLegacy = true;
-          final ok =
-              await secureSecrets.writeVerified(name, preset.apiKey);
-          allVerified = allVerified && ok;
+          await secureSecrets.writeVerified(name, preset.apiKey);
         } else {
           preset.apiKey = await secureSecrets.read(name) ?? '';
         }
@@ -151,9 +150,9 @@ class Storage {
         'preset.',
         <String>{for (final p in presets) SecretNames.presetApiKey(p.id)},
       );
-      if (hasLegacy && allVerified) {
-        // Все legacy-ключи подтверждённо в Keystore: plain-список
-        // переписывается без секретов (toJson их вырезает).
+      if (hasLegacy) {
+        // L50: plain-список переписывается без секретов всегда
+        // (toJson их вырезает), чтобы backup не унёс legacy-ключи.
         await _writePlainPresets(presets);
       }
       return presets;
@@ -249,17 +248,15 @@ class Storage {
           .map((e) => Tool.fromJson(Map<String, dynamic>.from(e as Map)))
           .toList();
       var hasLegacy = false;
-      var allVerified = true;
       for (final tool in tools) {
         final name = SecretNames.toolSecrets(tool.id);
         if (tool.hasSecrets) {
           // Legacy: ключ/секретные заголовки ещё в plain JSON.
           hasLegacy = true;
-          final ok = await secureSecrets.writeVerified(
+          await secureSecrets.writeVerified(
             name,
             _toolSecretBundle(tool),
           );
-          allVerified = allVerified && ok;
         } else {
           final bundle = await secureSecrets.read(name);
           if (bundle != null && bundle.isNotEmpty) {
@@ -271,7 +268,7 @@ class Storage {
         'tool.',
         <String>{for (final t in tools) SecretNames.toolSecrets(t.id)},
       );
-      if (hasLegacy && allVerified) {
+      if (hasLegacy) {
         await _writePlainTools(tools);
       }
       return tools;
@@ -389,14 +386,11 @@ class Storage {
           .map((e) => McpServer.fromJson(Map<String, dynamic>.from(e as Map)))
           .toList();
       var hasLegacy = false;
-      var allVerified = true;
       for (final server in servers) {
         final name = SecretNames.mcpToken(server.id);
         if (server.token.trim().isNotEmpty) {
           hasLegacy = true;
-          final ok =
-              await secureSecrets.writeVerified(name, server.token);
-          allVerified = allVerified && ok;
+          await secureSecrets.writeVerified(name, server.token);
         } else {
           server.token = await secureSecrets.read(name) ?? '';
         }
@@ -405,7 +399,7 @@ class Storage {
         'mcp.',
         <String>{for (final m in servers) SecretNames.mcpToken(m.id)},
       );
-      if (hasLegacy && allVerified) {
+      if (hasLegacy) {
         await _writePlainMcpServers(servers);
       }
       return servers;
@@ -445,6 +439,20 @@ class Storage {
     } catch (_) {
       return false;
     }
+  }
+  /// L50: стартовый проход по всем legacy plain-секретам коллекций.
+  ///
+  /// FlutterSharedPreferences.xml входит в Android Backup, поэтому
+  /// ни одного plain-секрета в нём остаться не должно, даже если
+  /// пользователь ещё не открывал экран инструментов/MCP/provider:
+  /// чтения ниже мигрируют секреты в Keystore и переписывают plain
+  /// JSON без них. Идемпотентно; ошибки отдельных коллекций не
+  /// роняют старт (геттеры сами терпимы к сбоям).
+  Future<void> sweepLegacyPlainSecrets() async {
+    await getProvider();
+    await getPresets();
+    await getTools();
+    await getMcpServers();
   }
 }
 

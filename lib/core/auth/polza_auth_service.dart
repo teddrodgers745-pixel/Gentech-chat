@@ -159,8 +159,8 @@ class SecureTokenStore {
     await storage.remove(_kAccessKey);
   }
 
-  /// L49-A: legacy plain-токен мигрирует в Keystore с проверкой
-  /// записи и удаляется только после успеха; явный пустой legacy
+  /// L49-A: legacy plain-токен мигрирует в Keystore и plain-копия
+  /// удаляется всегда (L50: файл настроек входит в Android Backup); явный пустой legacy
   /// (старый logout писал '') очищает и Keystore. Токен валиден
   /// только в форме pza_...: прочее содержимое стирается.
   Future<String?> readAccessToken() async {

@@ -176,5 +176,69 @@ class PatchApplicationIdTest(unittest.TestCase):
                 setattr(android_patch, name, fn)
 
 
+class PatchBackupRulesTest(unittest.TestCase):
+    """L50: chats/settings restore from backup, secrets do not."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.main_dir = (
+            self.root / "android" / "app" / "src" / "main"
+        )
+        self.main_dir.mkdir(parents=True)
+        (self.main_dir / "AndroidManifest.xml").write_text(
+            '<manifest><application android:label="x">'
+            "</application></manifest>",
+            encoding="utf-8",
+        )
+        self.saved_root = android_patch.ROOT
+        android_patch.ROOT = self.root
+
+    def tearDown(self):
+        android_patch.ROOT = self.saved_root
+        self.tmp.cleanup()
+
+    def test_secrets_excluded_chats_and_settings_included(self):
+        android_patch.patch_backup_rules()
+        res_xml = self.main_dir / "res" / "xml"
+        backup = (res_xml / "backup_rules.xml").read_text(
+            encoding="utf-8"
+        )
+        extraction = (
+            res_xml / "data_extraction_rules.xml"
+        ).read_text(encoding="utf-8")
+        manifest = (self.main_dir / "AndroidManifest.xml").read_text(
+            encoding="utf-8"
+        )
+        for rules in (backup, extraction):
+            self.assertIn("gentech_secure_secrets.xml", rules)
+            # Chats/settings must restore: the whole prefs file is
+            # NOT excluded any more (Tedd, 2026-12-27).
+            self.assertNotIn("FlutterSharedPreferences.xml", rules)
+        # Cloud backup and device transfer both exclude secrets.
+        self.assertEqual(
+            extraction.count("gentech_secure_secrets.xml"), 2
+        )
+        self.assertIn('android:allowBackup="true"', manifest)
+        self.assertIn(
+            'android:fullBackupContent="@xml/backup_rules"', manifest
+        )
+        self.assertIn(
+            'android:dataExtractionRules="@xml/data_extraction_rules"',
+            manifest,
+        )
+
+    def test_backup_rules_idempotent(self):
+        android_patch.patch_backup_rules()
+        android_patch.patch_backup_rules()
+        manifest = (self.main_dir / "AndroidManifest.xml").read_text(
+            encoding="utf-8"
+        )
+        self.assertEqual(manifest.count("android:allowBackup"), 1)
+        self.assertEqual(
+            manifest.count("android:dataExtractionRules"), 1
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

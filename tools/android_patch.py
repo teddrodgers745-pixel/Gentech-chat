@@ -21,11 +21,15 @@ Runs in CI after `flutter create`. Performs:
      FOREGROUND_SERVICE, FOREGROUND_SERVICE_DATA_SYNC and
      POST_NOTIFICATIONS plus the dataSync service declaration, so a
      generation survives the app being backgrounded;
-  7. Android Backup / device-transfer rules (L49-A): the secure
-     secrets file (Keystore ciphertext) and the plain
-     FlutterSharedPreferences file are excluded from cloud backup
-     and device-to-device transfer, so no secret (or legacy plain
-     secret from an old version) ever leaves the device in a backup;
+  7. Android Backup / device-transfer rules (L49-A, revised L50):
+     only the secure secrets file (Keystore ciphertext) is excluded
+     from cloud backup and device-to-device transfer. Chats and
+     settings in FlutterSharedPreferences.xml DO back up and restore
+     on a new device (Tedd's decision 2026-12-27); they carry no
+     secrets because the app migrates every legacy plain secret to
+     the Keystore and scrubs the plain copy at startup, before any
+     backup of the updated app can include it. Connections must be
+     made again after a restore;
   8. native ABIs limited to arm64-v8a + armeabi-v7a (Tedd's final
      decision 2026-12-24: keep 32-bit devices, drop x86_64
      emulators/Chromebooks; universal APK with OCR was 175.8 MB).
@@ -460,20 +464,26 @@ def patch_abi_packaging() -> None:
 
 
 
-# L49-A: backup / data-extraction rules. Secrets live encrypted with
-# an Android Keystore key (gentech_secure_secrets.xml holds only
+# L49-A / L50: backup / data-extraction rules. Secrets live encrypted
+# with an Android Keystore key (gentech_secure_secrets.xml holds only
 # ciphertext); the key never leaves the device, and the ciphertext
-# must not either. FlutterSharedPreferences.xml is excluded whole:
-# it held plain secrets in old versions and still holds chat history
-# and settings -- a restored backup must not resurrect a legacy plain
-# secret or move private chats to another device silently. Trade-off
-# (deliberate): app data is not restored from cloud backup / transfer.
+# must not either, so that one file is excluded everywhere.
+# FlutterSharedPreferences.xml (chats, settings, documents) is NOT
+# excluded: Tedd decided 2026-12-27 that chats and settings restore
+# from cloud backup / transfer to a new phone, while keys and OAuth
+# tokens do not and connections are made again after a restore.
+# That is safe only because no plain secret remains in that file:
+# at startup the app eagerly migrates every legacy plain secret
+# (settings, presets, provider, tools, MCP, active jobs, OAuth
+# tokens) into the Keystore and scrubs the plain copy even if the
+# Keystore write cannot be verified (the value then lives only in
+# process memory). Android rules exclude whole files, not keys, so
+# this scrub is what keeps secrets out of the backup.
 BACKUP_RULES_XML = """<?xml version="1.0" encoding="utf-8"?>
 <!-- Patched by tools/android_patch.py (L49-A): secrets never leave
      the device in a backup. -->
 <full-backup-content>
     <exclude domain="sharedpref" path="gentech_secure_secrets.xml"/>
-    <exclude domain="sharedpref" path="FlutterSharedPreferences.xml"/>
 </full-backup-content>
 """
 
@@ -483,11 +493,9 @@ DATA_EXTRACTION_RULES_XML = """<?xml version="1.0" encoding="utf-8"?>
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="sharedpref" path="gentech_secure_secrets.xml"/>
-        <exclude domain="sharedpref" path="FlutterSharedPreferences.xml"/>
     </cloud-backup>
     <device-transfer>
         <exclude domain="sharedpref" path="gentech_secure_secrets.xml"/>
-        <exclude domain="sharedpref" path="FlutterSharedPreferences.xml"/>
     </device-transfer>
 </data-extraction-rules>
 """
@@ -531,8 +539,8 @@ def patch_backup_rules() -> None:
     text = text[: match.end()] + attrs + text[match.end() :]
     manifest.write_text(text, encoding="utf-8")
     print(
-        "android_patch: backup rules wired (secure secrets + "
-        "FlutterSharedPreferences excluded from backup/transfer)"
+        "android_patch: backup rules wired (secure secrets excluded "
+        "from backup/transfer; chats/settings restore)"
     )
 
 

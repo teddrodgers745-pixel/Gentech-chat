@@ -652,8 +652,9 @@ class AppSettings extends ChangeNotifier {
     return model.trim();
   }
 
-  /// L49-A: чтение секрета настроек. Legacy plain-значение мигрирует
-  /// в Keystore с проверкой и удаляется только после успеха; явный
+  /// L49-A/L50: чтение секрета настроек. Legacy plain-значение
+  /// мигрирует в Keystore и удаляется всегда (файл настроек входит
+  /// в Android Backup); явный
   /// пустой legacy-ключ (старая версия писала '') означает «ключа
   /// нет» и очищает Keystore; отсутствие legacy-ключа — читаем
   /// Keystore.
@@ -766,10 +767,11 @@ class AppSettings extends ChangeNotifier {
     return run;
   }
 
-  /// L49-A: секрет настроек — только Keystore. Legacy plain-ключ
-  /// удаляется после подтверждённой записи либо при явной очистке;
-  /// при недоступном Keystore plain-значение не создаётся заново
-  /// (секрет живёт в памяти процесса до следующего запуска).
+  /// L49-A/L50: секрет настроек — только Keystore. Legacy plain-ключ
+  /// удаляется всегда: файл настроек входит в Android Backup, и
+  /// plain-секрет не должен уехать в облачную копию. При недоступном
+  /// Keystore секрет живёт в памяти процесса до следующего запуска,
+  /// дальше подключение делается заново.
   Future<void> _persistSecret(
     SharedPreferences p,
     String legacyKey,
@@ -781,17 +783,8 @@ class AppSettings extends ChangeNotifier {
       await p.remove(legacyKey);
       return;
     }
-    final verified = await secureSecrets.writeVerified(secretName, value);
-    if (verified) {
-      await p.remove(legacyKey);
-    } else if (p.getString(legacyKey) != value) {
-      // Keystore недоступен, а legacy хранит ДРУГОЕ (старое) значение:
-      // plain-секрет удаляется, чтобы старое значение не воскресло
-      // при следующем старте; новое живёт в памяти процесса.
-      // Совпадающее legacy-значение сохраняется для повторной
-      // миграции при следующем старте.
-      await p.remove(legacyKey);
-    }
+    await secureSecrets.writeVerified(secretName, value);
+    await p.remove(legacyKey);
   }
 
   Future<void> _persistNow() async {

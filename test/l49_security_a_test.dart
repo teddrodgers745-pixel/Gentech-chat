@@ -260,15 +260,19 @@ void main() {
       expect(p.containsKey('customSearchApiKey'), isFalse);
     });
 
-    test('settings: Keystore недоступен — legacy не удаляется', () async {
+    test('settings: Keystore недоступен — plain всё равно очищается',
+        () async {
+      // L50: файл настроек входит в Android Backup, поэтому
+      // plain-секрет не остаётся в нём даже без подтверждения
+      // Keystore; значение живёт в памяти процесса.
       await _reset(
         prefs: <String, Object>{'apiKey': 'legacy-main-key'},
         backend: _FailingBackend(),
       );
       expect(settings.apiKey, 'legacy-main-key');
       final p = await SharedPreferences.getInstance();
-      expect(p.getString('apiKey'), 'legacy-main-key',
-          reason: 'миграция повторится при следующем старте');
+      expect(p.containsKey('apiKey'), isFalse,
+          reason: 'backup не должен унести plain-ключ');
     });
 
     test('пресеты: ключ в Keystore, plain JSON без ключа', () async {
@@ -375,12 +379,143 @@ void main() {
       );
     });
 
-    test('Android Backup исключает секретные файлы', () {
+    test('Android Backup: секреты исключены, чаты/настройки — нет', () {
+      // L50 (решение Tedd 2026-12-27): чаты и настройки
+      // восстанавливаются из облачной копии, ключи и токены — нет.
       final patch = File('tools/android_patch.py').readAsStringSync();
-      expect(patch, contains('gentech_secure_secrets.xml'));
-      expect(patch, contains('FlutterSharedPreferences.xml'));
+      expect(
+        patch,
+        contains(
+            '<exclude domain="sharedpref" path="gentech_secure_secrets.xml"/>'),
+      );
+      expect(
+        patch,
+        isNot(contains(
+            '<exclude domain="sharedpref" path="FlutterSharedPreferences.xml"/>')),
+        reason: 'FlutterSharedPreferences.xml должен попадать в backup',
+      );
       expect(patch, contains('dataExtractionRules'));
       expect(patch, contains('fullBackupContent'));
+      expect(patch, contains('<cloud-backup>'));
+      expect(patch, contains('<device-transfer>'));
+    });
+
+    test('стартовый проход вычищает все legacy plain-секреты', () async {
+      await _reset(prefs: <String, Object>{
+        'chats': jsonEncode(<Map<String, dynamic>>[
+          <String, dynamic>{
+            'id': 'c1',
+            'title': 'Важный чат',
+            'messages': <dynamic>[],
+          },
+        ]),
+        'tools': jsonEncode(<Map<String, dynamic>>[
+          <String, dynamic>{
+            'id': 't1',
+            'name': 'Search',
+            'type': 'model',
+            'baseUrl': 'https://search.example.com/v1',
+            'apiKey': 'legacy-tool-secret',
+            'modelId': 'search-model',
+            'headers': <String, String>{
+              'Authorization': 'Bearer legacy-header-secret',
+            },
+          },
+        ]),
+        'mcp_servers': jsonEncode(<Map<String, dynamic>>[
+          <String, dynamic>{
+            'id': 'm1',
+            'name': 'MCP',
+            'url': 'https://mcp.example.com',
+            'token': 'legacy-mcp-secret',
+          },
+        ]),
+        'provider': jsonEncode(<String, dynamic>{
+          'id': 'pr1',
+          'name': 'P',
+          'baseUrl': 'https://example.com/v1',
+          'apiKey': 'legacy-provider-secret',
+        }),
+        'active_async_jobs': jsonEncode(<Map<String, dynamic>>[
+          <String, dynamic>{
+            'kind': 'video',
+            'jobId': 'job-legacy',
+            'baseUrl': 'https://routerai.ru/api/v1',
+            'apiKey': 'legacy-job-secret',
+            'model': 'm',
+            'prompt': 'p',
+            'progress': 10,
+            'createdAt': DateTime.now().toIso8601String(),
+            'parameters': <String, dynamic>{},
+            'cancelled': false,
+          },
+        ]),
+      });
+      await storage.sweepLegacyPlainSecrets();
+      await ActiveJobsStore.instance.sweepLegacyPlainKeys();
+
+      final p = await SharedPreferences.getInstance();
+      final plain = <String>[
+        p.getString('tools') ?? '',
+        p.getString('mcp_servers') ?? '',
+        p.getString('provider') ?? '',
+        p.getString('active_async_jobs') ?? '',
+      ].join('\n');
+      expect(plain, isNot(contains('legacy-tool-secret')));
+      expect(plain, isNot(contains('legacy-header-secret')));
+      expect(plain, isNot(contains('legacy-mcp-secret')));
+      expect(plain, isNot(contains('legacy-provider-secret')));
+      expect(plain, isNot(contains('legacy-job-secret')));
+      // Чаты проход не трогает: они и должны восстанавливаться.
+      expect(p.getString('chats'), contains('Важный чат'));
+      // Секреты не потеряны: они в Keystore-бэкенде.
+      expect(_backend.values[SecretNames.mcpToken('m1')],
+          'legacy-mcp-secret');
+      expect(_backend.values[SecretNames.providerApiKey],
+          'legacy-provider-secret');
+      expect(_backend.values[SecretNames.jobApiKey('job-legacy')],
+          'legacy-job-secret');
+      expect((await storage.getTools()).single.apiKey,
+          'legacy-tool-secret');
+    });
+
+    test('восстановление без ключей: чаты на месте, вход нужен заново',
+        () async {
+      // Состояние нового телефона после restore: чаты и настройки
+      // пришли из backup, ключей/токенов нет (Keystore пуст).
+      await _reset(prefs: <String, Object>{
+        'apiKey': '',
+        'baseUrl': 'https://polza.ai/api/v1',
+        'model': 'some-model',
+        'chats': jsonEncode(<Map<String, dynamic>>[
+          <String, dynamic>{
+            'id': 'c1',
+            'title': 'Восстановленный чат',
+            'messages': <dynamic>[],
+          },
+        ]),
+        'presets': jsonEncode(<Map<String, dynamic>>[
+          <String, dynamic>{
+            'id': 'p1',
+            'name': 'P1',
+            'baseUrl': 'https://polza.ai/api/v1',
+            'apiKey': '',
+            'model': 'some-model',
+          },
+        ]),
+        'polza_account_info_v1': jsonEncode(<String, dynamic>{
+          'email': 'user@example.com',
+        }),
+      });
+      final chats = await storage.getChats();
+      expect(chats.single.title, 'Восстановленный чат');
+      expect(settings.apiKey, isEmpty);
+      expect(presets.items.single.apiKey, isEmpty);
+      await polzaAuth.load();
+      await routerAiAuth.load();
+      expect(polzaAuth.isAuthenticated, isFalse,
+          reason: 'подключение делается заново существующим экраном');
+      expect(routerAiAuth.isAuthenticated, isFalse);
     });
   });
 
