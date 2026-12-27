@@ -567,7 +567,7 @@ val gentechVerifyReleaseApk = tasks.register("verifyGentechReleaseApk") {
             return out
         }
         val badging = run(tool("aapt2").absolutePath, "dump", "badging", apk.absolutePath)
-        val pkg = Regex("package: name='([^']+)' versionCode='(\\d+)'")
+        val pkg = Regex("package: name='([^']+)' versionCode='(\\\\d+)'")
             .find(badging) ?: error("L49 verify: cannot parse aapt2 badging")
         if (pkg.groupValues[1] != "app.gentech.gentech_chat") {
             error("L49 verify: applicationId ${pkg.groupValues[1]} != app.gentech.gentech_chat")
