@@ -31,9 +31,11 @@ late HttpServer _server;
 late _RequestHandler _handler;
 final List<_CapturedRequest> _requests = <_CapturedRequest>[];
 
-/// Локальный адрес, который одновременно классифицируется ChatService как
-/// RouterAI (строка содержит routerai.ru) и реально указывает на loopback —
-/// поэтому проверяется именно RouterAI-форма запроса.
+/// Локальный loopback-адрес для e2e. Heal L49: провайдер
+/// определяется точным хостом, путь с routerai.ru RouterAI не
+/// делает — loopback это custom-эндпоинт, и effort уходит ему
+/// плоским reasoning_effort. Объектная форма RouterAI проверяется
+/// reasoningPayloadForTest по настоящему адресу routerai.ru.
 String _routerAiBase() => 'http://127.0.0.1:${_server.port}/routerai.ru';
 
 Future<void> _replyJson(HttpRequest request, Map<String, dynamic> json) async {
@@ -118,9 +120,21 @@ void main() {
     expect(_requests, hasLength(1));
     expect(_requests.single.authorization, 'Bearer router-key-123');
     expect(_requests.single.body['model'], 'deepseek/deepseek-v4-flash');
-    expect(_requests.single.body['reasoning'], <String, dynamic>{
-      'effort': 'high',
-    });
+    // Loopback — custom-эндпоинт: effort плоским полем, без
+    // маскировки под RouterAI по подстроке пути.
+    expect(_requests.single.body['reasoning_effort'], 'high');
+    expect(_requests.single.body.containsKey('reasoning'), isFalse);
+    // Настоящий RouterAI получает объектную форму.
+    expect(
+      ChatService.reasoningPayloadForTest(
+        baseUrl: 'https://routerai.ru/api/v1',
+        model: 'deepseek/deepseek-v4-flash',
+        reasoningEffort: 'high',
+      ),
+      <String, dynamic>{
+        'reasoning': <String, dynamic>{'effort': 'high'},
+      },
+    );
 
     // low из каталога не подменяется другим уровнем.
     expect(
@@ -134,7 +148,7 @@ void main() {
     );
     expect(
       ChatService.reasoningPayloadForTest(
-        baseUrl: _routerAiBase(),
+        baseUrl: 'https://routerai.ru/api/v1',
         model: 'deepseek/deepseek-v4-flash',
         reasoningEffort: 'low',
       ),
@@ -155,7 +169,7 @@ void main() {
     );
     expect(
       ChatService.reasoningPayloadForTest(
-        baseUrl: _routerAiBase(),
+        baseUrl: 'https://routerai.ru/api/v1',
         model: 'deepseek/deepseek-v4-flash',
         reasoningEffort: 'none',
       ),
@@ -376,7 +390,7 @@ void main() {
     expect(_requests.single.body.containsKey('reasoning_effort'), isFalse);
     expect(
       ChatService.reasoningPayloadForTest(
-        baseUrl: _routerAiBase(),
+        baseUrl: 'https://routerai.ru/api/v1',
         model: 'deepseek/deepseek-v4-flash',
         reasoningEffort: null,
       ),
