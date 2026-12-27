@@ -28,6 +28,7 @@ import 'package:gentech_chat/core/generation/user_param_override_store.dart';
 import 'package:gentech_chat/core/models/learned_reasoning.dart';
 import 'package:gentech_chat/core/models/model_identity.dart';
 import 'package:gentech_chat/core/models/param_spec.dart';
+import 'package:gentech_chat/core/security/secure_secret_store.dart';
 import 'package:gentech_chat/features/canvas/canvas_document.dart';
 import 'package:gentech_chat/features/canvas/canvas_screen.dart';
 import 'package:gentech_chat/features/canvas/canvas_store.dart';
@@ -52,6 +53,29 @@ class _FakeBackend implements CanvasStorageBackend {
   @override
   Future<void> write(String key, String value) async {
     data[key] = value;
+  }
+}
+
+/// Heal L49: Keystore-канал без мока в FakeAsync-зоне testWidgets
+/// никогда не отвечает — presets.upsert/settings.load висли до
+/// 10-минутного таймаута теста (быстрый доступ). Секреты тестов —
+/// в памяти, как в l49_security_a_test.
+class _MemorySecretBackend implements SecretBackend {
+  final Map<String, String> values = <String, String>{};
+
+  @override
+  Future<String?> read(String name) async => values[name];
+
+  @override
+  Future<bool> write(String name, String value) async {
+    values[name] = value;
+    return true;
+  }
+
+  @override
+  Future<bool> delete(String name) async {
+    values.remove(name);
+    return true;
   }
 }
 
@@ -154,6 +178,11 @@ Future<void> _seedTwoPresets() async {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   GoogleFonts.config.allowRuntimeFetching = false;
+
+  setUp(() {
+    secureSecrets.debugSetBackend(_MemorySecretBackend());
+    secureSecrets.debugClearMemory();
+  });
 
   group('L49-B4: HTML не выполняет код модели', () {
     test('изоляция: скрипты, обработчики, сеть и file/content вырезаны',
@@ -380,10 +409,21 @@ void main() {
         metas: metas,
       );
       await _pumpUntilFound(tester, find.text('Обновить'));
+      // Heal L49: текст SnackBar находится ещё в анимации входа
+      // (центр ниже экрана, tap мимо — CI #1056). Ждём конец
+      // анимации, а не тапаем по невидимой кнопке.
+      await tester.pump(const Duration(milliseconds: 600));
       expect(find.textContaining('файл устарел'), findsOneWidget);
       expect(printed, isEmpty,
           reason: 'устаревший файл сам не пересобирается молча');
       await tester.tap(find.text('Обновить'));
+      // Страница устаревшего PDF уже на экране: ждать надо саму
+      // пересборку (реальный IO), а не появление страницы.
+      for (var i = 0; i < 60 && (printed.isEmpty || metas.isEmpty); i++) {
+        await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 50)));
+        await tester.pump();
+      }
       await _pumpUntilFound(
           tester, find.byKey(const ValueKey('file_viewer_pdf_page_0')));
       expect(printed, hasLength(1));
@@ -447,6 +487,71 @@ void main() {
             identity: _routerIdentity),
         isNull,
       );
+    });
+
+    test('legacy override мигрирует первому подключению и не '
+        'достаётся второму', () async {
+      final params = UserParamOverrideStore();
+      // Запись до L49: по одной строке модели, без провайдера.
+      await params.save(
+        'vendor/model-x',
+        ModelParameters(aspectRatios: const <String>['9:16']),
+      );
+      expect(
+        (await params.loadForModel('vendor/model-x',
+                identity: _polzaIdentity))
+            ?.aspectRatios,
+        <String>['9:16'],
+        reason: 'настройки не теряются при обновлении',
+      );
+      expect(
+        await params.loadForModel('vendor/model-x',
+            identity: _routerIdentity),
+        isNull,
+        reason: 'legacy-запись захвачена первым подключением',
+      );
+      // Сброс scoped удаляет и legacy: воскреснуть нечему.
+      await params.save(
+        'vendor/model-y',
+        ModelParameters(aspectRatios: const <String>['1:1']),
+      );
+      await params.clear('vendor/model-y', identity: _routerIdentity);
+      expect(
+        await params.loadForModel('vendor/model-y',
+            identity: _polzaIdentity),
+        isNull,
+      );
+
+      final types = ModelTypeOverrideStore.instance;
+      await types.save('vendor/model-x', ModelTypes.video);
+      expect(
+        await types.loadOverride('vendor/model-x',
+            identity: _routerIdentity),
+        ModelTypes.video,
+      );
+      expect(
+        await types.loadOverride('vendor/model-x',
+            identity: _polzaIdentity),
+        isNull,
+      );
+    });
+
+    test('legacy выбор reasoning мигрирует первому подключению',
+        () async {
+      await _seedTwoPresets();
+      settings.reasoningByModel['vendor/model-x'] = 'max';
+      expect(
+        settings.reasoningForModel('vendor/model-x',
+            identity: _routerIdentity),
+        'max',
+      );
+      expect(
+        settings.reasoningForModel('vendor/model-x',
+            identity: _polzaIdentity),
+        isNull,
+      );
+      expect(settings.reasoningByModel.containsKey('vendor/model-x'),
+          isFalse);
     });
 
     test('выученные уровни и выбор reasoning — по тройке', () async {
