@@ -12,6 +12,8 @@ import 'package:gentech_downloads/gentech_downloads.dart';
 ///    точного совпадения значения ([writeVerified]);
 ///  * миграция legacy-значения удаляет старое plain-значение только
 ///    после подтверждённой записи в Keystore ([migrateLegacy]);
+///  * обращение к каналу ограничено таймаутом: зависший плагин не
+///    вешает старт приложения и очередь persist настроек;
 ///  * если Keystore недоступен (не Android, тесты без канала, сбой),
 ///    значение живёт только в памяти процесса ([_memory]) — приложение
 ///    продолжает работать в текущем запуске, но секрет не утекает
@@ -70,6 +72,15 @@ class SecureSecretStore {
 
   bool get backendAlive => _backendAlive;
 
+  /// Потолок одного обращения к Keystore. На устройстве канал
+  /// отвечает мгновенно; таймаут — только страховка от зависшего
+  /// плагина (heal L49: без него settings.load()/persist ждали
+  /// канал бесконечно).
+  static const Duration _backendTimeout = Duration(seconds: 5);
+
+  Future<String?> _readBackend(String name) =>
+      _backend.read(name).timeout(_backendTimeout);
+
   @visibleForTesting
   void debugSetBackend(SecretBackend? backend) {
     _backend = backend ?? const KeystoreSecretBackend();
@@ -83,7 +94,7 @@ class SecureSecretStore {
   /// null — секрета нет (или он недоступен в этом процессе).
   Future<String?> read(String name) async {
     try {
-      final value = await _backend.read(name);
+      final value = await _readBackend(name);
       _backendAlive = true;
       if (value != null) {
         _memory[name] = value;
@@ -105,9 +116,10 @@ class SecureSecretStore {
     if (value.isEmpty) return delete(name);
     _memory[name] = value;
     try {
-      final ok = await _backend.write(name, value);
+      final ok =
+          await _backend.write(name, value).timeout(_backendTimeout);
       if (!ok) return false;
-      final back = await _backend.read(name);
+      final back = await _readBackend(name);
       _backendAlive = true;
       return back == value;
     } catch (_) {
@@ -120,9 +132,9 @@ class SecureSecretStore {
   Future<bool> delete(String name) async {
     _memory.remove(name);
     try {
-      final ok = await _backend.delete(name);
+      final ok = await _backend.delete(name).timeout(_backendTimeout);
       if (!ok) return false;
-      final back = await _backend.read(name);
+      final back = await _readBackend(name);
       _backendAlive = true;
       return back == null || back.isEmpty;
     } catch (_) {
