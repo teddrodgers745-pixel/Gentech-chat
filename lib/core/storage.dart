@@ -9,7 +9,19 @@ import '../models/mcp_server.dart';
 import '../models/preset.dart';
 import '../models/provider.dart';
 import '../models/tool.dart';
+import 'security/secure_secret_store.dart';
 
+/// Plain-хранилище приложения (SharedPreferences).
+///
+/// L49-A: секреты здесь НЕ живут. Ключи пресетов/провайдера/
+/// инструментов, секретные заголовки инструментов и токены MCP
+/// хранятся в Android Keystore ([SecureSecretStore]); в plain JSON
+/// остаются только несекретные поля (toJson моделей вырезает секреты).
+/// Legacy plain-секреты старых версий мигрируют при первом чтении:
+/// запись в Keystore проверяется обратным чтением, и только после
+/// успеха plain-список переписывается без секретов. Если Keystore
+/// недоступен, plain-список не трогается (миграция повторится при
+/// следующем старте), а значения доступны в памяти процесса.
 class Storage {
   SharedPreferences? _prefs;
 
@@ -37,13 +49,53 @@ class Storage {
     }
   }
 
+  Future<bool> remove(String key) async {
+    try {
+      return await _prefs?.remove(key) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  bool containsKey(String key) {
+    try {
+      return _prefs?.containsKey(key) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
   // Provider methods
   Future<Provider?> getProvider() async {
     try {
       final s = _prefs?.getString('provider');
       if (s == null) return null;
       final map = jsonDecode(s) as Map<String, dynamic>;
-      return Provider.fromJson(map);
+      final provider = Provider.fromJson(map);
+      if (provider.apiKey.trim().isNotEmpty) {
+        // Legacy plain-ключ: миграция с проверкой, plain чистится
+        // только после подтверждённой записи в Keystore.
+        final migrated = await secureSecrets.migrateLegacy(
+          name: SecretNames.providerApiKey,
+          legacyValue: provider.apiKey,
+          deleteLegacy: () async {
+            await setProvider(provider);
+          },
+        );
+        return Provider(
+          id: provider.id,
+          name: provider.name,
+          baseUrl: provider.baseUrl,
+          apiKey: migrated ?? provider.apiKey,
+        );
+      }
+      final key = await secureSecrets.read(SecretNames.providerApiKey);
+      return Provider(
+        id: provider.id,
+        name: provider.name,
+        baseUrl: provider.baseUrl,
+        apiKey: key ?? '',
+      );
     } catch (_) {
       return null;
     }
@@ -51,7 +103,20 @@ class Storage {
 
   Future<bool> setProvider(Provider provider) async {
     try {
-      return await _prefs?.setString('provider', jsonEncode(provider.toJson())) ?? false;
+      // Секрет — в Keystore (проверенно), plain — без него всегда.
+      if (provider.apiKey.trim().isEmpty) {
+        await secureSecrets.delete(SecretNames.providerApiKey);
+      } else {
+        await secureSecrets.writeVerified(
+          SecretNames.providerApiKey,
+          provider.apiKey,
+        );
+      }
+      return await _prefs?.setString(
+            'provider',
+            jsonEncode(provider.toJson()),
+          ) ??
+          false;
     } catch (_) {
       return false;
     }
@@ -61,17 +126,43 @@ class Storage {
   Future<List<Preset>> getPresets() async {
     try {
       final s = _prefs?.getString('presets');
-      if (s == null) return [];
+      if (s == null) {
+        secureSecrets.pruneMemory('preset.', const <String>{});
+        return [];
+      }
       final list = jsonDecode(s) as List;
-      return list
+      final presets = list
           .map((e) => Preset.fromJson(Map<String, dynamic>.from(e as Map)))
           .toList();
+      var hasLegacy = false;
+      var allVerified = true;
+      for (final preset in presets) {
+        final name = SecretNames.presetApiKey(preset.id);
+        if (preset.apiKey.trim().isNotEmpty) {
+          hasLegacy = true;
+          final ok =
+              await secureSecrets.writeVerified(name, preset.apiKey);
+          allVerified = allVerified && ok;
+        } else {
+          preset.apiKey = await secureSecrets.read(name) ?? '';
+        }
+      }
+      secureSecrets.pruneMemory(
+        'preset.',
+        <String>{for (final p in presets) SecretNames.presetApiKey(p.id)},
+      );
+      if (hasLegacy && allVerified) {
+        // Все legacy-ключи подтверждённо в Keystore: plain-список
+        // переписывается без секретов (toJson их вырезает).
+        await _writePlainPresets(presets);
+      }
+      return presets;
     } catch (_) {
       return [];
     }
   }
 
-  Future<bool> setPresets(List<Preset> presets) async {
+  Future<bool> _writePlainPresets(List<Preset> presets) async {
     try {
       return await _prefs?.setString(
             'presets',
@@ -80,6 +171,42 @@ class Storage {
           false;
     } catch (_) {
       return false;
+    }
+  }
+
+  Future<bool> setPresets(List<Preset> presets) async {
+    try {
+      final previousIds = await _plainIds('presets');
+      final keepIds = <String>{for (final p in presets) p.id};
+      for (final preset in presets) {
+        final name = SecretNames.presetApiKey(preset.id);
+        if (preset.apiKey.trim().isEmpty) {
+          await secureSecrets.delete(name);
+        } else {
+          await secureSecrets.writeVerified(name, preset.apiKey);
+        }
+      }
+      for (final removedId in previousIds.difference(keepIds)) {
+        await secureSecrets.delete(SecretNames.presetApiKey(removedId));
+      }
+      return await _writePlainPresets(presets);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// id сущностей из plain-списка без чтения секретов.
+  Future<Set<String>> _plainIds(String key) async {
+    try {
+      final s = _prefs?.getString(key);
+      if (s == null) return <String>{};
+      final list = jsonDecode(s) as List;
+      return <String>{
+        for (final e in list)
+          if (e is Map && e['id'] != null) e['id'].toString(),
+      };
+    } catch (_) {
+      return <String>{};
     }
   }
 
@@ -113,23 +240,94 @@ class Storage {
   Future<List<Tool>> getTools() async {
     try {
       final s = _prefs?.getString('tools');
-      if (s == null) return [];
+      if (s == null) {
+        secureSecrets.pruneMemory('tool.', const <String>{});
+        return [];
+      }
       final list = jsonDecode(s) as List;
-      return list
+      final tools = list
           .map((e) => Tool.fromJson(Map<String, dynamic>.from(e as Map)))
           .toList();
+      var hasLegacy = false;
+      var allVerified = true;
+      for (final tool in tools) {
+        final name = SecretNames.toolSecrets(tool.id);
+        if (tool.hasSecrets) {
+          // Legacy: ключ/секретные заголовки ещё в plain JSON.
+          hasLegacy = true;
+          final ok = await secureSecrets.writeVerified(
+            name,
+            _toolSecretBundle(tool),
+          );
+          allVerified = allVerified && ok;
+        } else {
+          final bundle = await secureSecrets.read(name);
+          if (bundle != null && bundle.isNotEmpty) {
+            _applyToolSecretBundle(tool, bundle);
+          }
+        }
+      }
+      secureSecrets.pruneMemory(
+        'tool.',
+        <String>{for (final t in tools) SecretNames.toolSecrets(t.id)},
+      );
+      if (hasLegacy && allVerified) {
+        await _writePlainTools(tools);
+      }
+      return tools;
     } catch (_) {
       return [];
     }
   }
 
-  Future<bool> setTools(List<Tool> tools) async {
+  static String _toolSecretBundle(Tool tool) => jsonEncode(<String, dynamic>{
+        'apiKey': tool.apiKey,
+        'headers': tool.secretHeaders,
+      });
+
+  static void _applyToolSecretBundle(Tool tool, String bundle) {
+    try {
+      final decoded = jsonDecode(bundle);
+      if (decoded is! Map) return;
+      final key = decoded['apiKey'];
+      if (key is String) tool.apiKey = key;
+      final headers = decoded['headers'];
+      if (headers is Map) {
+        headers.forEach((k, v) {
+          if (v != null) tool.headers[k.toString()] = v.toString();
+        });
+      }
+    } catch (_) {}
+  }
+
+  Future<bool> _writePlainTools(List<Tool> tools) async {
     try {
       return await _prefs?.setString(
             'tools',
             jsonEncode(tools.map((t) => t.toJson()).toList()),
           ) ??
           false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> setTools(List<Tool> tools) async {
+    try {
+      final previousIds = await _plainIds('tools');
+      final keepIds = <String>{for (final t in tools) t.id};
+      for (final tool in tools) {
+        final name = SecretNames.toolSecrets(tool.id);
+        if (!tool.hasSecrets) {
+          await secureSecrets.delete(name);
+        } else {
+          await secureSecrets.writeVerified(name, _toolSecretBundle(tool));
+        }
+      }
+      for (final removedId in previousIds.difference(keepIds)) {
+        await secureSecrets.delete(SecretNames.toolSecrets(removedId));
+      }
+      return await _writePlainTools(tools);
     } catch (_) {
       return false;
     }
@@ -182,23 +380,68 @@ class Storage {
   Future<List<McpServer>> getMcpServers() async {
     try {
       final s = _prefs?.getString('mcp_servers');
-      if (s == null) return [];
+      if (s == null) {
+        secureSecrets.pruneMemory('mcp.', const <String>{});
+        return [];
+      }
       final list = jsonDecode(s) as List;
-      return list
+      final servers = list
           .map((e) => McpServer.fromJson(Map<String, dynamic>.from(e as Map)))
           .toList();
+      var hasLegacy = false;
+      var allVerified = true;
+      for (final server in servers) {
+        final name = SecretNames.mcpToken(server.id);
+        if (server.token.trim().isNotEmpty) {
+          hasLegacy = true;
+          final ok =
+              await secureSecrets.writeVerified(name, server.token);
+          allVerified = allVerified && ok;
+        } else {
+          server.token = await secureSecrets.read(name) ?? '';
+        }
+      }
+      secureSecrets.pruneMemory(
+        'mcp.',
+        <String>{for (final m in servers) SecretNames.mcpToken(m.id)},
+      );
+      if (hasLegacy && allVerified) {
+        await _writePlainMcpServers(servers);
+      }
+      return servers;
     } catch (_) {
       return [];
     }
   }
 
-  Future<bool> setMcpServers(List<McpServer> servers) async {
+  Future<bool> _writePlainMcpServers(List<McpServer> servers) async {
     try {
       return await _prefs?.setString(
             'mcp_servers',
             jsonEncode(servers.map((m) => m.toJson()).toList()),
           ) ??
           false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> setMcpServers(List<McpServer> servers) async {
+    try {
+      final previousIds = await _plainIds('mcp_servers');
+      final keepIds = <String>{for (final m in servers) m.id};
+      for (final server in servers) {
+        final name = SecretNames.mcpToken(server.id);
+        if (server.token.trim().isEmpty) {
+          await secureSecrets.delete(name);
+        } else {
+          await secureSecrets.writeVerified(name, server.token);
+        }
+      }
+      for (final removedId in previousIds.difference(keepIds)) {
+        await secureSecrets.delete(SecretNames.mcpToken(removedId));
+      }
+      return await _writePlainMcpServers(servers);
     } catch (_) {
       return false;
     }
