@@ -8,6 +8,7 @@ import 'package:http/http.dart' as http;
 import '../../app_state.dart' show settings;
 import '../models/model_id_normalizer.dart';
 import '../models/param_spec.dart';
+import '../security/endpoint_policy.dart';
 import '../storage.dart';
 
 /// Резолвер медиа-параметров (видео и изображения) по каталогу OpenRouter.
@@ -137,8 +138,14 @@ abstract final class GenerationCapabilityResolver {
   ) async {
     try {
       final headers = <String, String>{'Accept': 'application/json'};
+      // L49-A: публичный каталог OpenRouter не получает ключ чужого
+      // подключения. Authorization — только если само подключение
+      // настроек указывает ровно на openrouter.ai.
       final key = settings.apiKey.trim();
-      if (key.isNotEmpty) headers['Authorization'] = 'Bearer $key';
+      if (key.isNotEmpty &&
+          EndpointPolicy.isOpenRouterUrl(settings.baseUrl)) {
+        headers['Authorization'] = 'Bearer $key';
+      }
       final resp = await client
           .get(Uri.parse(url), headers: headers)
           .timeout(_timeout);
