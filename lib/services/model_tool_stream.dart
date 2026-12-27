@@ -12,6 +12,7 @@ import '../core/generation/generation_service.dart';
 import '../core/generation/images_api_executor.dart';
 import '../core/generation/model_type_override_store.dart';
 import '../core/models/tool_media.dart';
+import '../core/security/endpoint_policy.dart';
 import '../models/tool.dart';
 
 /// Прогресс асинхронной медиа-задачи модели-инструмента.
@@ -135,30 +136,34 @@ class ModelToolStreamRunner {
     return s;
   }
 
-  /// Подключение инструмента: адрес/ключ из настроек инструмента,
-  /// недостающее — из активного подключения пользователя.
+  /// Подключение инструмента с изоляцией ключа (L49-A): свой адрес
+  /// инструмента получает только свой ключ; ключ активного
+  /// подключения — лишь при том же origin; без своего адреса
+  /// работает пара активного подключения целиком.
   static _ToolConn _connectionFor(Tool tool) {
-    var base = tool.baseUrl.trim();
-    var key = '';
+    var toolKey = tool.apiKey.trim();
     for (final e in tool.headers.entries) {
       if (e.key.toLowerCase() != 'authorization') continue;
       var v = e.value.trim();
       if (v.toLowerCase().startsWith('bearer ')) {
         v = v.substring(7).trim();
       }
-      if (v.isNotEmpty) key = v;
+      if (v.isNotEmpty) toolKey = v;
     }
-    if (base.isEmpty || key.isEmpty) {
-      try {
-        final cfg = effectiveConfig();
-        if (base.isEmpty) base = cfg.baseUrl.trim();
-        if (key.isEmpty) key = cfg.apiKey.trim();
-      } catch (_) {}
-    }
-    return _ToolConn(
-      base.replaceAll(RegExp(r'/+$'), ''),
-      key.replaceFirst(RegExp(r'^Bearer\s+', caseSensitive: false), ''),
+    var mainBase = '';
+    var mainKey = '';
+    try {
+      final cfg = effectiveConfig();
+      mainBase = cfg.baseUrl.trim();
+      mainKey = cfg.apiKey.trim();
+    } catch (_) {}
+    final conn = EndpointPolicy.resolveToolConnection(
+      toolBaseUrl: tool.baseUrl,
+      toolApiKey: toolKey,
+      mainBaseUrl: mainBase,
+      mainApiKey: mainKey,
     );
+    return _ToolConn(conn.baseUrl, conn.apiKey);
   }
 
   /// Текстовая модель-инструмент: обычный (не потоковый) запрос.
@@ -169,21 +174,32 @@ class ModelToolStreamRunner {
   ) async* {
     final client = http.Client();
     try {
+      final uri =
+          EndpointPolicy.authorizedUri(conn.baseUrl, '/chat/completions');
+      if (uri == null) {
+        yield const ModelToolDone(
+          ok: false,
+          text: 'Ошибка: некорректный адрес модели-инструмента.',
+        );
+        return;
+      }
+      // L49-A: редирект не уносит Authorization на другой хост.
+      final request = http.Request('POST', uri)
+        ..followRedirects = false
+        ..headers.addAll(<String, String>{
+          'Content-Type': 'application/json',
+          'Authorization': 'Bearer ${conn.apiKey}',
+        })
+        ..body = jsonEncode(<String, dynamic>{
+          'model': modelId,
+          'messages': <Map<String, dynamic>>[
+            <String, dynamic>{'role': 'user', 'content': prompt},
+          ],
+          'stream': false,
+        });
       final resp = await client
-          .post(
-            Uri.parse('${conn.baseUrl}/chat/completions'),
-            headers: <String, String>{
-              'Content-Type': 'application/json',
-              'Authorization': 'Bearer ${conn.apiKey}',
-            },
-            body: jsonEncode(<String, dynamic>{
-              'model': modelId,
-              'messages': <Map<String, dynamic>>[
-                <String, dynamic>{'role': 'user', 'content': prompt},
-              ],
-              'stream': false,
-            }),
-          )
+          .send(request)
+          .then(http.Response.fromStream)
           .timeout(_timeout);
       if (resp.statusCode < 200 || resp.statusCode >= 300) {
         yield ModelToolDone(
