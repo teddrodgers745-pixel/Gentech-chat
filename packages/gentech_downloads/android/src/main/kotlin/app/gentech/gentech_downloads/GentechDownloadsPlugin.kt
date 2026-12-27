@@ -137,10 +137,6 @@ class GentechDownloadsPlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
         // MediaStore IO — не на главном потоке.
         Thread {
             val main = Handler(Looper.getMainLooper())
-            // Сериализация: параллельная первая генерация ключа
-            // Keystore не должна перезаписать ключ под уже
-            // зашифрованными секретами.
-            synchronized(SECRET_LOCK) {
             try {
                 val path = save(ctx, fileName, mimeType, bytes)
                 main.post { result.success(mapOf("path" to path)) }
@@ -175,6 +171,10 @@ class GentechDownloadsPlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
         // Криптография и диск — не на главном потоке.
         Thread {
             val main = Handler(Looper.getMainLooper())
+            // Сериализация: параллельная первая генерация ключа
+            // Keystore не должна перезаписать ключ под уже
+            // зашифрованными секретами.
+            synchronized(SECRET_LOCK) {
             try {
                 val prefs = ctx.getSharedPreferences(
                     SECRET_PREFS, Context.MODE_PRIVATE,
@@ -262,12 +262,6 @@ class GentechDownloadsPlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
             Cipher.DECRYPT_MODE, secretKey(), GCMParameterSpec(128, iv),
         )
         return String(cipher.doFinal(ciphertext), Charsets.UTF_8)
-    }
-
-    private companion object {
-        val SECRET_LOCK = Any()
-        const val SECRET_PREFS = "gentech_secure_secrets"
-        const val SECRET_KEY_ALIAS = "gentech_secrets_v1"
     }
 
     /**
@@ -850,5 +844,8 @@ class GentechDownloadsPlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
 
     private companion object {
         const val NOTIFICATION_PERMISSION_CODE = 42043
+        val SECRET_LOCK = Any()
+        const val SECRET_PREFS = "gentech_secure_secrets"
+        const val SECRET_KEY_ALIAS = "gentech_secrets_v1"
     }
 }
