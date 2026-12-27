@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../app_state.dart';
 import '../core/generation/model_type_override_store.dart';
+import '../core/models/model_identity.dart';
 import '../models.dart';
 import '../theme.dart';
 
@@ -36,27 +37,29 @@ class _QuickAccessSheetState extends State<QuickAccessSheet> {
   }
 
   Future<void> _loadType() async {
-    final t = await ModelTypeOverrideStore.instance.loadOverride(_selected);
+    final t = await ModelTypeOverrideStore.instance
+        .loadOverride(_selected, identity: activeModelIdentity());
     if (!mounted || t == null) return;
     setState(() => _type = t);
   }
 
-  /// Выбор модели: активируется пресет с этой моделью, иначе модель
-  /// записывается в активный пресет — единственный источник истины
-  /// (PresetStore.updateActivePresetModel; при отсутствии активного
-  /// пресета создаётся системный дефолтный). Шторка закрывается.
-  Future<void> _pickModel(String m) async {
-    Preset? matched;
-    for (final pr in presets.items) {
-      if (pr.model.trim() == m) {
-        matched = pr;
-        break;
-      }
-    }
-    if (matched != null) {
-      presets.setActive(matched.id);
+  /// L49-B8: выбор модели по тройке connectionId+providerId+
+  /// modelId. Запись пресета активирует ИМЕННО этот пресет, а не
+  /// первый с той же строкой модели: одинаковая модель у Polza и
+  /// RouterAI не включает чужой пресет молча. Запись настроек
+  /// снимает пользовательский пресет, а не перезаписывает его
+  /// модель чужой. Шторка закрывается.
+  Future<void> _pickEntry(_QuickModelEntry entry) async {
+    final presetId = entry.presetId;
+    if (presetId != null) {
+      await presets.setActive(presetId);
     } else {
-      await presets.updateActivePresetModel(m);
+      final active = presets.active;
+      if (active != null &&
+          active.id != PresetStore.defaultPresetId) {
+        await presets.clearActive();
+      }
+      await presets.updateActivePresetModel(entry.identity.modelId);
     }
     if (!mounted) return;
     Navigator.pop(context);
@@ -68,9 +71,11 @@ class _QuickAccessSheetState extends State<QuickAccessSheet> {
     final id = _selected.trim();
     if (id.isEmpty) return;
     if (t == ModelTypes.auto) {
-      await ModelTypeOverrideStore.instance.clear(id);
+      await ModelTypeOverrideStore.instance
+          .clear(id, identity: activeModelIdentity());
     } else {
-      await ModelTypeOverrideStore.instance.save(id, t);
+      await ModelTypeOverrideStore.instance
+          .save(id, t, identity: activeModelIdentity());
     }
     widget.onTypeChanged?.call(id);
   }
@@ -81,18 +86,19 @@ class _QuickAccessSheetState extends State<QuickAccessSheet> {
       listenable: Listenable.merge(<Listenable>[settings, presets]),
       builder: (context, _) {
         final p = settings.palette;
-        final models = <String>[];
-        void addModel(String raw) {
-          final m = raw.trim();
-          if (m.isEmpty || models.contains(m)) return;
-          models.add(m);
-        }
-
-        for (final pr in presets.items) {
-          addModel(pr.model);
-        }
-        addModel(settings.model);
-        final currentModel = effectiveConfig().model.trim();
+        // L49-B8: записи — по идентичности, не по строке модели:
+        // одна модель двух провайдеров даёт две записи.
+        final entries = _quickModelEntries();
+        final currentIdentity = activeModelIdentity();
+        final activePresetId = presets.active?.id;
+        final duplicatedModels = <String>{
+          for (final e in entries)
+            if (entries
+                    .where((x) => x.identity.modelId == e.identity.modelId)
+                    .length >
+                1)
+              e.identity.modelId,
+        };
 
         return SafeArea(
           child: Padding(
@@ -117,7 +123,7 @@ class _QuickAccessSheetState extends State<QuickAccessSheet> {
                     shrinkWrap: true,
                     padding: EdgeInsets.zero,
                     children: [
-                      if (models.isEmpty)
+                      if (entries.isEmpty)
                         Padding(
                           padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
                           child: Text(
@@ -126,11 +132,11 @@ class _QuickAccessSheetState extends State<QuickAccessSheet> {
                           ),
                         )
                       else
-                        for (final m in models)
+                        for (final entry in entries)
                           ListTile(
                             dense: true,
                             title: Text(
-                              m.replaceFirst(
+                              entry.identity.modelId.replaceFirst(
                                 RegExp(r'^models/', caseSensitive: false),
                                 '',
                               ),
@@ -143,10 +149,25 @@ class _QuickAccessSheetState extends State<QuickAccessSheet> {
                                 fontFamilyFallback: const ['monospace'],
                               ),
                             ),
-                            trailing: m == currentModel
+                            // Подпись подключения — только когда
+                            // одна строка модели встречается у
+                            // разных провайдеров и записи иначе не
+                            // различить; раскладка прежняя.
+                            subtitle: duplicatedModels
+                                    .contains(entry.identity.modelId)
+                                ? Text(
+                                    entry.label,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                        fontSize: 12, color: p.muted),
+                                  )
+                                : null,
+                            trailing: entry.isCurrent(
+                                    currentIdentity, activePresetId)
                                 ? Icon(Icons.check, size: 18, color: p.accent)
                                 : null,
-                            onTap: () => _pickModel(m),
+                            onTap: () => _pickEntry(entry),
                           ),
                       _typeSection(p),
                       _streamSection(p),
@@ -299,4 +320,73 @@ class _QuickAccessSheetState extends State<QuickAccessSheet> {
       ),
     );
   }
+}
+
+/// L49-B8: одна запись быстрого доступа — модель в конкретном
+/// подключении. [presetId] задан у записи пресета; запись настроек
+/// пресета не имеет.
+class _QuickModelEntry {
+  final ModelIdentity identity;
+  final String? presetId;
+  final String label;
+
+  const _QuickModelEntry({
+    required this.identity,
+    required this.presetId,
+    required this.label,
+  });
+
+  bool isCurrent(ModelIdentity current, String? activePresetId) {
+    if (identity.modelId != current.modelId) return false;
+    final pid = presetId;
+    if (pid != null) return pid == activePresetId;
+    // Запись настроек текущая, только когда пользовательский
+    // пресет не активен и провайдер маршрута совпал.
+    return (activePresetId == null ||
+            activePresetId == PresetStore.defaultPresetId) &&
+        identity.providerId == current.providerId;
+  }
+}
+
+List<_QuickModelEntry> _quickModelEntries() {
+  final out = <_QuickModelEntry>[];
+  final seen = <String>{};
+  void add(_QuickModelEntry entry) {
+    if (entry.identity.modelId.isEmpty) return;
+    if (!seen.add(entry.identity.key)) return;
+    out.add(entry);
+  }
+
+  for (final pr in presets.items) {
+    add(_QuickModelEntry(
+      identity: ModelIdentity(
+        connectionId: 'preset:${pr.id}',
+        providerId:
+            providerIdForBaseUrl(pr.baseUrl, explicit: pr.providerId),
+        modelId: pr.model.trim(),
+      ),
+      presetId: pr.id,
+      label: pr.name.trim().isNotEmpty
+          ? pr.name.trim()
+          : providerIdForBaseUrl(pr.baseUrl, explicit: pr.providerId),
+    ));
+  }
+  final settingsIdentity = modelIdentityForRoute(
+    baseUrl: settings.baseUrl,
+    modelId: settings.model,
+  );
+  // Модель настроек, уже представленная системным дефолтным
+  // пресетом того же провайдера, второй записью не дублируется.
+  final representedByDefault = out.any((e) =>
+      e.presetId == PresetStore.defaultPresetId &&
+      e.identity.modelId == settingsIdentity.modelId &&
+      e.identity.providerId == settingsIdentity.providerId);
+  if (!representedByDefault) {
+    add(_QuickModelEntry(
+      identity: settingsIdentity,
+      presetId: null,
+      label: settingsIdentity.providerId,
+    ));
+  }
+  return out;
 }
