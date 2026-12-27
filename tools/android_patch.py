@@ -536,6 +536,110 @@ def patch_backup_rules() -> None:
     )
 
 
+APK_VERIFICATION_BLOCK = """
+// Patched by tools/android_patch.py (L49): verify the release APK
+// itself in CI — applicationId, versionCode growth and signing
+// fingerprint against the restored keystore. Fail-closed: a
+// mismatch fails assembleRelease instead of shipping a build that
+// cannot update in place.
+val gentechVerifyReleaseApk = tasks.register("verifyGentechReleaseApk") {
+    doLast {
+        val apk = layout.buildDirectory
+            .file("outputs/apk/release/app-release.apk").get().asFile
+        if (!apk.isFile) error("L49 verify: release APK not found: $apk")
+        val sdkDir = android.sdkDirectory
+        val buildTools = File(sdkDir, "build-tools").listFiles()
+            ?.filter { it.isDirectory }
+            ?.maxByOrNull { it.name }
+            ?: error("L49 verify: Android build-tools not found")
+        fun tool(name: String): File {
+            val f = File(buildTools, name)
+            if (!f.canExecute()) error("L49 verify: $name not executable: $f")
+            return f
+        }
+        fun run(vararg cmd: String, env: Map<String, String> = emptyMap()): String {
+            val pb = ProcessBuilder(*cmd).redirectErrorStream(true)
+            pb.environment().putAll(env)
+            val proc = pb.start()
+            val out = proc.inputStream.bufferedReader().readText()
+            val code = proc.waitFor()
+            if (code != 0) error("L49 verify: ${cmd[0]} failed ($code): $out")
+            return out
+        }
+        val badging = run(tool("aapt2").absolutePath, "dump", "badging", apk.absolutePath)
+        val pkg = Regex("package: name='([^']+)' versionCode='(\\d+)'")
+            .find(badging) ?: error("L49 verify: cannot parse aapt2 badging")
+        if (pkg.groupValues[1] != "app.gentech.gentech_chat") {
+            error("L49 verify: applicationId ${pkg.groupValues[1]} != app.gentech.gentech_chat")
+        }
+        val versionCode = pkg.groupValues[2].toInt()
+        val runNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()
+        if (versionCode <= 1054) {
+            error("L49 verify: versionCode $versionCode must exceed 1054")
+        }
+        if (runNumber != null && versionCode != runNumber) {
+            error("L49 verify: versionCode $versionCode != run_number $runNumber")
+        }
+        val certs = run(
+            tool("apksigner").absolutePath, "verify", "--verbose",
+            "--print-certs", apk.absolutePath,
+        )
+        fun norm(v: String) = v.replace(":", "").lowercase()
+        val apkPrints = Regex("certificate SHA-256 digest: ([0-9a-fA-F:]+)")
+            .findAll(certs).map { norm(it.groupValues[1]) }.toSet()
+        if (apkPrints.size != 1) {
+            error("L49 verify: expected one signer, got $apkPrints")
+        }
+        val storeFile = file(keystoreProperties["storeFile"] as String)
+        val keytoolOut = run(
+            "keytool", "-list", "-v",
+            "-keystore", storeFile.absolutePath,
+            "-alias", keystoreProperties["keyAlias"] as String,
+            "-storepass:env", "GENTECH_KEYSTORE_PASSWORD",
+            env = mapOf(
+                "GENTECH_KEYSTORE_PASSWORD" to
+                    (keystoreProperties["storePassword"] as String),
+            ),
+        )
+        val keyPrint = Regex("SHA256: ([0-9A-Fa-f:]+)").find(keytoolOut)
+            ?.groupValues?.get(1)?.let { norm(it) }
+            ?: error("L49 verify: cannot parse keytool fingerprint")
+        if (apkPrints.single() != keyPrint) {
+            error("L49 verify: APK signer does not match release keystore")
+        }
+        println(
+            "L49 verify: APK ok id=${pkg.groupValues[1]} " +
+                "versionCode=$versionCode signer matches keystore",
+        )
+    }
+}
+tasks.matching { it.name == "assembleRelease" }.configureEach {
+    finalizedBy(gentechVerifyReleaseApk)
+}
+"""
+
+
+def patch_apk_verification() -> None:
+    """Wire release APK verification into Gradle, fail-closed."""
+    path = ROOT / "android" / "app" / "build.gradle.kts"
+    if not path.exists():
+        raise FileNotFoundError(
+            f"android_patch: {path} not found, cannot wire APK verification"
+        )
+    text = path.read_text(encoding="utf-8")
+    if "verifyGentechReleaseApk" in text:
+        if text.count("verifyGentechReleaseApk") == 2:
+            print("android_patch: APK verification already wired, skip")
+            return
+        raise ValueError(
+            "android_patch: unexpected APK verification block already "
+            "present, refusing to guess"
+        )
+    path.write_text(text.rstrip("\n") + "\n" + APK_VERIFICATION_BLOCK,
+                    encoding="utf-8")
+    print("android_patch: release APK verification wired into Gradle")
+
+
 def main() -> None:
     # Not cosmetic, fail fast: a different applicationId breaks
     # in-place updates, so it is pinned and verified before any
@@ -547,6 +651,7 @@ def main() -> None:
     patch_abi_packaging()  # not cosmetic: Flutter overrides abiFilters
     patch_manifest()  # not cosmetic: L42 generation foreground service
     patch_backup_rules()  # not cosmetic: L49-A secrets stay off backups
+    patch_apk_verification()  # not cosmetic: L49 APK id/version/signer
     try:
         patch_styles()
     except Exception as exc:  # cosmetics never fail the build
