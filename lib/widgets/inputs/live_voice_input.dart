@@ -26,7 +26,8 @@ class LiveVoiceInput extends StatelessWidget {
       return;
     }
     ttsService.stop();
-    final key = effectiveConfig().apiKey.trim();
+    // L49-A: в Live — только ключ Google-подключения.
+    final key = googleLiveApiKey();
     Navigator.of(context).push(
       MaterialPageRoute<void>(builder: (_) => LiveScreen(apiKey: key)),
     );
