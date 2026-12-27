@@ -122,6 +122,42 @@ class GentechDownloads {
   }
 }
 
+/// L49-A: секреты в Android Keystore.
+///
+/// Значение шифруется AES-256-GCM ключом, который генерируется и
+/// живёт только внутри Android Keystore (alias gentech_secrets_v1,
+/// не экспортируется); в приватном файле приложения лежит только
+/// шифртекст с IV. На платформах без канала методы бросают
+/// MissingPluginException — вызывающий код обязан считать хранилище
+/// недоступным и НЕ писать секрет в plain SharedPreferences.
+class GentechSecureSecrets {
+  static const MethodChannel _channel = MethodChannel('app.gentech/downloads');
+
+  /// Читает секрет по имени; null — секрета нет.
+  static Future<String?> read(String name) =>
+      _channel.invokeMethod<String>('secretRead', <String, dynamic>{
+        'name': name,
+      });
+
+  /// Пишет секрет. true — нативная сторона подтвердила запись.
+  static Future<bool> write(String name, String value) async {
+    final ok = await _channel.invokeMethod<bool>(
+      'secretWrite',
+      <String, dynamic>{'name': name, 'value': value},
+    );
+    return ok ?? false;
+  }
+
+  /// Удаляет секрет. true — нативная сторона подтвердила удаление.
+  static Future<bool> delete(String name) async {
+    final ok = await _channel.invokeMethod<bool>(
+      'secretDelete',
+      <String, dynamic>{'name': name},
+    );
+    return ok ?? false;
+  }
+}
+
 /// L42: foreground service на время активной генерации.
 ///
 /// Одна служба и одно уведомление «GenTech генерирует ответ» на все
