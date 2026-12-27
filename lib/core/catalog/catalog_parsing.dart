@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Minkail. All rights reserved.
 
+import '../security/endpoint_policy.dart';
 import 'catalog_entry.dart';
 import 'parsing/openrouter_parser.dart';
 import 'parsing/polza_parser.dart';
@@ -7,14 +8,14 @@ import 'parsing/routerai_parser.dart';
 
 /// Разбирает ответ каталога, выбирая парсер по адресу провайдера.
 List<CatalogEntry> parseModelsList(Map<String, dynamic> json, String baseUrl) {
-  final u = baseUrl.trim().toLowerCase();
-  if (u.contains('polza.ai')) {
+  // L49-A: парсер выбирается по точному домену подключения.
+  if (EndpointPolicy.isPolzaUrl(baseUrl)) {
     return _parseEachEntry(json, _parsePolzaEntry);
   }
-  if (u.contains('routerai.ru')) {
+  if (EndpointPolicy.isRouterAiUrl(baseUrl)) {
     return _parseEachEntry(json, (m) => RouterAiParser.parseEntry(m, ''));
   }
-  if (u.contains('openrouter.ai')) {
+  if (EndpointPolicy.isOpenRouterUrl(baseUrl)) {
     return _parseEachEntry(json, parseOpenRouterModel);
   }
   return const <CatalogEntry>[];
