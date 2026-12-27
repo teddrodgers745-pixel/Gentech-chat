@@ -16,6 +16,13 @@ class Chat {
   /// сам чат фиксируется текущая активная модель при его активации.
   String modelId;
 
+  /// L49-B8: подключение и провайдер модели чата. Одна строка
+  /// модели у двух провайдеров — разные модели: восстановление
+  /// чата не подставляет модель в чужое подключение молча.
+  /// '' — старый чат без идентичности (миграция).
+  String modelConnectionId;
+  String modelProviderId;
+
   /// Суммарная стоимость генераций в этом чате, в рублях: прибавляются
   /// только известные рублёвые списания (cost_rub либо явно RUB), суммы
   /// неизвестной валюты не переводятся наугад. Прибавляется при
@@ -29,6 +36,8 @@ class Chat {
     DateTime? createdAt,
     List<ChatMessage>? messages,
     this.modelId = '',
+    this.modelConnectionId = '',
+    this.modelProviderId = '',
     this.totalCost = 0,
   })  : updatedAt = updatedAt ?? DateTime.now(),
         createdAt = createdAt ?? DateTime.now(),
@@ -40,6 +49,8 @@ class Chat {
         'updatedAt': updatedAt.toIso8601String(),
         'createdAt': createdAt.toIso8601String(),
         'modelId': modelId,
+        'modelConnectionId': modelConnectionId,
+        'modelProviderId': modelProviderId,
         'totalCost': totalCost,
         'messages': messages.map((m) => m.toJson()).toList(),
       };
@@ -53,6 +64,8 @@ class Chat {
         // читаются без падения и получают пустую модель — активная
         // модель при их открытии сохраняется.
         modelId: (j['modelId'] as String?) ?? '',
+        modelConnectionId: (j['modelConnectionId'] as String?) ?? '',
+        modelProviderId: (j['modelProviderId'] as String?) ?? '',
         totalCost: (j['totalCost'] as num?)?.toDouble() ?? 0,
         messages: ((j['messages'] as List?) ?? [])
             .map((e) => ChatMessage.fromJson(Map<String, dynamic>.from(e as Map)))
