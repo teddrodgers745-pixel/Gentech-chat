@@ -1,5 +1,7 @@
 // Copyright (c) 2026 Minkail. All rights reserved.
 
+import '../core/security/endpoint_policy.dart';
+
 /// Инструмент, который модель сможет вызывать. Два типа:
 ///  - http:  внешний HTTP-эндпоинт (GET/POST);
 ///  - model: другая модель по OpenAI-совместимому API
@@ -57,6 +59,10 @@ class Tool {
   /// Человекочитаемая подпись типа.
   String get typeLabel => isModel ? 'Модель-инструмент' : 'HTTP-инструмент';
 
+  /// L49-A: plain JSON без секретов: apiKey пуст, секретные заголовки
+  /// (Authorization, x-api-key, cookie, *token*/*secret*/*auth*)
+  /// вырезаны. Полный набор секретов инструмента хранит Keystore
+  /// (Storage.getTools/setTools), в памяти объект остаётся полным.
   Map<String, dynamic> toJson() => {
         'id': id,
         'name': name,
@@ -64,13 +70,28 @@ class Tool {
         'type': type,
         'endpoint': endpoint,
         'method': method,
-        'headers': headers,
+        'headers': plainHeaders,
         'parametersSchema': parametersSchema,
         'baseUrl': baseUrl,
-        'apiKey': apiKey,
+        'apiKey': '',
         'modelId': modelId,
         'apiType': apiType,
       };
+
+  /// Несекретные заголовки — единственные, которым можно в plain JSON.
+  Map<String, String> get plainHeaders => <String, String>{
+        for (final e in headers.entries)
+          if (!EndpointPolicy.isSecretHeaderName(e.key)) e.key: e.value,
+      };
+
+  /// Секретные заголовки — только в Keystore.
+  Map<String, String> get secretHeaders => <String, String>{
+        for (final e in headers.entries)
+          if (EndpointPolicy.isSecretHeaderName(e.key)) e.key: e.value,
+      };
+
+  bool get hasSecrets =>
+      apiKey.trim().isNotEmpty || secretHeaders.isNotEmpty;
 
   factory Tool.fromJson(Map<String, dynamic> j) {
     final rawType = ((j['type'] as String?) ?? typeHttp).trim();
