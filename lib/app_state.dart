@@ -8,9 +8,12 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'core/auth/polza_auth_service.dart';
 import 'core/models/learned_reasoning.dart';
+import 'core/models/model_identity.dart';
 import 'core/auth/routerai_auth_service.dart';
 import 'core/catalog/provider_catalog_service.dart';
 import 'core/search/search_strategy.dart';
+import 'core/security/endpoint_policy.dart';
+import 'core/security/secure_secret_store.dart';
 import 'core/storage.dart';
 import 'models.dart';
 import 'theme.dart';
@@ -75,11 +78,53 @@ class MissingConnectionKeyException implements Exception {
 /// ChatService._isRouterAi/_isPolza); '' — адрес не задан; 'custom' —
 /// сторонний провайдер с собственным ключом.
 String _connectionProviderOf(String url) {
-  final u = url.trim().toLowerCase();
-  if (u.contains('routerai.ru')) return 'RouterAI';
-  if (u.contains('polza.ai')) return 'Polza AI';
-  if (u.isEmpty) return '';
-  return 'custom';
+  // L49-A: точный домен по разобранному URI, не подстрока:
+  // evilpolza.ai и polza.ai.evil.example — не Polza.
+  final service = EndpointPolicy.serviceOf(url);
+  return service;
+}
+
+/// L49-A: ключ Gemini Live — только ключ отдельного Google-подключения
+/// (пресет или настройки, чей baseUrl указывает ровно на
+/// generativelanguage.googleapis.com). Ключ активного подключения
+/// Polza/RouterAI в Google никогда не уходит; без Google-подключения
+/// Live честно недоступен (пустая строка).
+String googleLiveApiKey() {
+  final active = presets.active;
+  if (active != null &&
+      EndpointPolicy.isGoogleLiveUrl(active.baseUrl) &&
+      active.apiKey.trim().isNotEmpty) {
+    return active.apiKey.trim();
+  }
+  for (final preset in presets.items) {
+    if (EndpointPolicy.isGoogleLiveUrl(preset.baseUrl) &&
+        preset.apiKey.trim().isNotEmpty) {
+      return preset.apiKey.trim();
+    }
+  }
+  if (EndpointPolicy.isGoogleLiveUrl(settings.baseUrl) &&
+      settings.apiKey.trim().isNotEmpty) {
+    return settings.apiKey.trim();
+  }
+  return '';
+}
+
+/// Модель Google-подключения для Live (пустая — модель по умолчанию
+/// провайдера Live, а не модель активного Polza/RouterAI-подключения).
+String googleLiveModel() {
+  final active = presets.active;
+  if (active != null && EndpointPolicy.isGoogleLiveUrl(active.baseUrl)) {
+    return active.model.trim();
+  }
+  for (final preset in presets.items) {
+    if (EndpointPolicy.isGoogleLiveUrl(preset.baseUrl)) {
+      return preset.model.trim();
+    }
+  }
+  if (EndpointPolicy.isGoogleLiveUrl(settings.baseUrl)) {
+    return settings.model.trim();
+  }
+  return '';
 }
 
 /// Активный пресет имеет приоритет; если он не выбран — работают прежние
@@ -124,7 +169,7 @@ EffectiveConfig effectiveConfig() {
   // RouterAI: кнопка «Использовать в чате» не переключала фактический
   // маршрут запросов.
   final routerRequested =
-      routerKey.isNotEmpty && settingsUrl.toLowerCase().contains('routerai.ru');
+      routerKey.isNotEmpty && EndpointPolicy.isRouterAiUrl(settingsUrl);
 
   // A2-2: ключ выбирается ТОЛЬКО среди источников, принадлежащих тому же
   // провайдеру, что и адрес запроса. Порядок: OAuth-сессия (самый свежий
@@ -325,6 +370,52 @@ EffectiveConfig effectiveConfig() {
   );
 }
 
+/// L49-B8: идентичность активной модели — connectionId +
+/// providerId + modelId фактического маршрута effectiveConfig().
+/// Пользовательский пресет, чьи адрес и ключ совпали с маршрутом,
+/// даёт подключение 'preset:<id>'; OAuth-сессии и настройки —
+/// 'polza'/'routerai'/'global' по адресу. Одна строка модели у
+/// двух провайдеров — две разные идентичности.
+ModelIdentity activeModelIdentity() {
+  EffectiveConfig? cfg;
+  try {
+    cfg = effectiveConfig();
+  } catch (_) {
+    cfg = null;
+  }
+  final pr = presets.active;
+  final isUserPreset =
+      pr != null && pr.id != PresetStore.defaultPresetId;
+  if (cfg == null) {
+    return ModelIdentity(
+      connectionId: isUserPreset ? 'preset:${pr.id}' : 'global',
+      providerId: providerIdForBaseUrl(
+        isUserPreset ? pr.baseUrl : settings.baseUrl,
+        explicit: isUserPreset ? pr.providerId : '',
+      ),
+      modelId: (isUserPreset && pr.model.trim().isNotEmpty
+              ? pr.model
+              : settings.model)
+          .trim(),
+    );
+  }
+  final presetMatchesRoute = isUserPreset &&
+      pr.baseUrl.trim().isNotEmpty &&
+      pr.apiKey.trim().isNotEmpty &&
+      cfg.baseUrl.trim() == pr.baseUrl.trim() &&
+      cfg.apiKey.trim() == pr.apiKey.trim();
+  return ModelIdentity(
+    connectionId: presetMatchesRoute
+        ? 'preset:${pr.id}'
+        : connectionIdForBaseUrl(cfg.baseUrl),
+    providerId: providerIdForBaseUrl(
+      cfg.baseUrl,
+      explicit: presetMatchesRoute ? pr.providerId : '',
+    ),
+    modelId: cfg.model.trim(),
+  );
+}
+
 class PresetStore extends ChangeNotifier {
   /// Идентификатор системного дефолтного пресета: создаётся автоматически
   /// при смене модели без активного пресета; удалить его нельзя.
@@ -353,26 +444,19 @@ class PresetStore extends ChangeNotifier {
   }
 
   Future<void> load() async {
-    final raw = await storage.getString('presets');
-    if (raw != null) {
-      try {
-        final list = jsonDecode(raw) as List;
-        _items
-          ..clear()
-          ..addAll(list
-              .map((e) => Preset.fromJson(Map<String, dynamic>.from(e as Map)))
-              .toList());
-      } catch (_) {}
-    }
+    // L49-A: ключи пресетов читаются из Keystore, legacy plain-ключи
+    // мигрируют внутри Storage.getPresets с проверкой записи.
+    final loaded = await storage.getPresets();
+    _items
+      ..clear()
+      ..addAll(loaded);
     _activeId = await storage.getString('activePresetId') ?? '';
     if (active == null) _activeId = '';
   }
 
   Future<void> _persist() async {
-    await storage.setString(
-      'presets',
-      jsonEncode(_items.map((p) => p.toJson()).toList()),
-    );
+    // L49-A: plain JSON без ключей; ключи — в Keystore (Storage).
+    await storage.setPresets(_items);
   }
 
   Future<void> setActive(String id) async {
@@ -525,7 +609,9 @@ class AppSettings extends ChangeNotifier {
   /// Для моделей с reasoning контроллер выставляет default_effort.
   String reasoningLevel = '';
 
-  /// Выбор пользователя ПО КАЖДОЙ модели (id модели -> уровень).
+  /// Выбор пользователя ПО КАЖДОЙ модели (ключ ModelIdentity ->
+  /// уровень; L49-B8: одна модель у двух провайдеров не делит
+  /// выбор).
   /// Используется, когда модель снова становится активной. Если записи
   /// нет, контроллер берёт default_effort каталога либо первый
   /// допустимый уровень.
@@ -566,10 +652,37 @@ class AppSettings extends ChangeNotifier {
     return model.trim();
   }
 
+  /// L49-A: чтение секрета настроек. Legacy plain-значение мигрирует
+  /// в Keystore с проверкой и удаляется только после успеха; явный
+  /// пустой legacy-ключ (старая версия писала '') означает «ключа
+  /// нет» и очищает Keystore; отсутствие legacy-ключа — читаем
+  /// Keystore.
+  Future<String> _loadSecret(
+    SharedPreferences p,
+    String legacyKey,
+    String secretName,
+  ) async {
+    if (p.containsKey(legacyKey)) {
+      final legacy = p.getString(legacyKey) ?? '';
+      if (legacy.trim().isEmpty) {
+        await secureSecrets.delete(secretName);
+        await p.remove(legacyKey);
+        return '';
+      }
+      final migrated = await secureSecrets.migrateLegacy(
+        name: secretName,
+        legacyValue: legacy,
+        deleteLegacy: () => p.remove(legacyKey),
+      );
+      return migrated ?? legacy;
+    }
+    return await secureSecrets.read(secretName) ?? '';
+  }
+
   Future<void> load() async {
     final p = await SharedPreferences.getInstance();
     _prefs = p;
-    apiKey = p.getString('apiKey') ?? apiKey;
+    apiKey = await _loadSecret(p, 'apiKey', SecretNames.settingsApiKey);
     baseUrl = p.getString('baseUrl') ?? baseUrl;
     model = p.getString('model') ?? model;
     systemPrompt = p.getString('systemPrompt') ?? systemPrompt;
@@ -585,7 +698,11 @@ class AppSettings extends ChangeNotifier {
     webSearchMode = p.getString('webSearchMode') ?? 'off';
     final rawSearchMode = p.getString('searchMode') ?? 'off';
     searchMode = SearchModes.isKnownId(rawSearchMode) ? rawSearchMode : 'off';
-    customSearchApiKey = p.getString('customSearchApiKey') ?? '';
+    customSearchApiKey = await _loadSecret(
+      p,
+      'customSearchApiKey',
+      SecretNames.customSearchApiKey,
+    );
     searchToolModel = p.getString('searchToolModel') ?? '';
     webSearchSupported = p.getBool('webSearchSupported') ?? false;
     providerSearchSupported =
@@ -639,10 +756,48 @@ class AppSettings extends ChangeNotifier {
     mcpEnabled = p.getBool('mcpEnabled') ?? true;
   }
 
-  Future<void> _persist() async {
+  /// Очередь сериализации _persist: быстрые смены настроек не должны
+  /// перезаписывать Keystore/plain в обратном порядке.
+  Future<void> _persistQueue = Future<void>.value();
+
+  Future<void> _persist() {
+    final run = _persistQueue.then((_) => _persistNow());
+    _persistQueue = run.then<void>((_) {}, onError: (_) {});
+    return run;
+  }
+
+  /// L49-A: секрет настроек — только Keystore. Legacy plain-ключ
+  /// удаляется после подтверждённой записи либо при явной очистке;
+  /// при недоступном Keystore plain-значение не создаётся заново
+  /// (секрет живёт в памяти процесса до следующего запуска).
+  Future<void> _persistSecret(
+    SharedPreferences p,
+    String legacyKey,
+    String secretName,
+    String value,
+  ) async {
+    if (value.trim().isEmpty) {
+      await secureSecrets.delete(secretName);
+      await p.remove(legacyKey);
+      return;
+    }
+    final verified = await secureSecrets.writeVerified(secretName, value);
+    if (verified) {
+      await p.remove(legacyKey);
+    } else if (p.getString(legacyKey) != value) {
+      // Keystore недоступен, а legacy хранит ДРУГОЕ (старое) значение:
+      // plain-секрет удаляется, чтобы старое значение не воскресло
+      // при следующем старте; новое живёт в памяти процесса.
+      // Совпадающее legacy-значение сохраняется для повторной
+      // миграции при следующем старте.
+      await p.remove(legacyKey);
+    }
+  }
+
+  Future<void> _persistNow() async {
     final p = _prefs;
     if (p == null) return;
-    await p.setString('apiKey', apiKey);
+    await _persistSecret(p, 'apiKey', SecretNames.settingsApiKey, apiKey);
     await p.setString('baseUrl', baseUrl);
     await p.setString('model', model);
     await p.setString('systemPrompt', systemPrompt);
@@ -657,7 +812,12 @@ class AppSettings extends ChangeNotifier {
     await p.setBool('webSearchEnabled', webSearchEnabled);
     await p.setString('webSearchMode', webSearchMode);
     await p.setString('searchMode', searchMode);
-    await p.setString('customSearchApiKey', customSearchApiKey);
+    await _persistSecret(
+      p,
+      'customSearchApiKey',
+      SecretNames.customSearchApiKey,
+      customSearchApiKey,
+    );
     await p.setString('searchToolModel', searchToolModel);
     await p.setBool('webSearchSupported', webSearchSupported);
     await p.setBool('isProviderSearchSupported', providerSearchSupported);
@@ -815,9 +975,9 @@ class AppSettings extends ChangeNotifier {
   void setReasoningLevel(String v) {
     final trimmed = v.trim();
     if (trimmed.isEmpty) return;
-    final model = currentModelId;
-    if (model.isNotEmpty) {
-      reasoningByModel[model] = trimmed;
+    final identity = activeModelIdentity();
+    if (identity.modelId.isNotEmpty) {
+      reasoningByModel[identity.key] = trimmed;
     }
     reasoningLevel = trimmed;
     _persist();
@@ -839,17 +999,49 @@ class AppSettings extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Сохранённый пользователем уровень для конкретной модели, либо null.
-  /// Запомненные уровни провайдера для модели (пусто — не учились).
-  List<String> learnedLevelsFor(String baseUrl, String model) =>
-      learnedReasoningLevels[learnedReasoningKey(baseUrl, model)] ??
-      const <String>[];
+  /// L49-B8: идентичность для выученных уровней: явная от
+  /// вызывающего (контроллер знает подключение каталога) либо
+  /// выведенная из адреса маршрута.
+  ModelIdentity _learnedIdentity(
+    String baseUrl,
+    String model, {
+    ModelIdentity? identity,
+  }) {
+    if (identity != null && identity.modelId.trim().isNotEmpty) {
+      return identity.withModel(model);
+    }
+    return modelIdentityForRoute(baseUrl: baseUrl, modelId: model);
+  }
 
-  /// Запоминает список уровней из ошибки провайдера навсегда.
+  /// Запомненные уровни провайдера для модели в этом подключении
+  /// (пусто — не учились). Старая запись по хосту+модели читается
+  /// только как запасная для того же провайдера: она уже была
+  /// провайдер-скоупом, чужим провайдерам не отдаётся.
+  List<String> learnedLevelsFor(
+    String baseUrl,
+    String model, {
+    ModelIdentity? identity,
+  }) {
+    final id = _learnedIdentity(baseUrl, model, identity: identity);
+    final scoped = learnedReasoningLevels[id.key];
+    if (scoped != null) return scoped;
+    if (providerIdForBaseUrl(baseUrl) == id.providerId) {
+      return learnedReasoningLevels[learnedReasoningKey(baseUrl, model)] ??
+          const <String>[];
+    }
+    return const <String>[];
+  }
+
+  /// Запоминает список уровней из ошибки провайдера навсегда —
+  /// по тройке connectionId+providerId+modelId.
   void rememberReasoningLevels(
-      String baseUrl, String model, List<String> levels) {
+    String baseUrl,
+    String model,
+    List<String> levels, {
+    ModelIdentity? identity,
+  }) {
     if (levels.isEmpty) return;
-    final key = learnedReasoningKey(baseUrl, model);
+    final key = _learnedIdentity(baseUrl, model, identity: identity).key;
     final prev = learnedReasoningLevels[key];
     if (prev != null && prev.join(',') == levels.join(',')) return;
     learnedReasoningLevels[key] = List<String>.of(levels);
@@ -857,10 +1049,14 @@ class AppSettings extends ChangeNotifier {
     notifyListeners();
   }
 
-  String? reasoningForModel(String modelId) {
-    final key = modelId.trim();
-    if (key.isEmpty) return null;
-    return reasoningByModel[key];
+  /// Сохранённый пользователем уровень для модели в конкретном
+  /// подключении, либо null. Без явной идентичности — активная;
+  /// старая запись по одной строке модели не читается: её
+  /// провайдер неизвестен, отдавать её чужому подключению нельзя.
+  String? reasoningForModel(String modelId, {ModelIdentity? identity}) {
+    final id = (identity ?? activeModelIdentity()).withModel(modelId);
+    if (id.modelId.isEmpty) return null;
+    return reasoningByModel[id.key];
   }
 
   void setAdvancedMode(bool v) {
