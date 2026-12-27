@@ -15,11 +15,18 @@ import '../models/param_spec.dart';
 /// и переживают обновление приложения. L49-B8: живые пути пишут и
 /// читают по тройке connectionId+providerId+modelId
 /// ('model_params_override_v2_<identity>') — параметры одной
-/// модели у Polza не включаются молча у RouterAI. Вызов без
-/// идентичности сохраняет старый ключ по строке модели
-/// (совместимость прямых вызовов/тестов); scoped-чтение старую
-/// запись без провайдера не подхватывает. Все операции терпимы к
-/// сбоям хранилища: ошибка чтения/записи возвращает null/false,
+/// модели у Polza не включаются молча у RouterAI.
+///
+/// Heal L49: запись до L49 лежала по одной строке модели без
+/// провайдера. Scoped-чтение при промахе МИГРИРУЕТ такую запись:
+/// переносит её в ключ своей тройки и удаляет legacy-ключ
+/// (claim-on-first-use). Настройки пользователя не теряются при
+/// обновлении, а второму провайдеру та же запись уже не достаётся.
+/// Вызов без идентичности (прямые вызовы/тесты) читает legacy,
+/// а при его отсутствии — единственную scoped-запись модели;
+/// при нескольких scoped-записях разных подключений возвращает
+/// null, а не чужую наугад. Все операции терпимы к сбоям
+/// хранилища: ошибка чтения/записи возвращает null/false,
 /// не роняя код.
 class UserParamOverrideStore {
   static const String _prefix = 'model_params_override_';
@@ -33,6 +40,25 @@ class UserParamOverrideStore {
     return '$_prefix${modelId.trim()}';
   }
 
+  static ModelParameters? _decode(String? raw) {
+    if (raw == null || raw.isEmpty) return null;
+    final decoded = jsonDecode(raw);
+    if (decoded is! Map) return null;
+    return ModelParameters.fromJson(Map<String, dynamic>.from(decoded));
+  }
+
+  /// Scoped-ключи всех подключений для ровно этой строки модели.
+  static List<String> _scopedKeysFor(SharedPreferences p, String id) {
+    final out = <String>[];
+    for (final k in p.getKeys()) {
+      if (!k.startsWith(_scopedPrefix)) continue;
+      final parts = k.substring(_scopedPrefix.length).split('|');
+      if (parts.length != 3) continue;
+      if (Uri.decodeComponent(parts.last) == id) out.add(k);
+    }
+    return out;
+  }
+
   /// Читает override модели; null — override не задан либо битый.
   Future<ModelParameters?> load(String modelId,
       {ModelIdentity? identity}) async {
@@ -40,11 +66,25 @@ class UserParamOverrideStore {
     if (id.isEmpty) return null;
     try {
       final p = await SharedPreferences.getInstance();
+      final scoped = identity != null && identity.isComplete;
       final raw = p.getString(keyFor(id, identity: identity));
-      if (raw == null || raw.isEmpty) return null;
-      final decoded = jsonDecode(raw);
-      if (decoded is! Map) return null;
-      return ModelParameters.fromJson(Map<String, dynamic>.from(decoded));
+      final hit = _decode(raw);
+      if (hit != null) return hit;
+      if (scoped) {
+        // Heal L49: legacy-запись без провайдера мигрирует в ключ
+        // этой тройки и удаляется — claim-on-first-use (см. класс).
+        final legacyKey = keyFor(id);
+        final legacy = _decode(p.getString(legacyKey));
+        if (legacy == null) return null;
+        await p.setString(
+            keyFor(id, identity: identity), jsonEncode(legacy.toJson()));
+        await p.remove(legacyKey);
+        return legacy;
+      }
+      // Без идентичности: единственная scoped-запись модели.
+      final keys = _scopedKeysFor(p, id);
+      if (keys.length != 1) return null;
+      return _decode(p.getString(keys.single));
     } catch (_) {
       return null;
     }
@@ -112,18 +152,32 @@ class UserParamOverrideStore {
       final p = await SharedPreferences.getInstance();
       await p.setString(
           keyFor(id, identity: identity), jsonEncode(copy.toJson()));
+      if (identity != null && identity.isComplete) {
+        // Legacy-запись той же модели superseded scoped-записью:
+        // иначе её позже «захватило» бы другое подключение.
+        await p.remove(keyFor(id));
+      }
     } catch (_) {
       // Хранилище недоступно — override не сохранится, приложение работает.
     }
   }
 
-  /// Удаляет override модели (если он был).
+  /// Удаляет override модели (если он был). Scoped-сброс удаляет
+  /// и legacy-запись той же модели, иначе она воскресла бы
+  /// миграцией при следующем чтении; сброс без идентичности
+  /// удаляет legacy и все scoped-записи модели.
   Future<void> clear(String modelId, {ModelIdentity? identity}) async {
     final id = modelId.trim();
     if (id.isEmpty) return;
     try {
       final p = await SharedPreferences.getInstance();
       await p.remove(keyFor(id, identity: identity));
+      await p.remove(keyFor(id));
+      if (identity == null || !identity.isComplete) {
+        for (final k in _scopedKeysFor(p, id)) {
+          await p.remove(k);
+        }
+      }
     } catch (_) {
       // Хранилище недоступно — сбрасывать нечего.
     }
