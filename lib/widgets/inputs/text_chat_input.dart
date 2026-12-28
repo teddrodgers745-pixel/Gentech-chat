@@ -509,13 +509,21 @@ class _TextChatInputState extends State<TextChatInput> {
   }) {
     return showModalBottomSheet<void>(
       context: context,
+      // L62 heal: без isScrollControlled шторка ограничена
+      // половиной экрана и перечень типа переполнял её на 15px
+      // (сборка #1083). Окошко прокручивается и не выше 85%.
+      isScrollControlled: true,
       backgroundColor: p.surface,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
       builder: (sheetContext) {
         final bottomInset = MediaQuery.viewPaddingOf(sheetContext).bottom;
-        return Padding(
+        return ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: MediaQuery.sizeOf(sheetContext).height * 0.85,
+          ),
+          child: SingleChildScrollView(
           padding: EdgeInsets.fromLTRB(16, 14, 16, 12 + bottomInset),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -594,6 +602,7 @@ class _TextChatInputState extends State<TextChatInput> {
                   ),
                 ),
             ],
+          ),
           ),
         );
       },
