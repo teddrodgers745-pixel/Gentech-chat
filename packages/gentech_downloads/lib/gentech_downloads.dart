@@ -14,6 +14,7 @@ import 'package:flutter/services.dart';
 
 class GentechDownloads {
   static const MethodChannel _channel = MethodChannel('app.gentech/downloads');
+  static int _printJobSeq = 0;
 
   /// Сохраняет [bytes] как Download/GenTech/[fileName].
   /// Возвращает человеческий путь вида «Download/GenTech/имя.pdf»
@@ -62,13 +63,25 @@ class GentechDownloads {
     required String html,
     required String title,
   }) async {
-    // L43: честный таймаут вместо вечного зависания конвертации.
+    // L54: ожидание в очереди и выполнение считаются раздельно:
+    // нативный таймаут выполнения 60 с стартует с начала задания,
+    // Dart ждёт очередь + выполнение (до 5 мин) и по истечении
+    // отменяет именно это задание в нативной очереди, а не бросает
+    // его висеть. Раньше Dart-таймаут 70 с от вызова убивал второе
+    // задание, пока первое ещё печаталось.
+    final jobId = 'print-${++_printJobSeq}';
     final result = await _channel
         .invokeMapMethod<String, dynamic>(
           'htmlToPdf',
-          <String, dynamic>{'html': html, 'title': title},
+          <String, dynamic>{'html': html, 'title': title, 'jobId': jobId},
         )
-        .timeout(const Duration(seconds: 70));
+        .timeout(const Duration(minutes: 5), onTimeout: () async {
+          try {
+            await _channel.invokeMethod<bool>(
+                'cancelHtmlToPdf', <String, dynamic>{'jobId': jobId});
+          } catch (_) {}
+          throw TimeoutException('Печать в PDF заняла слишком долго');
+        });
     final bytes = result?['bytes'];
     if (bytes is! Uint8List || bytes.isEmpty) {
       throw StateError('Печать HTML не отдала PDF');

@@ -336,6 +336,10 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
       });
       _loadResumePage();
       if (meta != null) widget.onMetaChanged?.call(meta);
+      if (data.isFallbackPdf) {
+        _snack('PDF собран упрощённым способом: печатный движок '
+            'недоступен, оформление может отличаться');
+      }
     } catch (_) {
       if (!mounted || token != _convertToken) return;
       setState(() {

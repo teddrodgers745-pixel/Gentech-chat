@@ -104,6 +104,11 @@ class GentechDownloadsPlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
             handleHtmlToPdf(call, result)
             return
         }
+        if (call.method == "cancelHtmlToPdf") {
+            val jobId = call.argument<String>("jobId")
+            result.success(jobId != null && cancelPrintJob(jobId))
+            return
+        }
         if (call.method == "generationService" ||
             call.method == "notificationPermission"
         ) {
@@ -462,14 +467,23 @@ class GentechDownloadsPlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
     // Одно задание за раз: очередь честно ждёт.
     // -----------------------------------------------------------------
 
-    private data class HtmlPrintJob(
+    private class HtmlPrintJob(
+        val id: String,
         val html: String,
         val title: String,
         val result: Result,
-    )
+    ) {
+        // L54: сигналы отмены layout/write и флаг отмены активного
+        // задания; завершение ровно одно (finished в pumpPrintQueue).
+        val layoutSignal = CancellationSignal()
+        val writeSignal = CancellationSignal()
+        @Volatile var cancelled = false
+        var cancelActive: (() -> Unit)? = null
+    }
 
     private val printQueue = ArrayDeque<HtmlPrintJob>()
     private var printBusy = false
+    private var activePrintJob: HtmlPrintJob? = null
 
     private fun handleHtmlToPdf(call: MethodCall, result: Result) {
         val html = call.argument<String>("html")
@@ -478,17 +492,42 @@ class GentechDownloadsPlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
             return
         }
         val title = call.argument<String>("title")?.trim().orEmpty()
-        printQueue.addLast(HtmlPrintJob(html, title, result))
+        val jobId = call.argument<String>("jobId")?.trim()
+            ?.takeIf { it.isNotEmpty() } ?: "print-${System.nanoTime()}"
+        printQueue.addLast(HtmlPrintJob(jobId, html, title, result))
         pumpPrintQueue()
+    }
+
+    // L54: отмена доходит до нативной очереди: ждущее задание
+    // снимается с честной ошибкой, активное — через сигналы
+    // layout/write и завершение ровно один раз.
+    private fun cancelPrintJob(jobId: String): Boolean {
+        val queued = printQueue.firstOrNull { it.id == jobId }
+        if (queued != null) {
+            printQueue.remove(queued)
+            queued.result.error("print_cancelled", "Печать PDF отменена", null)
+            return true
+        }
+        val active = activePrintJob
+        if (active != null && active.id == jobId) {
+            active.cancelled = true
+            try { active.layoutSignal.cancel() } catch (_: Exception) {}
+            try { active.writeSignal.cancel() } catch (_: Exception) {}
+            active.cancelActive?.invoke()
+            return true
+        }
+        return false
     }
 
     private fun pumpPrintQueue() {
         if (printBusy) return
         val job = printQueue.removeFirstOrNull() ?: return
         printBusy = true
+        activePrintJob = job
         val ctx: Context? = activity ?: context
         if (ctx == null) {
             printBusy = false
+            activePrintJob = null
             job.result.error("print_failed", "Нет контекста для печати", null)
             pumpPrintQueue()
             return
@@ -519,6 +558,7 @@ class GentechDownloadsPlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
             finished = true
             cleanup()
             printBusy = false
+            activePrintJob = null
             job.result.error(
                 "print_failed",
                 message ?: "Печать в PDF не удалась",
@@ -532,11 +572,14 @@ class GentechDownloadsPlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
             finished = true
             cleanup()
             printBusy = false
+            activePrintJob = null
             job.result.success(
                 mapOf("bytes" to bytes, "pageCount" to pageCount),
             )
             pumpPrintQueue()
         }
+
+        job.cancelActive = { fail("Печать PDF отменена") }
 
         var adapterStarted = false
 
@@ -558,7 +601,7 @@ class GentechDownloadsPlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
                 adapter.onLayout(
                     null,
                     attrs,
-                    CancellationSignal(),
+                    job.layoutSignal,
                     GentechLayoutResultCallback(
                         object : GentechLayoutResultCallback.Callback {
                             override fun onLayoutFinished(
@@ -591,7 +634,7 @@ class GentechDownloadsPlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
                                     adapter.onWrite(
                                         arrayOf(PageRange.ALL_PAGES),
                                         pfd,
-                                        CancellationSignal(),
+                                        job.writeSignal,
                                         GentechWriteResultCallback(
                                             object :
                                                 GentechWriteResultCallback.Callback {

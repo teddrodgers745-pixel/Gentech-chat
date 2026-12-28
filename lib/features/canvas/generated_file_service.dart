@@ -80,12 +80,18 @@ class GeneratedFileData {
   final Uint8List bytes;
   final int? pageCount;
 
+  /// L54: PDF собран запасным генератором package:pdf, а не
+  /// Chromium. Такой результат не кэшируется как полноценный и
+  /// пользователю честно показывается упрощённая сборка.
+  final bool isFallbackPdf;
+
   const GeneratedFileData({
     required this.fileName,
     required this.format,
     required this.mimeType,
     required this.bytes,
     this.pageCount,
+    this.isFallbackPdf = false,
   });
 }
 
@@ -232,6 +238,7 @@ Future<GeneratedFileData> buildGeneratedFileData({
         mimeType: 'application/pdf',
         bytes: bytes,
         pageCount: pdfPageCount(bytes),
+        isFallbackPdf: true,
       );
     }
     // Валидация вне catch: битый/слишком длинный результат печати
@@ -305,10 +312,16 @@ class PdfExportService {
       fontsLoader: fontsLoader,
       htmlPdfPrinter: htmlPdfPrinter,
     );
-    if (key != null && data.format == 'pdf') {
+    if (key != null && data.format == 'pdf' && !data.isFallbackPdf) {
       _pdfCache[key] = data;
-      while (_pdfCache.length > 4) {
-        _pdfCache.remove(_pdfCache.keys.first);
+      // L54: кэш ограничен и количеством, и суммарной памятью.
+      var totalBytes =
+          _pdfCache.values.fold<int>(0, (sum, d) => sum + d.bytes.length);
+      while (_pdfCache.length > 4 || totalBytes > 32 * 1024 * 1024) {
+        final evicted = _pdfCache.remove(_pdfCache.keys.first);
+        if (evicted == null) break;
+        totalBytes -= evicted.bytes.length;
+        if (_pdfCache.isEmpty) break;
       }
     }
     return data;
@@ -362,6 +375,18 @@ Future<GeneratedFileMeta> storeGeneratedFileData({
   final file = File(
       '${base.path}/${safeId}_${hash.substring(0, 12)}.${data.format}');
   await file.writeAsBytes(data.bytes, flush: true);
+  // L54: старые внутренние файлы этого сообщения по прежним хэшам
+  // больше ни на что не ссылаются — чистим только папку generated
+  // приложения, Download/GenTech не трогаем никогда.
+  try {
+    await for (final entity in base.list()) {
+      if (entity is File &&
+          entity.path != file.path &&
+          entity.uri.pathSegments.last.startsWith('${safeId}_')) {
+        await entity.delete();
+      }
+    }
+  } catch (_) {}
   return GeneratedFileMeta(
     fileName: data.fileName,
     format: data.format,
