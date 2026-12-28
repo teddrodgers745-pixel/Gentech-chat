@@ -132,6 +132,8 @@ void main() {
     expect(printCalls, hasLength(1));
     printCalls[0].complete((bytes: pdfBytes, pageCount: 17));
     await _until(tester, find.byKey(const ValueKey('canvas_pdf_edit')));
+    await _until(
+        tester, find.byKey(const ValueKey('file_viewer_pdf_page_0')));
     await tester.pump(const Duration(milliseconds: 100));
 
     // Нажатие на текст страницы открывает редактор блока.
