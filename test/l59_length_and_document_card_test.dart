@@ -151,6 +151,9 @@ void main() {
     late Map<String, dynamic> lastRequest;
 
     setUp(() async {
+      // flutter_test мокает HttpClient на 400; локальной фикстуре нужен
+      // настоящий клиент (как в l10_reasoning_e2e).
+      HttpOverrides.global = null;
       lastRequest = <String, dynamic>{};
       server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     });
