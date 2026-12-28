@@ -1040,6 +1040,7 @@ class _PdfPagesViewState extends State<PdfPagesView>
   final Map<int, Uint8List> _lastBytes = <int, Uint8List>{};
   final Map<int, double> _heights = <int, double>{};
   late Future<int> _pageCount;
+  int? _lastPageCount;
   int _currentPage = 1;
   double _pageWidth = 360;
   Size _viewport = Size.zero;
@@ -1114,26 +1115,13 @@ class _PdfPagesViewState extends State<PdfPagesView>
       });
     }
     if (oldWidget.path != widget.path) {
-      // L47-аудит: число страниц, масштаб и позиция — от нового
-      // документа, а не от прежнего (пересборка после правки).
+      // L56: тот же документ пересобран после правки — масштаб,
+      // позиция, высоты и уже отрисованные страницы сохраняются,
+      // новые рендеры догоняют поверх прежних картинок. Раньше
+      // всё сбрасывалось: зум пропадал, список прыгал в начало,
+      // страницы перерисовывались со спиннерами.
       _pageCount = widget.renderer.pageCount(widget.path);
       _cache.clear();
-      _lastBytes.clear();
-      _heights.clear();
-      _scale = 1;
-      _renderScale = 1;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted) return;
-        if (_vScroll.hasClients) _vScroll.jumpTo(0);
-        if (_hScroll.hasClients) _hScroll.jumpTo(0);
-      });
-      _currentPage = widget.initialPage < 1 ? 1 : widget.initialPage;
-      _initialJumpDone = false;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && _currentPage > 1) {
-          jumpToPage(_currentPage, animate: false);
-        }
-      });
     }
   }
 
@@ -1699,11 +1687,17 @@ class _PdfPagesViewState extends State<PdfPagesView>
     return FutureBuilder<int>(
       future: _pageCount,
       builder: (context, snapshot) {
-        if (snapshot.connectionState != ConnectionState.done) {
+        if (snapshot.connectionState == ConnectionState.done &&
+            (snapshot.data ?? 0) > 0) {
+          _lastPageCount = snapshot.data;
+        }
+        if (snapshot.connectionState != ConnectionState.done &&
+            _lastPageCount == null) {
           return const Center(
               child: CircularProgressIndicator(strokeWidth: 2));
         }
-        if (snapshot.hasError || (snapshot.data ?? 0) <= 0) {
+        if (snapshot.connectionState == ConnectionState.done &&
+            (snapshot.hasError || (snapshot.data ?? 0) <= 0)) {
           return Center(
             child: Padding(
               padding: const EdgeInsets.all(32),
@@ -1745,7 +1739,7 @@ class _PdfPagesViewState extends State<PdfPagesView>
             ),
           );
         }
-        final count = snapshot.data!;
+        final count = snapshot.data ?? _lastPageCount ?? 0;
         final current = _currentPage.clamp(1, count);
         return LayoutBuilder(
           builder: (context, constraints) {

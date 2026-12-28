@@ -472,6 +472,7 @@ class GentechDownloadsPlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
         val html: String,
         val title: String,
         val result: Result,
+        val group: String? = null,
     ) {
         // L54: сигналы отмены layout/write и флаг отмены активного
         // задания; завершение ровно одно (finished в pumpPrintQueue).
@@ -494,7 +495,31 @@ class GentechDownloadsPlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
         val title = call.argument<String>("title")?.trim().orEmpty()
         val jobId = call.argument<String>("jobId")?.trim()
             ?.takeIf { it.isNotEmpty() } ?: "print-${System.nanoTime()}"
-        printQueue.addLast(HtmlPrintJob(jobId, html, title, result))
+        val group = call.argument<String>("jobGroup")?.trim()
+            ?.takeIf { it.isNotEmpty() }
+        // L56: новое задание того же документа отменяет
+        // устаревшие: ждущие в очереди снимаются, активное
+        // прерывается сигналами. Иначе правка блока ждала за
+        // полной перепечаткой прежней версии документа.
+        if (group != null) {
+            val stale = printQueue.filter { it.group == group }
+            for (job in stale) {
+                printQueue.remove(job)
+                job.result.error(
+                    "print_cancelled",
+                    "Печать PDF отменена: документ обновлён",
+                    null,
+                )
+            }
+            val active = activePrintJob
+            if (active != null && active.group == group) {
+                active.cancelled = true
+                try { active.layoutSignal.cancel() } catch (_: Exception) {}
+                try { active.writeSignal.cancel() } catch (_: Exception) {}
+                active.cancelActive?.invoke()
+            }
+        }
+        printQueue.addLast(HtmlPrintJob(jobId, html, title, result, group))
         pumpPrintQueue()
     }
 

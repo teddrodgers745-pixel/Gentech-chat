@@ -62,6 +62,7 @@ class GentechDownloads {
   static Future<({Uint8List bytes, int? pageCount})> htmlToPdf({
     required String html,
     required String title,
+    String? jobGroup,
   }) async {
     // L54: ожидание в очереди и выполнение считаются раздельно:
     // нативный таймаут выполнения 60 с стартует с начала задания,
@@ -73,7 +74,12 @@ class GentechDownloads {
     final result = await _channel
         .invokeMapMethod<String, dynamic>(
           'htmlToPdf',
-          <String, dynamic>{'html': html, 'title': title, 'jobId': jobId},
+          <String, dynamic>{
+            'html': html,
+            'title': title,
+            'jobId': jobId,
+            'jobGroup': jobGroup,
+          },
         )
         .timeout(const Duration(minutes: 5), onTimeout: () async {
           try {

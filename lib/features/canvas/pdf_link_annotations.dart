@@ -419,6 +419,36 @@ PdfTextLine? pdfLineAtPoint(
 /// Ссылки PDF: сначала PDFBox по пути файла (видит сжатые
 /// аннотации Chromium), при недоступности канала — прежний
 /// текстовый разбор байтов (наши markdown-PDF).
+/// L56: ссылки и строки одним разбором PDFBox. Раньше Canvas
+/// ждал разбор ссылок (PDFBox извлекает все глифы и строки
+/// документа) до показа новых страниц, а строки потом
+/// извлекал второй раз при первом нажатии на текст.
+Future<({List<PdfLinkAnnotation> links, List<PdfTextLine> lines})>
+    loadPdfLinksAndLines({
+  required String path,
+  Uint8List? bytes,
+  Future<Map<String, dynamic>?> Function(String path)? inspectLoader,
+}) async {
+  try {
+    final result = inspectLoader != null
+        ? await inspectLoader(path)
+        : await GentechDownloads.pdfInspect(path: path);
+    final links = pdfLinksFromInspect(result?['links']);
+    final lines = pdfTextLinesFromInspect(result?['lines']);
+    if (links.isNotEmpty || lines.isNotEmpty) {
+      return (links: links, lines: lines);
+    }
+  } catch (_) {
+    // Канала нет (тесты/не Android): текстовый разбор ниже.
+  }
+  return (
+    links: bytes == null
+        ? const <PdfLinkAnnotation>[]
+        : parsePdfLinkAnnotations(bytes),
+    lines: const <PdfTextLine>[],
+  );
+}
+
 Future<List<PdfLinkAnnotation>> loadPdfLinkAnnotations({
   required String path,
   Uint8List? bytes,

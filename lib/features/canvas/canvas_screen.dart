@@ -224,6 +224,11 @@ class _CanvasScreenState extends State<CanvasScreen> {
   Future<void>? _converting;
   int _convertToken = 0;
 
+  /// L56: какая конвертация уже идёт (формат+хэш снимка).
+  /// Повторный запрос той же сборки (переключение режима во
+  /// время печати) не ставит второе задание в очередь печати.
+  String? _convertingKey;
+
   /// L49-B7: готовый файл, с которым открыли Canvas, устарел
   /// относительно документа (хэш не совпал). Метка в шапке и
   /// предложение обновить; после пересборки снимается.
@@ -300,25 +305,20 @@ class _CanvasScreenState extends State<CanvasScreen> {
       bytes: bytes,
       pageCount: meta.pageCount,
     );
-    final links = meta.format == 'pdf'
-        ? await loadPdfLinkAnnotations(
-            path: meta.localPath,
-            bytes: bytes,
-            inspectLoader: widget.onMetaChanged == null &&
-                    widget.pdfInspectLoader == null
-                ? (path) async => null
-                : widget.pdfInspectLoader,
-          )
-        : const <PdfLinkAnnotation>[];
     if (!mounted) return;
+    // L56: страницы показываем сразу, разбор ссылок/строк
+    // PDFBox догружается фоном и не держит экран.
     setState(() {
       _exportFormat = meta.format;
       _converted = data;
       _convertedPath = meta.format == 'pdf' ? meta.localPath : null;
       _convertedHash = meta.sourceHash;
-      _convertedLinks = links;
+      _convertedLinks = const <PdfLinkAnnotation>[];
       _generatedFileStale = stale;
     });
+    if (meta.format == 'pdf') {
+      _refreshPdfLinksAndLines(meta.localPath, bytes);
+    }
     if (stale) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
@@ -470,11 +470,15 @@ class _CanvasScreenState extends State<CanvasScreen> {
   /// превью. Ошибка честная: прежний формат и прежнее превью
   /// остаются, повторный выбор того же формата снова пытается.
   void _changeExportFormat(String format, {bool keepEdit = false}) {
+    final hash = generatedFileSourceHash(_controller.text);
     if (format == _exportFormat &&
         _converted != null &&
-        _convertedHash == generatedFileSourceHash(_controller.text)) {
+        _convertedHash == hash) {
       return;
     }
+    // L56: та же сборка уже печатается — второе задание в
+    // очередь не ставим, ждём первое.
+    if (_convertingKey == '$format|$hash') return;
     final future = _convertExportFormat(format, keepEdit: keepEdit);
     _converting = future;
   }
@@ -482,10 +486,15 @@ class _CanvasScreenState extends State<CanvasScreen> {
   Future<void> _convertExportFormat(String format,
       {bool keepEdit = false}) async {
     final token = ++_convertToken;
+    _convertingKey =
+        '$format|${generatedFileSourceHash(_controller.text)}';
     final previousFormat = _converted?.format ?? _exportFormat;
     // Несохранённая ручная правка сначала становится версией,
     // чтобы карточка и превью соответствовали документу.
-    if (_dirty && !await _saveManual()) return;
+    if (_dirty && !await _saveManual()) {
+      if (token == _convertToken) _convertingKey = null;
+      return;
+    }
     if (!mounted || token != _convertToken) return;
     setState(() {
       _busy = true;
@@ -498,6 +507,7 @@ class _CanvasScreenState extends State<CanvasScreen> {
         text: _controller.text,
         type: _doc.type,
         language: _doc.language,
+        id: _doc.id,
       );
       final data = await PdfExportService.buildSnapshot(
         source: source,
@@ -530,28 +540,23 @@ class _CanvasScreenState extends State<CanvasScreen> {
             ? meta.localPath
             : await _writeTempPdf(data);
       }
-      // Разбор PDFBox по каналу — только когда есть кому отдать
-      // результат или подменён загрузчик: без канала (тесты)
-      // вызов висел и конвертация не завершалась.
-      final links = path == null
-          ? const <PdfLinkAnnotation>[]
-          : await loadPdfLinkAnnotations(
-              path: path,
-              bytes: data.bytes,
-              inspectLoader: widget.onMetaChanged == null &&
-                      widget.pdfInspectLoader == null
-                  ? (path) async => null
-                  : widget.pdfInspectLoader,
-            );
       if (!mounted || token != _convertToken) return;
+      // L56: новые страницы показываем сразу после печати.
+      // Раньше перед показом ждали разбор PDFBox (все глифы и
+      // строки 17 страниц) — экран висел на спиннере дольше
+      // самой печати. Ссылки и строки догружаются фоном.
       setState(() {
         _busy = false;
+        _convertingKey = null;
         _converted = data;
         _convertedPath = path;
         _convertedHash = generatedFileSourceHash(source.text);
-        _convertedLinks = links;
+        _convertedLinks = const <PdfLinkAnnotation>[];
+        _pdfLines = const <PdfTextLine>[];
+        _pdfLinesPath = null;
         _generatedFileStale = false;
       });
+      if (path != null) _refreshPdfLinksAndLines(path, data.bytes);
       if (meta != null) widget.onMetaChanged?.call(meta);
       if (data.isFallbackPdf) {
         _snack('PDF собран упрощённым способом: печатный движок '
@@ -561,12 +566,36 @@ class _CanvasScreenState extends State<CanvasScreen> {
       if (!mounted || token != _convertToken) return;
       setState(() {
         _busy = false;
+        _convertingKey = null;
         _exportFormat = previousFormat;
       });
       _snack('Не удалось собрать файл в формате '
           '${canvasExportFormatLabel(format, _doc.type, _doc.language)}. '
           'Документ не изменён.');
     }
+  }
+
+  /// L56: ссылки и строки PDF одним фоновым разбором после
+  /// показа страниц. Результат применяется, только если экран
+  /// всё ещё показывает тот же файл.
+  void _refreshPdfLinksAndLines(String path, Uint8List bytes) {
+    loadPdfLinksAndLines(
+      path: path,
+      bytes: bytes,
+      inspectLoader:
+          widget.onMetaChanged == null && widget.pdfInspectLoader == null
+              ? (path) async => null
+              : widget.pdfInspectLoader,
+    ).then((result) {
+      if (!mounted || _convertedPath != path) return;
+      setState(() {
+        _convertedLinks = result.links;
+        if (result.lines.isNotEmpty) {
+          _pdfLines = result.lines;
+          _pdfLinesPath = path;
+        }
+      });
+    }).catchError((_) {});
   }
 
   Future<String?> _writeTempPdf(GeneratedFileData data) async {
@@ -671,15 +700,27 @@ class _CanvasScreenState extends State<CanvasScreen> {
                             ),
                           ],
                           selected: <_CanvasMode>{_mode},
-                          onSelectionChanged: _busy
-                              ? null
-                              : (s) => _setMode(s.first),
+                          // L56: режим можно переключать и во
+                          // время перепечатки PDF — страницы
+                          // остаются на экране.
+                          onSelectionChanged: (s) => _setMode(s.first),
                           style: const ButtonStyle(
                             visualDensity: VisualDensity.compact,
                           ),
                         ),
                         const Spacer(),
-                        if (_dirty)
+                        if (_busy && _exportFormat == 'pdf')
+                          Text(
+                            _converted != null &&
+                                    _convertedHash !=
+                                        generatedFileSourceHash(
+                                            _controller.text)
+                                ? 'Правка сохранена · PDF обновляется…'
+                                : 'PDF собирается…',
+                            key: const ValueKey('canvas_pdf_updating'),
+                            style: TextStyle(fontSize: 12, color: p.accent),
+                          )
+                        else if (_dirty)
                           Text(
                             'не сохранено',
                             style: TextStyle(fontSize: 12, color: p.accent),
@@ -705,13 +746,17 @@ class _CanvasScreenState extends State<CanvasScreen> {
 
   Widget _buildPreview(Palette p) {
     final converted = _converted;
+    // L56: во время перепечатки после правки показываем прежние
+    // страницы, а не спиннер/исходник: правка уже сохранена
+    // версией, PDF догоняет фоном.
     if (converted != null &&
-        _convertedHash == generatedFileSourceHash(_controller.text) &&
+        (_convertedHash == generatedFileSourceHash(_controller.text) ||
+            _busy) &&
         converted.format == _exportFormat) {
       // Показан именно выбранный формат, как в просмотрщике.
       if (converted.format == 'pdf' && _convertedPath != null) {
         return PdfPagesView(
-          key: ValueKey('canvas_pdf_preview_${_convertedPath!}'),
+          key: const ValueKey('canvas_pdf_preview'),
           path: _convertedPath!,
           renderer:
               widget.pdfRenderer ?? const ChannelPdfPageRenderer(),
@@ -795,12 +840,15 @@ class _CanvasScreenState extends State<CanvasScreen> {
   Widget _buildDocumentEditor(Palette p) {
     if (_exportFormat == 'pdf') {
       final converted = _converted;
-      final actual = converted != null &&
+      // L56: прежние страницы остаются на экране, пока новый
+      // PDF печатается. Раньше хэш после правки не совпадал и
+      // весь экран заменялся спиннером на время перепечатки
+      // 17 страниц — выглядело зависанием.
+      if (converted != null &&
           converted.format == 'pdf' &&
-          _convertedHash == generatedFileSourceHash(_controller.text);
-      if (actual && _convertedPath != null) {
+          _convertedPath != null) {
         return PdfPagesView(
-          key: ValueKey('canvas_pdf_edit_${_convertedPath!}'),
+          key: const ValueKey('canvas_pdf_edit'),
           path: _convertedPath!,
           renderer:
               widget.pdfRenderer ?? const ChannelPdfPageRenderer(),
@@ -998,7 +1046,10 @@ class _CanvasScreenState extends State<CanvasScreen> {
   /// Нажатие на текст страницы PDF: строка под пальцем из
   /// PDFBox, блок исходника по тексту строки, редактор блока.
   Future<void> _onPdfTextTap(int page, Offset normalized) async {
-    if (_busy) return;
+    if (_busy) {
+      _snack('PDF ещё обновляется после правки…');
+      return;
+    }
     final path = _convertedPath;
     if (path == null) return;
     if (_pdfLinesPath != path) {

@@ -41,11 +41,17 @@ class GeneratedFileSource {
   final CanvasDocType type;
   final String language;
 
+  /// L56: стабильный id документа для очереди печати: новое
+  /// задание того же документа отменяет устаревшие задания в
+  /// очереди, а не ждёт за ними полную перепечатку.
+  final String? id;
+
   const GeneratedFileSource({
     required this.title,
     required this.text,
     required this.type,
     required this.language,
+    this.id,
   });
 }
 
@@ -59,6 +65,7 @@ GeneratedFileSource? resolveGeneratedFileSource({
       text: document.text,
       type: document.type,
       language: document.language,
+      id: document.id,
     );
   }
   if (candidate != null && candidate.text.trim().isNotEmpty) {
@@ -104,8 +111,10 @@ typedef HtmlPdfPrinter = Future<({Uint8List bytes, int? pageCount})>
 Future<({Uint8List bytes, int? pageCount})> _defaultHtmlPdfPrinter({
   required String html,
   required String title,
+  String? jobGroup,
 }) =>
-    GentechDownloads.htmlToPdf(html: html, title: title);
+    GentechDownloads.htmlToPdf(
+        html: html, title: title, jobGroup: jobGroup);
 
 Future<CanvasPdfFonts>? _fontsCache;
 
@@ -216,10 +225,13 @@ Future<GeneratedFileData> buildGeneratedFileData({
     };
     ({Uint8List bytes, int? pageCount}) printed;
     try {
-      printed = await (htmlPdfPrinter ?? _defaultHtmlPdfPrinter)(
-        html: printHtml,
-        title: source.title,
-      );
+      printed = htmlPdfPrinter != null
+          ? await htmlPdfPrinter(html: printHtml, title: source.title)
+          : await _defaultHtmlPdfPrinter(
+              html: printHtml,
+              title: source.title,
+              jobGroup: source.id,
+            );
     } catch (_) {
       if (source.type == CanvasDocType.html) rethrow;
       // Запасной путь markdown/кода: прежний генератор L33.
