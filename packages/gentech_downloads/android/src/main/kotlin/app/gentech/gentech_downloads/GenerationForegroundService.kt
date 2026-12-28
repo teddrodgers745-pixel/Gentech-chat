@@ -67,6 +67,16 @@ class GenerationForegroundService : Service() {
         stopSelf()
     }
 
+    // L55: Android 15 вызывает именно эту сигнатуру с типом службы
+    // для dataSync-лимита; без неё система может убить процесс.
+    // Частичный ответ уже периодически сохраняется Dart-стороной,
+    // авто-повтора запроса с неизвестным результатом нет — только
+    // честное «Продолжить» новым платным запросом по нажатию.
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
+    }
+
     private fun buildNotification(count: Int): Notification {
         val manager =
             getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -77,8 +87,8 @@ class GenerationForegroundService : Service() {
                 NotificationManager.IMPORTANCE_LOW,
             ).apply {
                 description =
-                    "Показывается, пока GenTech генерирует ответ, " +
-                        "чтобы генерация не прерывалась в фоне"
+                    "Показывается, пока GenTech создаёт ответ. " +
+                        "Прогресс сохраняется"
                 setShowBadge(false)
             }
             manager.createNotificationChannel(channel)
@@ -95,11 +105,13 @@ class GenerationForegroundService : Service() {
                     PendingIntent.FLAG_IMMUTABLE,
             )
         }
+        // L55: честный текст без обещания, которое Android не
+        // гарантирует.
         val text = if (count > 1) {
-            "Идёт генераций: $count. Можно свернуть приложение — " +
-                "ответы не прервутся."
+            "Идёт генераций: $count. GenTech продолжает создавать " +
+                "ответы. Прогресс сохраняется."
         } else {
-            "Можно свернуть приложение — ответ не прервётся."
+            "GenTech продолжает создавать ответ. Прогресс сохраняется."
         }
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             Notification.Builder(this, CHANNEL_ID)

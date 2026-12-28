@@ -1488,7 +1488,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
               ..errorCode = 'interrupted'
               ..errorText = 'Ответ прервался, пока приложение было '
                   'свёрнуто. Частичный текст сохранён; '
-                  '«Продолжить» допишет его с того же места.';
+                  '«Продолжить» допишет его с того же места новым '
+                  'платным запросом.';
             repaired = true;
           }
         }
@@ -1692,6 +1693,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         for (final gen in _generations.values) {
           gen.backgrounded = true;
         }
+        // L55: частичный прогресс на диск сразу при сворачивании,
+        // не дожидаясь периодического сохранения по чанку.
+        if (_generations.isNotEmpty) unawaited(store.save());
       }
       _resetPinchState();
       // L35-keyboard-resume (живой баг Tedd 2026-12-25): свернули
@@ -4993,7 +4997,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         ..errorCode = 'interrupted'
         ..errorText = 'Ответ прервался, пока приложение было '
             'свёрнуто. Частичный текст сохранён; «Продолжить» '
-            'допишет его с того же места.';
+            'допишет его с того же места новым платным запросом.';
     } else if (err != null) {
       reply
         ..errorCode = err.code
