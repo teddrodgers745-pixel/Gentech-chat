@@ -301,6 +301,7 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
   /// L10-voice-deadend: ручной ввод ID голоса, когда каталог/документация
   /// не дали перечня голосов для обязательного voice.
   final TextEditingController _voiceIdController = TextEditingController();
+  final FocusNode _voiceIdFocus = FocusNode();
 
   /// L11-voices-from-page: голоса, загруженные со страницы модели RouterAI
   /// (только когда каталог их не дал). Кэш — в
@@ -1054,6 +1055,7 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
     _focus.removeListener(_onFocusChange);
     _focus.dispose();
     _voiceIdController.dispose();
+    _voiceIdFocus.dispose();
     _internalController?.dispose();
     super.dispose();
   }
@@ -1534,7 +1536,6 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
     _normalizeAudioSelection();
     final caps = _audioCaps;
     final voices = _ttsVoices();
-    final voicesFromPage = caps.voices.isEmpty && voices.isNotEmpty;
     final formats = _ttsFormats();
     final clone = _supportsVoiceClone;
     final sampleAttached = clone && widget.mediaAttachments.isNotEmpty;
@@ -1543,6 +1544,21 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
       builder: (context, _) {
         final p = settings.palette;
         final selectedVoice = (AudioSelectionStore.voice ?? '').trim();
+        // L53: голос обязателен (или контракт не подтверждён) и не
+        // выбран — кнопка открывает существующий выбор голоса, а не
+        // отправляет платный запрос и не показывает предупреждение.
+        final voiceMissing = !sampleAttached &&
+            selectedVoice.isEmpty &&
+            caps.requirement != AudioVoiceRequirement.optional;
+        void openVoiceSelection() {
+          if (voices.length > _voiceChipsLimit) {
+            _openVoiceSheet(voices);
+          } else if (voices.isNotEmpty) {
+            setState(() => _openTtsParam = 'voice');
+          } else {
+            _voiceIdFocus.requestFocus();
+          }
+        }
         return Padding(
           padding: const EdgeInsets.fromLTRB(8, 4, 8, 12),
           child: AnimatedSize(
@@ -1755,6 +1771,7 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
                     TextField(
                       key: const ValueKey('l10_voice_id_input'),
                       controller: _voiceIdController,
+                      focusNode: _voiceIdFocus,
                       enabled: !widget.streaming,
                       style: fontStyle(
                         settings.bodyFont,
@@ -1788,7 +1805,8 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
                       ),
                       onChanged: (value) {
                         final v = value.trim();
-                        AudioSelectionStore.voice = v.isEmpty ? null : v;
+                        setState(() =>
+                            AudioSelectionStore.voice = v.isEmpty ? null : v);
                       },
                     ),
                     const SizedBox(height: 4),
@@ -1808,21 +1826,6 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
                         ),
                       ),
                   ],
-                  if (!sampleAttached &&
-                      voices.isNotEmpty &&
-                      caps.requiresVoice &&
-                      selectedVoice.isEmpty)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 6, left: 4),
-                      child: Text(
-                        voicesFromPage
-                            ? 'Выберите голос из списка — без него '
-                                'отправка остановится до запроса.'
-                            : 'Выберите голос из списка каталога — без него '
-                                'отправка остановится до запроса.',
-                        style: TextStyle(fontSize: 11.5, color: p.muted),
-                      ),
-                    ),
                   if (sampleAttached)
                     Padding(
                       padding: const EdgeInsets.only(top: 6, left: 4),
@@ -1890,9 +1893,11 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
                         ),
                         onPressed: widget.streaming
                             ? widget.onStop
-                            : (!widget.attachmentsBusy
-                                ? widget.onSend
-                                : null),
+                            : widget.attachmentsBusy
+                                ? null
+                                : voiceMissing
+                                    ? openVoiceSelection
+                                    : widget.onSend,
                         style: IconButton.styleFrom(
                           backgroundColor: p.accent,
                           foregroundColor: Colors.white,
