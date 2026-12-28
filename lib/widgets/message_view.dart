@@ -625,9 +625,18 @@ class MessageView extends StatelessWidget {
     final tokens = c.totalTokens;
     final String text;
     if (hasAmount) {
+      // L51: подтверждённый итог без «≈»/«от», частичный — «от X ₽»
+      // (префикс в formatted), оценка — «≈ X ₽ (оценка)».
+      final prefix = c.isEstimate ? '≈ ' : '';
       text = tokens > 0
-          ? '≈ ${c.formatted} · $tokens ток.'
-          : '≈ ${c.formatted}';
+          ? '$prefix${c.formatted} · $tokens ток.'
+          : '$prefix${c.formatted}';
+    } else if (settings.showCost && c.cost == null && !c.isEstimate) {
+      // L51: платный ответ без суммы от провайдера — честно
+      // «Стоимость неизвестна», а не только токены/молчание.
+      text = tokens > 0
+          ? 'Стоимость неизвестна · $tokens ток.'
+          : 'Стоимость неизвестна';
     } else if (tokens > 0) {
       // Токены без суммы (либо сумма скрыта тумблером): только
       // счётчики, ничего не выдумываем.

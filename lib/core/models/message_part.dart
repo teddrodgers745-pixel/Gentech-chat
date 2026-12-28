@@ -43,6 +43,12 @@ class MessageCost {
   /// оценки в фактический итог больше не добавляет.
   final bool isEstimate;
 
+  /// L51-cost-honesty: итог ЧАСТИЧНЫЙ — часть платных раундов не
+  /// сообщила сумму, известная часть показана как «от X ₽», а не как
+  /// полный итог. false — все раунды сообщили сумму (подтверждённый
+  /// итог, включая подтверждённый ноль).
+  final bool isPartial;
+
   /// L22-routerai-chat-cost: диагностика происхождения/отсутствия суммы
   /// (без секретов), показывается долгим нажатием на строку стоимости.
   final String diagnostic;
@@ -53,6 +59,7 @@ class MessageCost {
     this.promptTokens = 0,
     this.completionTokens = 0,
     this.isEstimate = false,
+    this.isPartial = false,
     this.diagnostic = '',
   });
 
@@ -82,7 +89,8 @@ class MessageCost {
     final text = CurrencyFormat.amountText(c);
     final sym = symbol;
     final withSymbol = sym.isEmpty ? text : '$text $sym';
-    return isEstimate ? '$withSymbol (оценка)' : withSymbol;
+    if (isEstimate) return '$withSymbol (оценка)';
+    return isPartial ? 'от $withSymbol' : withSymbol;
   }
 
   /// Всего токенов (вход + выход).
@@ -96,6 +104,7 @@ class MessageCost {
         // L10: признак происхождения пишется всегда — сохранённая
         // оценка не выдаётся за фактическое списание при чтении.
         'isEstimate': isEstimate,
+        if (isPartial) 'isPartial': true,
         if (diagnostic.isNotEmpty) 'diagnostic': diagnostic,
       };
 
@@ -112,6 +121,7 @@ class MessageCost {
         promptTokens: _num(j['promptTokens'])?.toInt() ?? 0,
         completionTokens: _num(j['completionTokens'])?.toInt() ?? 0,
         isEstimate: j['isEstimate'] == true,
+        isPartial: j['isPartial'] == true,
         diagnostic:
             j['diagnostic'] is String ? j['diagnostic'] as String : '',
       );

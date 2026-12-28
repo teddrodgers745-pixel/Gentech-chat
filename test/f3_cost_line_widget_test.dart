@@ -120,7 +120,7 @@ void main() {
 
       // L10: единый формат — два знака от копейки; исходное число
       // сохраняется без округления, отображение человеческое.
-      expect(find.text('≈ 1,88 ₽ · 30 ток.'), findsOneWidget);
+      expect(find.text('1,88 ₽ · 30 ток.'), findsOneWidget);
       // Восьмизнаковое/полное значение больше не просачивается в строку.
       expect(find.text('≈ 1,875 ₽ · 30 ток.'), findsNothing);
     },
@@ -137,14 +137,14 @@ void main() {
         currency: 'RUB',
       ))));
 
-      expect(find.text('≈ 1,88 ₽'), findsOneWidget);
+      expect(find.text('1,88 ₽'), findsOneWidget);
       expect(find.textContaining('ток.'), findsNothing);
     },
   );
 
   testWidgets(
-    'F3-T-COST-LINE-TOKENS-ONLY: сумма неизвестна — только токены, '
-    'ноль и «неизвестно» не подставляются',
+    'L51-T-COST-UNKNOWN: сумма неизвестна — «Стоимость неизвестна» '
+    'и токены, ноль не подставляется',
     (tester) async {
       setShowCost(true);
 
@@ -153,10 +153,9 @@ void main() {
         completionTokens: 20,
       ))));
 
-      expect(find.text('30 ток.'), findsOneWidget);
+      expect(find.text('Стоимость неизвестна · 30 ток.'), findsOneWidget);
       expect(find.text('≈ 0,00 ₽'), findsNothing);
       expect(find.text(r'$0,00'), findsNothing);
-      expect(find.text('Стоимость неизвестна'), findsNothing);
     },
   );
 
@@ -176,7 +175,7 @@ void main() {
       // НОВОЕ поведение: токены остаются, стоимость скрыта.
       expect(find.text('30 ток.'), findsOneWidget);
       expect(find.textContaining('≈'), findsNothing);
-      expect(find.text('≈ 1,88 ₽ · 30 ток.'), findsNothing);
+      expect(find.text('1,88 ₽ · 30 ток.'), findsNothing);
       // Строка не исчезает целиком: именно это чинит живой дефект
       // «при выключении стоимости токены тоже уходят».
       expect(find.textContaining('ток.'), findsOneWidget);
@@ -246,7 +245,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
 
       // Тот же формат и контракт, что у TextPart (F3 + L10).
-      expect(find.text('≈ 1,88 ₽ · 30 ток.'), findsOneWidget);
+      expect(find.text('1,88 ₽ · 30 ток.'), findsOneWidget);
       expect(find.text('≈ 1,875 ₽ · 30 ток.'), findsNothing);
     },
   );
@@ -278,7 +277,7 @@ void main() {
       await tester.pumpWidget(host(msg));
       await tester.pump(const Duration(milliseconds: 100));
 
-      expect(find.text('≈ 2,50 ₽ · 30 ток.'), findsOneWidget);
+      expect(find.text('2,50 ₽ · 30 ток.'), findsOneWidget);
       expect(find.text('≈ 0,00 ₽'), findsNothing);
     },
   );
@@ -310,7 +309,7 @@ void main() {
 
       expect(find.text('30 ток.'), findsOneWidget);
       expect(find.textContaining('≈'), findsNothing);
-      expect(find.text('≈ 1,88 ₽ · 30 ток.'), findsNothing);
+      expect(find.text('1,88 ₽ · 30 ток.'), findsNothing);
     },
   );
 

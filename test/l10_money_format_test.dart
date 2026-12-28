@@ -157,7 +157,7 @@ void main() {
         ],
       )));
 
-      expect(find.text('≈ 0,86 ₽'), findsOneWidget);
+      expect(find.text('0,86 ₽'), findsOneWidget);
       expect(find.textContaining('0,86105448'), findsNothing);
     });
 

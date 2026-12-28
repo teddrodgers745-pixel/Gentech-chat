@@ -4845,10 +4845,21 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     // L42: стоимость и источники уже полученных раундов прерванного
     // ответа не теряются и не дублируются: старые TextPart с
     // метаданными снимаются, итог пересобирается одной частью.
+    var previouslyCountedRub = 0.0;
     if (existingReply != null) {
       for (final part in List<MessagePart>.of(reply.parts)) {
         if (part is TextPart && part.text.isEmpty) {
-          if (part.cost != null) roundCosts.add(part.cost!);
+          if (part.cost != null) {
+            roundCosts.add(part.cost!);
+            // L51: эта сумма уже вошла в итог чата при прерывании —
+            // при пересборке после «Продолжить» не считать второй раз.
+            final prev = part.cost!;
+            if (prev.cost != null &&
+                prev.currency.trim().toUpperCase() == 'RUB' &&
+                !prev.isEstimate) {
+              previouslyCountedRub += prev.cost!;
+            }
+          }
           _mergeSources(sources, part.sources);
           reply.parts.remove(part);
         }
@@ -4992,34 +5003,22 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         ..errorCode = ''
         ..errorText = '';
     }
-    if (err == null && chat.messages.contains(reply)) {
+    // L51: стоимость оплаченных раундов не теряется при сетевой
+    // ошибке/прерывании/отмене — итог прикрепляется и при err.
+    if (chat.messages.contains(reply) &&
+        (err == null || roundCosts.isNotEmpty)) {
       // Итоговая стоимость всех раундов: токены суммируются всегда,
       // суммы — только при одной известной валюте у всех раундов.
-      final usageCost = _sumRoundCosts(roundCosts);
-      if (usageCost != null) {
-        reply.parts.add(TextPart(
-          '',
-          cost: usageCost,
-          sources: List<String>.of(sources),
-        ));
-        _addKnownRub(chat, usageCost);
-      } else {
-        if (sources.isNotEmpty) {
-          reply.parts.add(TextPart('', sources: List<String>.of(sources)));
-        }
-        // F3-cost-line-3 (п.1): usage отсутствует — строка стоимости
-        // не показывается вовсе, и причина фиксируется в логе, чтобы
-        // живой тест отличал «провайдер не прислал usage» от «строка
-        // скрыта настройкой» либо «строка не отрисована». Если этот
-        // лог печатается на каждом запросе — провайдер не вернул usage
-        // (проверить, что запрос содержит stream_options.include_usage
-        // для стрима и поле usage в JSON-ответе вне стрима).
-        debugPrint(
-          '[cost] usage отсутствует — строка стоимости не показана '
-          '(раундов с usage: ${roundCosts.length}, '
-          'модель: ${cfg.model.trim()}, стрим: ${cfg.stream})',
-        );
-      }
+      final usageCost = _sumRoundCosts(roundCosts) ??
+          // L51: провайдер не прислал usage — честно «стоимость
+          // неизвестна», а не молчание и не ноль.
+          const MessageCost(diagnostic: 'usage отсутствует в ответе');
+      reply.parts.add(TextPart(
+        '',
+        cost: usageCost,
+        sources: List<String>.of(sources),
+      ));
+      _addKnownRub(chat, usageCost, subtractRub: previouslyCountedRub);
     }
     if (err == null &&
         chat.messages.contains(reply) &&
@@ -5053,11 +5052,12 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   ///
   /// L10-money-format: суммы с признаком оценки (isEstimate == true)
   /// сюда не доходят — факт и прогноз раздельны (см. _generateImage).
-  static void _addKnownRub(Chat chat, MessageCost cost) {
+  static void _addKnownRub(Chat chat, MessageCost cost,
+      {double subtractRub = 0}) {
     final amount = cost.cost;
     if (amount == null || !amount.isFinite) return;
     if (cost.currency.trim().toUpperCase() != 'RUB') return;
-    chat.totalCost += amount;
+    chat.totalCost += amount - subtractRub;
   }
 
   /// Итоговая стоимость раундов одного ответа: счётчики токенов
@@ -5072,6 +5072,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     double? amount;
     var currency = '';
     var sawAmount = false;
+    var missingAmount = false;
     var conflicting = false;
     var diagnostic = '';
     for (final c in rounds) {
@@ -5084,7 +5085,11 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       // non-nullable адаптации, где ноль выдавался за отсутствие данных).
       final sum = c.cost;
       final cur = c.currency.trim().toUpperCase();
-      if (sum == null || cur.isEmpty) continue;
+      if (sum == null || cur.isEmpty) {
+        // L51: раунд без суммы делает итог частичным («от X ₽»).
+        missingAmount = true;
+        continue;
+      }
       sawAmount = true;
       if (currency.isEmpty) {
         currency = cur;
@@ -5117,6 +5122,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       currency: currency,
       promptTokens: prompt,
       completionTokens: completion,
+      isPartial: missingAmount,
       diagnostic: diagnostic,
     );
   }
@@ -5531,17 +5537,23 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       providerCurrency:
           cfg.baseUrl.toLowerCase().contains('routerai.ru') ? 'RUB' : null,
     );
-    var costLabel = '';
+    var costLabel = settings.showCost ? 'Стоимость неизвестна' : '';
     if (cost != null) {
       final hasAmount = settings.showCost &&
           cost.cost != null &&
           cost.currency.trim().isNotEmpty;
       if (hasAmount) {
         costLabel = cost.totalTokens > 0
-            ? '≈ ${cost.formatted} · ${cost.totalTokens} ток.'
-            : '≈ ${cost.formatted}';
+            ? '${cost.isEstimate ? '≈ ' : ''}${cost.formatted} · ${cost.totalTokens} ток.'
+            : '${cost.isEstimate ? '≈ ' : ''}${cost.formatted}';
+      } else if (settings.showCost && cost.cost == null) {
+        costLabel = cost.totalTokens > 0
+            ? 'Стоимость неизвестна · ${cost.totalTokens} ток.'
+            : 'Стоимость неизвестна';
       } else if (cost.totalTokens > 0) {
         costLabel = '${cost.totalTokens} ток.';
+      } else {
+        costLabel = '';
       }
     }
     return CanvasEditOutcome(text: text, costLabel: costLabel);
