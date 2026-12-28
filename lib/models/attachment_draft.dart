@@ -51,6 +51,9 @@ class AttachmentDraft {
   /// не парсила файл второй раз. null — не документ.
   DocumentExtraction? documentExtraction;
 
+  /// L52: честная пометка обрезки текстового файла для пользователя.
+  String? truncationNotice;
+
 
   AttachmentDraft({
     required this.file,
@@ -58,6 +61,7 @@ class AttachmentDraft {
     this.progress = 0,
     this.error,
     this.documentExtraction,
+    this.truncationNotice,
   });
 
   bool get isReady => status == AttachmentStatus.ready;
@@ -266,7 +270,22 @@ Future<AttachmentDraft> processAttachment(AttachmentDraft draft) async {
       if (len > kAttachmentMaxBytes) {
         return _result(draft, AttachmentStatus.tooLarge, 'Файл больше 8 МБ');
       }
-      return _result(draft, AttachmentStatus.ready);
+      final result = _result(draft, AttachmentStatus.ready);
+      // L52: текстовый файл сверх лимита обрежется в запросе —
+      // пользователь видит это при прикреплении, модель — в блоке.
+      const textExt = <String>{'txt', 'md', 'json', 'dart', 'csv', 'log'};
+      if (textExt.contains(ext) && len > kDocumentPerFileChars) {
+        try {
+          final content = await file.readAsString();
+          if (content.length > kDocumentPerFileChars) {
+            result.truncationNotice =
+                'Файл большой: в запрос войдут первые '
+                '$kDocumentPerFileChars симв. из ${content.length}, '
+                'остальное модель не увидит';
+          }
+        } catch (_) {}
+      }
+      return result;
     }
 
     // GIF (анимация) и HEIC/HEIF не перекодируем: только проверка размера.

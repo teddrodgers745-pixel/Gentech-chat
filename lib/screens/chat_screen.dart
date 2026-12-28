@@ -2201,6 +2201,11 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         final st = done.status;
         if (st == AttachmentStatus.failed || st == AttachmentStatus.tooLarge) {
           _snack(done.error ?? 'Не удалось обработать файл');
+        } else if (done.truncationNotice != null) {
+          _snack(done.truncationNotice!);
+        } else if (done.documentExtraction?.document?.truncationNotice !=
+            null) {
+          _snack(done.documentExtraction!.document!.truncationNotice!);
         } else if (done.documentExtraction?.failureShort ==
             'скан без текста') {
           // Скан-PDF не распознаём (решение Tedd 2026-12-24): честная

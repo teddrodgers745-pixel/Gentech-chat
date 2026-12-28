@@ -13,6 +13,7 @@ import 'package:markdown/markdown.dart' as md;
 
 import '../app_state.dart';
 import '../theme.dart';
+import 'markdown_image_policy.dart';
 
 /// Markdown ответа модели на всю ширину: тело — Literata (выбранный
 /// шрифт текста) с межстрочным интервалом из настроек, код — JetBrains Mono
@@ -245,11 +246,21 @@ class _CodeBlock extends StatelessWidget {
 
 /// Изображение внутри markdown: file://, data URL либо http(s).
 /// Скругление 14, высота не более 420, фон codeBg, аккуратная заглушка.
-class _MarkdownImage extends StatelessWidget {
+class _MarkdownImage extends StatefulWidget {
   final Uri uri;
   final String alt;
 
   const _MarkdownImage({required this.uri, required this.alt});
+
+  @override
+  State<_MarkdownImage> createState() => _MarkdownImageState();
+}
+
+class _MarkdownImageState extends State<_MarkdownImage> {
+  bool _externalApproved = false;
+
+  Uri get uri => widget.uri;
+  String get alt => widget.alt;
 
   @override
   Widget build(BuildContext context) {
@@ -276,10 +287,21 @@ class _MarkdownImage extends StatelessWidget {
 
   Widget _image(Palette p) {
     if (uri.scheme == 'file') {
+      if (!isRegisteredLocalImagePath(uri.toFilePath())) {
+        return _placeholder(p);
+      }
       return Image.file(
         File(uri.toFilePath()),
         fit: BoxFit.contain,
         errorBuilder: (_, __, ___) => _placeholder(p),
+      );
+    }
+    if (isExternalImageUri(uri) && !_externalApproved) {
+      return ExternalImageConsent(
+        uri: uri,
+        alt: alt,
+        muted: p.muted,
+        onLoad: () => setState(() => _externalApproved = true),
       );
     }
     if (uri.scheme == 'data') {

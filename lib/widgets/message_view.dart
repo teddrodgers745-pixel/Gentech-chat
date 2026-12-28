@@ -24,6 +24,7 @@ import 'package:video_player/video_player.dart';
 import 'package:http/http.dart' as http;
 
 import '../app_state.dart';
+import 'markdown_image_policy.dart';
 import '../core/generation/async_job_executor.dart';
 // ignore: unused_import
 import '../core/utils/currency_format.dart';
@@ -1362,11 +1363,21 @@ class _CodeBlock extends StatelessWidget {
 /// Изображение внутри markdown-ответа: локальный файл (file://, как
 /// сохраняет ImagesApiExecutor) либо сетевая ссылка. Ошибка загрузки
 /// показывается аккуратной заглушкой, сообщение не ломается.
-class _MarkdownImage extends StatelessWidget {
+class _MarkdownImage extends StatefulWidget {
   final Uri uri;
   final String alt;
 
   const _MarkdownImage({required this.uri, required this.alt});
+
+  @override
+  State<_MarkdownImage> createState() => _MarkdownImageState();
+}
+
+class _MarkdownImageState extends State<_MarkdownImage> {
+  bool _externalApproved = false;
+
+  Uri get uri => widget.uri;
+  String get alt => widget.alt;
 
   @override
   Widget build(BuildContext context) {
@@ -1376,11 +1387,22 @@ class _MarkdownImage extends StatelessWidget {
         final p = settings.palette;
         final Widget image;
         if (uri.scheme == 'file') {
-          image = Image.file(
-            File(uri.toFilePath()),
-            width: double.infinity,
-            fit: BoxFit.cover,
-            errorBuilder: (_, __, ___) => _placeholder(p),
+          // L52: только файлы из папок приложения.
+          image = isRegisteredLocalImagePath(uri.toFilePath())
+              ? Image.file(
+                  File(uri.toFilePath()),
+                  width: double.infinity,
+                  fit: BoxFit.cover,
+                  errorBuilder: (_, __, ___) => _placeholder(p),
+                )
+              : _placeholder(p);
+        } else if (isExternalImageUri(uri) && !_externalApproved) {
+          // L52: внешняя картинка не грузится молча.
+          image = ExternalImageConsent(
+            uri: uri,
+            alt: alt,
+            muted: p.muted,
+            onLoad: () => setState(() => _externalApproved = true),
           );
         } else {
           // F1-retry-resume: сетевые URL грузятся с повторной загрузкой

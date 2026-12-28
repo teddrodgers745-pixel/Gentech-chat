@@ -99,25 +99,39 @@ class ExtractedDocument {
   int get charCount =>
       sections.fold<int>(0, (sum, s) => sum + s.text.length);
 
+  /// L52: текст больше лимита на файл — в запрос войдёт обрезанная
+  /// часть; пользователь должен видеть это до отправки.
+  bool get willTruncate => charCount > kDocumentPerFileChars;
+
   /// Короткая подпись для плитки вложения.
   String get tileLabel {
-    switch (kind) {
-      case DocumentKind.pdf:
-        return '$totalUnits стр.';
-      case DocumentKind.xlsx:
-        return '$totalUnits ${_plural(totalUnits, 'лист', 'листа', 'листов')}';
-      case DocumentKind.pptx:
-        return '$totalUnits ${_plural(totalUnits, 'слайд', 'слайда', 'слайдов')}';
-      case DocumentKind.docx:
-        return 'прочитано';
-    }
+    final base = switch (kind) {
+      DocumentKind.pdf => '$totalUnits стр.',
+      DocumentKind.xlsx =>
+        '$totalUnits ${_plural(totalUnits, 'лист', 'листа', 'листов')}',
+      DocumentKind.pptx =>
+        '$totalUnits ${_plural(totalUnits, 'слайд', 'слайда', 'слайдов')}',
+      DocumentKind.docx => 'прочитано',
+    };
+    return willTruncate ? '$base · обрезан' : base;
   }
+
+  /// Честная пометка обрезки для пользователя с лимитом и объёмом.
+  String? get truncationNotice => willTruncate
+      ? 'Документ большой: в запрос войдут первые '
+          '${_thousands(kDocumentPerFileChars)} симв. из '
+          '${_thousands(charCount)}, остальное модель не увидит'
+      : null;
 
   /// Полное описание покрытия для снека и записки модели.
   String get summaryLabel {
     final chars = _thousands(charCount);
-    if (unitName.isEmpty) return 'прочитано, $chars симв.';
-    return 'прочитано $unitName: $totalUnits из $totalUnits, $chars симв.';
+    final cut = willTruncate
+        ? ', в запрос войдёт обрезанная часть по лимиту '
+            '${_thousands(kDocumentPerFileChars)} симв.'
+        : '';
+    if (unitName.isEmpty) return 'прочитано, $chars симв.$cut';
+    return 'прочитано $unitName: $totalUnits из $totalUnits, $chars симв.$cut';
   }
 }
 
