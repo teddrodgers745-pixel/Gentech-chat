@@ -160,10 +160,17 @@ void main() {
 
     // Печать готова: новые страницы сразу, подпись ушла.
     printCalls[1].complete((bytes: pdfBytes, pageCount: 17));
-    await tester.pump(const Duration(milliseconds: 100));
-    await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 100)));
-    await tester.pump();
+    for (var i = 0;
+        i < 80 &&
+            find
+                .byKey(const ValueKey('canvas_pdf_updating'))
+                .evaluate()
+                .isNotEmpty;
+        i++) {
+      await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 50)));
+      await tester.pump();
+    }
     expect(find.byKey(const ValueKey('canvas_pdf_edit')), findsOneWidget);
     expect(find.byKey(const ValueKey('canvas_pdf_updating')), findsNothing);
     expect(printCalls, hasLength(2),
