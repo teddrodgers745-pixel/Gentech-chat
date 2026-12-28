@@ -183,7 +183,7 @@ void main() {
     });
 
     testWidgets('L10-MONEY-T-UNKNOWN-UI: ни суммы, ни токенов — денежная '
-        'строка не рисуется', (tester) async {
+        'честно «Стоимость неизвестна» (L51)', (tester) async {
       setShowCost(true);
 
       await tester.pumpWidget(host(ChatMessage(
@@ -196,7 +196,7 @@ void main() {
       // Ни выдуманного рубля, ни доллара, ни нуля.
       expect(find.textContaining('₽'), findsNothing);
       expect(find.textContaining(r'\$'), findsNothing);
-      expect(find.textContaining('Стоимость неизвестна'), findsNothing);
+      expect(find.text('Стоимость неизвестна'), findsOneWidget);
       expect(find.textContaining('0,00'), findsNothing);
     });
   });
