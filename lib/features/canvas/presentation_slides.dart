@@ -44,25 +44,132 @@ final RegExp _bareDomainOnlyRe = RegExp(
   caseSensitive: false,
 );
 
-/// Inline-разметка markdown → видимый текст тезиса: ссылки текстом
-/// (адрес не теряем, если текст не адрес), жирный/код без знаков.
+/// L62: ссылка с полным адресом. На слайде видна только короткая
+/// подпись, полный адрес собирается в слайд источников в конце
+/// (Tedd, живой тест #1082: тезисы с полными URL в скобках
+/// превращали слайды в обрывки с сырым адресом на полслайда).
+typedef PresentationLink = ({String label, String url});
+
+final RegExp _mdLinkRe = RegExp(
+  r'\[([^\]]+)\]\((https?://(?:[^()\s]|\([^()\s]*\))*)\)',
+);
+final RegExp _labelUrlRe = RegExp(
+  r'([^\s(]+)\s*\((https?://(?:[^()\s]|\([^()\s]*\))*)\)',
+);
+final RegExp _bareUrlRe = RegExp(r'https?://[^\s\]\)]+');
+
+String _hostLabel(String url) {
+  final host = Uri.tryParse(url)?.host ?? '';
+  final clean = host.startsWith('www.') ? host.substring(4) : host;
+  return clean.isEmpty ? 'источник' : clean;
+}
+
+String _trimUrlTail(String url) =>
+    url.replaceAll(RegExp(r'[.,;:]+$'), '');
+
+/// Короткие подписи ссылок в тексте + собранные полные адреса.
+/// [label](url) → label, «домен (url)» → домен, голый URL → хост.
+/// Текст тезиса при этом не срезается.
+({String text, List<PresentationLink> links}) shortenPresentationLinks(
+  String raw,
+) {
+  final links = <PresentationLink>[];
+  void collect(String label, String url) {
+    final cleanUrl = _trimUrlTail(url.trim());
+    if (cleanUrl.isEmpty) return;
+    final cleanLabel = label.trim();
+    links.add((
+      label: cleanLabel.isEmpty || cleanLabel == cleanUrl
+          ? _hostLabel(cleanUrl)
+          : cleanLabel,
+      url: cleanUrl,
+    ));
+  }
+
+  var out = raw.replaceAllMapped(_mdLinkRe, (m) {
+    collect(m.group(1)!, m.group(2)!);
+    final label = m.group(1)!.trim();
+    return label == m.group(2)!.trim() ? _hostLabel(m.group(2)!) : label;
+  });
+  out = out.replaceAllMapped(_labelUrlRe, (m) {
+    collect(m.group(1)!, m.group(2)!);
+    return m.group(1)!;
+  });
+  out = out.replaceAllMapped(_bareUrlRe, (m) {
+    final url = _trimUrlTail(m.group(0)!);
+    collect(_hostLabel(url), url);
+    return _hostLabel(url);
+  });
+  return (text: out, links: links);
+}
+
+/// L62: нормализация результата правки презентации моделью.
+/// Голые URL и «домен (url)» приводятся к markdown-ссылке
+/// [подпись](полный адрес): на слайде потом видна подпись,
+/// адрес не теряется и уходит в слайд источников при разборе.
+String normalizePresentationEditText(String raw) {
+  final lines = raw.replaceAll('\r\n', '\n').split('\n');
+  var inFence = false;
+  final out = <String>[];
+  for (final line in lines) {
+    if (RegExp(r'^\s*(```|~~~)').hasMatch(line)) {
+      inFence = !inFence;
+      out.add(line);
+      continue;
+    }
+    if (inFence) {
+      out.add(line);
+      continue;
+    }
+    var fixed = line.replaceAllMapped(_labelUrlRe, (m) {
+      // Уже markdown-ссылку [label](url) не трогаем: перед '('
+      // там ']', а не подпись словом.
+      if (m.group(1)!.endsWith(']')) return m.group(0)!;
+      return '[${m.group(1)}](${_trimUrlTail(m.group(2)!)})';
+    });
+    // Голые URL вне markdown-ссылок — в ссылку с подписью-хостом.
+    fixed = fixed.replaceAllMapped(
+      RegExp(r'(?<!\]\()https?://[^\s\]\)]+'),
+      (m) {
+        final url = _trimUrlTail(m.group(0)!);
+        final tail = m.group(0)!.substring(url.length);
+        return '[${_hostLabel(url)}]($url)$tail';
+      },
+    );
+    out.add(fixed);
+  }
+  return out.join('\n').trim();
+}
+
+/// Inline-разметка markdown → видимый текст тезиса: ссылка только
+/// короткой подписью (полный адрес собирает разбор в слайд
+/// источников), жирный/код без знаков.
 String presentationPlainText(String raw) {
   var out = raw.trim();
   out = out.replaceAllMapped(
     RegExp(r'!\[([^\]]*)\]\([^)]*\)'),
     (m) => m.group(1)!,
   );
-  out = out.replaceAllMapped(
-    RegExp(r'\[([^\]]+)\]\(([^)]+)\)'),
-    (m) => m.group(1) == m.group(2)
-        ? m.group(1)!
-        : '${m.group(1)} (${m.group(2)})',
-  );
+  out = shortenPresentationLinks(out).text;
   out = out
       .replaceAllMapped(RegExp(r'\*\*([^*]+)\*\*'), (m) => m.group(1)!)
       .replaceAllMapped(RegExp(r'__([^_]+)__'), (m) => m.group(1)!)
       .replaceAllMapped(RegExp(r'`([^`]+)`'), (m) => m.group(1)!)
       .replaceAllMapped(RegExp(r'~~([^~]+)~~'), (m) => m.group(1)!)
+      .replaceAll(RegExp(r'</?[a-zA-Z][^>]*>'), '')
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .trim();
+  return out;
+}
+
+/// Видимый текст слайда источников: разметка снята, полные
+/// адреса остаются как есть.
+String presentationPlainTextKeepUrls(String raw) {
+  var out = raw.trim();
+  out = out
+      .replaceAllMapped(RegExp(r'\*\*([^*]+)\*\*'), (m) => m.group(1)!)
+      .replaceAllMapped(RegExp(r'__([^_]+)__'), (m) => m.group(1)!)
+      .replaceAllMapped(RegExp(r'`([^`]+)`'), (m) => m.group(1)!)
       .replaceAll(RegExp(r'</?[a-zA-Z][^>]*>'), '')
       .replaceAll(RegExp(r'\s+'), ' ')
       .trim();
@@ -123,8 +230,42 @@ List<PresentationSlide> parsePresentationSlides(
     inNotes = false;
   }
 
+  // L62: полные адреса ссылок со всех слайдов — в слайд
+  // источников в конце; на самих слайдах только подписи.
+  final collectedLinks = <PresentationLink>[];
+  final collectedUrls = <String>{};
+  void collectLinks(List<PresentationLink> links) {
+    for (final link in links) {
+      if (collectedUrls.add(link.url)) collectedLinks.add(link);
+    }
+  }
+
+  bool isSourcesSlide() => RegExp(
+        r'источник|sources|references|литература',
+        caseSensitive: false,
+      ).hasMatch(title);
+
+  String plainCollecting(String raw) {
+    if (isSourcesSlide()) {
+      // Слайд источников: полные адреса остаются видимыми,
+      // собираем их только для дедупа с остальными слайдами.
+      collectLinks(shortenPresentationLinks(raw).links);
+      var full = raw.trim();
+      full = full.replaceAllMapped(
+        _mdLinkRe,
+        (m) => m.group(1)!.trim() == m.group(2)!.trim()
+            ? m.group(2)!
+            : '${m.group(1)} — ${m.group(2)}',
+      );
+      return presentationPlainTextKeepUrls(full);
+    }
+    final shortened = shortenPresentationLinks(raw);
+    collectLinks(shortened.links);
+    return presentationPlainText(shortened.text);
+  }
+
   void addBullet(String raw) {
-    var item = presentationPlainText(raw);
+    var item = plainCollecting(raw);
     // «Подзаголовок: …» титульного слайда — сам подзаголовок.
     item = item.replaceFirst(
       RegExp(r'^подзаголовок\s*[:：]\s*', caseSensitive: false),
@@ -179,7 +320,7 @@ List<PresentationSlide> parsePresentationSlides(
     final note = _noteRe.firstMatch(line);
     if (note != null) {
       inNotes = true;
-      final rest = presentationPlainText(note.group(1)!);
+      final rest = plainCollecting(note.group(1)!);
       if (rest.isNotEmpty) notes.add(rest);
       continue;
     }
@@ -194,7 +335,7 @@ List<PresentationSlide> parsePresentationSlides(
     if (line.contains('|') && (line.startsWith('|') || line.contains(' | '))) {
       final cells = line
           .split('|')
-          .map((c) => presentationPlainText(c))
+          .map((c) => plainCollecting(c))
           .where((c) => c.isNotEmpty)
           .toList();
       if (cells.isNotEmpty &&
@@ -214,13 +355,50 @@ List<PresentationSlide> parsePresentationSlides(
     if (inNotes) {
       // Продолжение заметки следующей строкой — в заметку, а не
       // на слайд.
-      final rest = presentationPlainText(plain);
+      final rest = plainCollecting(plain);
       if (rest.isNotEmpty) notes.add(rest);
       continue;
     }
     addBullet(plain);
   }
   flush();
+  // L62: полные адреса — последним слайдом источников. Уже есть
+  // такой слайд — недостающие адреса дописываются в него, дубли
+  // по URL не плодятся; нет — добавляется новый в конец.
+  if (collectedLinks.isNotEmpty && slides.isNotEmpty) {
+    final sourcesIndex = slides.indexWhere(
+      (s) => RegExp(r'источник|sources|references|литература',
+              caseSensitive: false)
+          .hasMatch(s.title),
+    );
+    String sourceBullet(PresentationLink link) =>
+        link.label == _hostLabel(link.url)
+            ? link.url
+            : '${link.label} — ${link.url}';
+    if (sourcesIndex >= 0) {
+      final existing = slides[sourcesIndex];
+      final present = existing.bullets.join(' ');
+      final missing = <String>[
+        for (final link in collectedLinks)
+          if (!present.contains(link.url)) sourceBullet(link),
+      ];
+      if (missing.isNotEmpty) {
+        slides[sourcesIndex] = PresentationSlide(
+          title: existing.title,
+          bullets: <String>[...existing.bullets, ...missing],
+          notes: existing.notes,
+          isTitle: existing.isTitle,
+        );
+      }
+    } else {
+      slides.add(PresentationSlide(
+        title: 'Источники',
+        bullets: <String>[
+          for (final link in collectedLinks) sourceBullet(link),
+        ],
+      ));
+    }
+  }
   if (slides.isEmpty) {
     return <PresentationSlide>[
       PresentationSlide(title: fallbackTitle, isTitle: true),

@@ -1026,6 +1026,8 @@ class _CanvasScreenState extends State<CanvasScreen> {
               ? _pdfLines
               : const <PdfTextLine>[],
           onLoadTextLines: () => _ensurePdfLines(_convertedPath!),
+          // L62: презентация листается слева направо.
+          horizontal: _doc.contentType == 'presentation',
         );
       }
       if (converted.format == 'pptx') {
@@ -1141,6 +1143,8 @@ class _CanvasScreenState extends State<CanvasScreen> {
               ? _pdfLines
               : const <PdfTextLine>[],
           onLoadTextLines: () => _ensurePdfLines(_convertedPath!),
+          // L62: презентация листается слева направо.
+          horizontal: _doc.contentType == 'presentation',
         );
       }
       return const Center(
@@ -1225,11 +1229,11 @@ class _CanvasScreenState extends State<CanvasScreen> {
   /// Компактный редактор одного блока снизу: текст, «Отмена» и
   /// «Сохранить», кнопки всегда на экране. Возвращает новый
   /// текст или null при отмене.
-  Future<({String text, bool fragment})?> _editTextSheet({
+  Future<({String text, bool fragment, int? selectionStart, int? selectionEnd})?> _editTextSheet({
     required String initial,
     String? note,
   }) {
-    return showModalBottomSheet<({String text, bool fragment})>(
+    return showModalBottomSheet<({String text, bool fragment, int? selectionStart, int? selectionEnd})>(
       context: context,
       isScrollControlled: true,
       backgroundColor: settings.palette.surface,
@@ -1271,7 +1275,13 @@ class _CanvasScreenState extends State<CanvasScreen> {
         await _editTextSheet(initial: block.text, note: note);
     if (edited == null || !mounted) return;
     if (edited.fragment) {
-      _addBlockFragment(block.innerStart, block.innerEnd);
+      _addBlockFragment(
+        block.innerStart,
+        block.innerEnd,
+        blockText: block.text,
+        selectionStart: edited.selectionStart,
+        selectionEnd: edited.selectionEnd,
+      );
       return;
     }
     await _applyDocumentText(applyHtmlBlockEdits(
@@ -1286,7 +1296,13 @@ class _CanvasScreenState extends State<CanvasScreen> {
     if (edited.fragment) {
       final start = _controller.text.indexOf(chunks[index]);
       if (start >= 0) {
-        _addBlockFragment(start, start + chunks[index].length);
+        _addBlockFragment(
+          start,
+          start + chunks[index].length,
+          blockText: chunks[index],
+          selectionStart: edited.selectionStart,
+          selectionEnd: edited.selectionEnd,
+        );
       }
       return;
     }
@@ -1294,11 +1310,44 @@ class _CanvasScreenState extends State<CanvasScreen> {
     await _applyDocumentText(chunks.join('\n\n'));
   }
 
-  /// Блок целиком — фрагмент для переписывания моделью
-  /// (мультифрагменты без выделения в исходнике).
-  void _addBlockFragment(int start, int end) {
+  /// Блок — фрагмент для переписывания моделью. L62: если в
+  /// окошке блока выделено предложение/часть текста, в
+  /// фрагменты добавляется именно выделенное, а не весь блок
+  /// (Tedd, живой тест #1082); без выделения — весь блок, как
+  /// раньше. Выделение ищется внутри блока документа: для
+  /// markdown офсеты точные, для HTML с разметкой — поиском
+  /// выделенного текста в сегменте блока.
+  void _addBlockFragment(
+    int start,
+    int end, {
+    String? blockText,
+    int? selectionStart,
+    int? selectionEnd,
+  }) {
     final text = _controller.text;
     if (start < 0 || end > text.length || end <= start) return;
+    if (blockText != null &&
+        selectionStart != null &&
+        selectionEnd != null &&
+        selectionStart >= 0 &&
+        selectionEnd <= blockText.length &&
+        selectionEnd > selectionStart) {
+      final selected =
+          blockText.substring(selectionStart, selectionEnd);
+      if (selected.trim().isNotEmpty) {
+        final segment = text.substring(start, end);
+        if (segment == blockText) {
+          start += selectionStart;
+          end = start + selected.length;
+        } else {
+          final at = segment.indexOf(selected);
+          if (at >= 0) {
+            end = start + at + selected.length;
+            start = start + at;
+          }
+        }
+      }
+    }
     final candidate = CanvasFragment(
       start: start,
       end: end,
@@ -2339,6 +2388,7 @@ class _BlockEditSheetState extends State<_BlockEditSheet> {
                 key: const ValueKey('canvas_block_sheet_field'),
                 controller: _controller,
                 autofocus: true,
+                enableInteractiveSelection: true,
                 expands: true,
                 maxLines: null,
                 minLines: null,
@@ -2351,19 +2401,39 @@ class _BlockEditSheetState extends State<_BlockEditSheet> {
                 ),
               ),
             ),
-            if (widget.note != null)
-              Padding(
-                padding: const EdgeInsets.only(top: 4),
-                child: Text(widget.note!,
-                    style: TextStyle(fontSize: 12, color: p.muted)),
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Text(
+                widget.note ??
+                    'Выделите предложение — в фрагменты попадёт '
+                        'только оно; без выделения — весь блок.',
+                style: TextStyle(fontSize: 12, color: p.muted),
               ),
+            ),
             const SizedBox(height: 8),
             Row(
               children: [
                 TextButton(
                   key: const ValueKey('canvas_block_sheet_fragment'),
-                  onPressed: () => Navigator.of(context)
-                      .pop((text: _controller.text, fragment: true)),
+                  onPressed: () {
+                    // L62: выделение внутри окошка — фрагмент
+                    // именно оно. Текст в окошке правили руками —
+                    // офсеты к документу не привязать, честно
+                    // берём весь блок.
+                    final sel = _controller.selection;
+                    final hasSelection =
+                        _controller.text == widget.initial &&
+                            sel.isValid &&
+                            !sel.isCollapsed &&
+                            sel.start >= 0 &&
+                            sel.end <= _controller.text.length;
+                    Navigator.of(context).pop((
+                      text: _controller.text,
+                      fragment: true,
+                      selectionStart: hasSelection ? sel.start : null,
+                      selectionEnd: hasSelection ? sel.end : null,
+                    ));
+                  },
                   child: const Text('В фрагменты'),
                 ),
                 const Spacer(),
@@ -2375,8 +2445,12 @@ class _BlockEditSheetState extends State<_BlockEditSheet> {
                 const SizedBox(width: 8),
                 FilledButton(
                   key: const ValueKey('canvas_block_sheet_save'),
-                  onPressed: () => Navigator.of(context)
-                      .pop((text: _controller.text, fragment: false)),
+                  onPressed: () => Navigator.of(context).pop((
+                        text: _controller.text,
+                        fragment: false,
+                        selectionStart: null,
+                        selectionEnd: null,
+                      )),
                   child: const Text('Сохранить'),
                 ),
               ],

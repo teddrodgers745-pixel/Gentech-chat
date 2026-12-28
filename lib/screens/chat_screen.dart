@@ -2456,7 +2456,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         (fileIntent == null
             ? null
             : kChatTools.firstWhere((t) => t.id == 'create_document'));
-    final requestedFileFormat = fileIntent?.format ??
+    var requestedFileFormat = fileIntent?.format ??
         (explicitTool?.id == 'create_document'
             ? detectRequestedFileFormat(txt, explicitOnly: true)
             : null);
@@ -2477,6 +2477,18 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         : explicitTool != null
             ? DocumentLength.fromId(settings.documentLength).id
             : DocumentLength.normal.id;
+    // L62: выбранный тип сам задаёт формат готового файла, если
+    // словами другой не назван: документ — PDF, презентация —
+    // PPTX, таблица — CSV, HTML — HTML, код — файл с расширением.
+    // Раньше тип «Документ» из автосборки выпадал: карточка
+    // «Файл ещё не собран» и ручная кнопка (живой тест #1082).
+    if (requestedFileFormat == null &&
+        explicitTool?.id == 'create_document') {
+      requestedFileFormat = documentTypeDefaultFileFormat(
+        DocumentContentType.fromId(documentContentType) ??
+            DocumentContentType.document,
+      );
+    }
     var apiTxt = tool == null
         ? txt
         : isDocumentTool
@@ -2541,15 +2553,25 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     // отправку не ломает: fallback наука+медицина, дальше обычный
     // веб-поиск провайдера.
     Map<String, dynamic>? preliminaryUsage;
-    if (tool?.id == 'deep_research' && txt.trim().isNotEmpty) {
+    // L62: научные базы — и при создании документа любого типа,
+    // и когда поиск выключен (Tedd, живой тест #1082): тот же
+    // роутер-модель выбирает базы по теме, пустой выбор — без
+    // баз, usage роутера уходит в стоимость сообщения как в
+    // исследовании. Обычный чат без инструмента документа и
+    // глубокое исследование не меняются.
+    if ((tool?.id == 'deep_research' || isDocumentTool) &&
+        txt.trim().isNotEmpty) {
       if (store.current?.id == target.id) _snack('Выбираю источники…');
       try {
         final result = await ResearchSourcesFetcher().fetchForTopic(
           topic: txt,
+          documentMode: isDocumentTool,
           onSourcesChosen: (sources) {
             if (!mounted) return;
             if (sources.isEmpty) {
-              _snack('Источники: обычный веб-поиск');
+              _snack(isDocumentTool
+                  ? 'Источники: без научных баз'
+                  : 'Источники: обычный веб-поиск');
             } else {
               final labels = ResearchSourceGroup.values
                   .where(sources.contains)
@@ -2724,12 +2746,17 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       await _maybeGenerateRequestedFile(chat, reply, requestedFileFormat);
     } else if (reply != null &&
         explicitTool?.id == 'create_document' &&
-        documentContentType.isNotEmpty &&
-        documentContentType != 'document') {
-      // L60: тип-презентация/таблица/HTML/код сам по себе файловый:
-      // карточка в родном формате типа (PDF слайдами, CSV, HTML,
-      // расширение кода), даже если формат словами не назван.
-      await _maybeGenerateRequestedFile(chat, reply, 'file');
+        documentContentType.isNotEmpty) {
+      // L62: любой тип сам по себе файловый, включая документ:
+      // карточка в родном формате типа сразу, без ручной кнопки.
+      await _maybeGenerateRequestedFile(
+        chat,
+        reply,
+        documentTypeDefaultFileFormat(
+          DocumentContentType.fromId(documentContentType) ??
+              DocumentContentType.document,
+        ),
+      );
     }
     // «Создание документа»: готовый документ сам открывается в
     // Canvas по завершении именно этого запроса, даже короткий.
@@ -4250,10 +4277,18 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         reply,
         ctx.requestedFileFormat,
       );
-    } else if (ctx.chatToolId == 'create_document' &&
-        ctx.documentContentType.isNotEmpty &&
-        ctx.documentContentType != 'document') {
-      await _maybeGenerateRequestedFile(chat, reply, 'file');
+    } else if (ctx.chatToolId == 'create_document') {
+      // L62: продолжение/повтор документа любого типа, включая
+      // документ-PDF, собирает файл сам (старые снимки без
+      // формата — формат по типу).
+      await _maybeGenerateRequestedFile(
+        chat,
+        reply,
+        documentTypeDefaultFileFormat(
+          DocumentContentType.fromId(ctx.documentContentType) ??
+              DocumentContentType.document,
+        ),
+      );
     }
     final tool = _chatToolById(ctx.chatToolId);
     if (shouldAutoOpenCanvas(

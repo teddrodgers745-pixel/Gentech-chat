@@ -73,11 +73,6 @@ class _TextChatInputState extends State<TextChatInput> {
   /// Фокус поля сообщения: капсула подсвечивает обводку акцентом.
   final FocusNode _focus = FocusNode();
 
-  /// L60: какой параметр «Создания документа» развёрнут ('type'
-  /// или 'length'); тап по чипу открывает варианты только этого
-  /// параметра, как медиа/TTS-пресеты, выбор сворачивает.
-  String? _openDocumentParam;
-
   @override
   void initState() {
     super.initState();
@@ -378,34 +373,26 @@ class _TextChatInputState extends State<TextChatInput> {
                   ),
                   ),
                   const SizedBox(height: 13.3),
+                  // L62: ряд целиком внутри поля при любом тексте
+                  // кнопки размышлений («По умолчанию» у Mistral
+                  // выталкивала отправку за правый край — живой
+                  // тест #1082). Размышления и поиск — гибкие с
+                  // ellipsis, плюс/скрепка/отправка фиксированные:
+                  // отправка никогда не за краем. Сами уровни и
+                  // подписи размышлений не меняются.
                   Row(
                     children: [
-                      // ЛЕВАЯ ГРУППА: плюсик инструментов, «Мышление»,
-                      // затем «Поиск» — обычный Row без скролла и
-                      // обёрток: капсулы не обрезаются.
                       _toolsButton(p),
                       const SizedBox(width: 4),
-                      _reasoningCapsule(),
+                      Flexible(child: _reasoningCapsule()),
                       const SizedBox(width: 8),
-                      _searchCapsule(p),
-                      // Распорка: раздвигает группы по краям.
-                      const Spacer(),
-                      // ПРАВАЯ ГРУППА: [Скрепка] -> [Отправить].
-                      // Микрофона нет: он есть на клавиатурах (решение
-                      // Tedd 2026-12-23).
-                      Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          if (widget.config.supportsAttachments) ...[
-                            _attachButton(p),
-                            const SizedBox(width: 8),
-                          ],
-                          Padding(
-                            padding: const EdgeInsets.only(right: 4),
-                            child: _sendButton(p),
-                          ),
-                        ],
-                      ),
+                      Flexible(child: _searchCapsule(p)),
+                      const SizedBox(width: 8),
+                      if (widget.config.supportsAttachments) ...[
+                        _attachButton(p),
+                        const SizedBox(width: 4),
+                      ],
+                      _sendButton(p),
                     ],
                   ),
                 ],
@@ -455,100 +442,209 @@ class _TextChatInputState extends State<TextChatInput> {
                 DocumentContentType.document;
         final docLength =
             DocumentLength.fromId(settings.documentLength);
+        // L62 (Tedd, живой тест #1082): варианты параметра НЕ
+        // вываливаются чипами в поле ввода и не раздувают его.
+        // Закрытые чипы короткие и в одном ряду («Тип: PPTX»,
+        // «Длина: Обычно»), тап открывает отдельное тёмное
+        // окошко с перечнем столбцом, выбор закрывает окошко.
         return Align(
           alignment: Alignment.centerLeft,
           child: Padding(
             padding: const EdgeInsets.fromLTRB(8, 0, 8, 4),
-            child: Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              crossAxisAlignment: WrapCrossAlignment.center,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
               children: [
                 InputChip(
                   key: const ValueKey('chat_tool_chip'),
                   avatar: Icon(tool.icon, size: 16, color: p.accent),
                   label: Text(tool.title),
                   onDeleted: () {
-                    _openDocumentParam = null;
                     selectedChatTool.value = null;
                   },
                   deleteIcon: const Icon(Icons.close_rounded, size: 16),
                 ),
                 if (isDocument) ...[
-                  _documentParamChip(
-                    p,
-                    key: const ValueKey('document_type_chip'),
-                    icon: Icons.dashboard_rounded,
-                    // L61: итог формата виден у чипа типа сразу
-                    // («Презентация · PPTX/PDF», «Документ · PDF»),
-                    // а не только в меню после создания.
-                    label: _openDocumentParam == 'type'
-                        ? 'Тип'
-                        : 'Тип: ${docType.label} · '
-                            '${documentTypeResultLabel(docType)}',
-                    selected: _openDocumentParam == 'type',
-                    onTap: () => setState(() => _openDocumentParam =
-                        _openDocumentParam == 'type' ? null : 'type'),
-                  ),
-                  _documentParamChip(
-                    p,
-                    key: const ValueKey('document_length_chip'),
-                    icon: Icons.straighten_rounded,
-                    label: _openDocumentParam == 'length'
-                        ? 'Длина'
-                        : 'Длина: ${docLength.label}',
-                    selected: _openDocumentParam == 'length',
-                    onTap: () => setState(() => _openDocumentParam =
-                        _openDocumentParam == 'length'
-                            ? null
-                            : 'length'),
-                  ),
-                  if (_openDocumentParam == 'type')
-                    for (final t in DocumentContentType.values)
+                  const SizedBox(height: 6),
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
                       _documentParamChip(
-                        p,
-                        key: ValueKey('document_type_option_${t.id}'),
-                        icon: switch (t) {
-                          DocumentContentType.document =>
-                            Icons.description_rounded,
-                          DocumentContentType.html =>
-                            Icons.language_rounded,
-                          DocumentContentType.presentation =>
-                            Icons.slideshow_rounded,
-                          DocumentContentType.table =>
-                            Icons.table_chart_rounded,
-                          DocumentContentType.code =>
-                            Icons.code_rounded,
-                        },
-                        label: '${t.label} · '
-                            '${documentTypeResultLabel(t)}',
-                        selected: docType == t,
-                        onTap: () {
-                          HapticFeedback.selectionClick();
-                          settings.setDocumentContentType(t.id);
-                          setState(() => _openDocumentParam = null);
-                        },
-                      ),
-                  if (_openDocumentParam == 'length')
-                    for (final l in DocumentLength.values)
+                          p,
+                          key: const ValueKey('document_type_chip'),
+                          icon: Icons.dashboard_rounded,
+                          label:
+                              'Тип: ${documentTypeShortLabel(docType)}',
+                          selected: false,
+                          onTap: () => _showDocumentTypeSheet(p, docType),
+                        ),
+                      const SizedBox(width: 6),
                       _documentParamChip(
-                        p,
-                        key: ValueKey('document_length_option_${l.id}'),
-                        icon: Icons.straighten_rounded,
-                        label: l.label,
-                        selected: docLength == l,
-                        onTap: () {
-                          HapticFeedback.selectionClick();
-                          settings.setDocumentLength(l.id);
-                          setState(() => _openDocumentParam = null);
-                        },
-                      ),
+                          p,
+                          key: const ValueKey('document_length_chip'),
+                          icon: Icons.straighten_rounded,
+                          label: 'Длина: ${docLength.label}',
+                          selected: false,
+                          onTap: () =>
+                              _showDocumentLengthSheet(p, docLength),
+                        ),
+                    ],
+                  ),
                 ],
               ],
             ),
           ),
         );
       },
+    );
+  }
+
+  /// L62: тёмное окошко выбора параметра документа: перечень
+  /// столбцом с подробностями, выбор закрывает окошко.
+  Future<void> _showDocumentParamSheet(
+    Palette p, {
+    required String title,
+    required List<({Key key, IconData icon, String label, String detail, bool selected, VoidCallback onPick})>
+        options,
+  }) {
+    return showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: p.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (sheetContext) {
+        final bottomInset = MediaQuery.viewPaddingOf(sheetContext).bottom;
+        return Padding(
+          padding: EdgeInsets.fromLTRB(16, 14, 16, 12 + bottomInset),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                title,
+                style: TextStyle(
+                  color: p.text,
+                  fontSize: 16,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 8),
+              for (final option in options)
+                InkWell(
+                  key: option.key,
+                  borderRadius: BorderRadius.circular(14),
+                  onTap: () {
+                    HapticFeedback.selectionClick();
+                    option.onPick();
+                    Navigator.of(sheetContext).pop();
+                  },
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 10,
+                    ),
+                    decoration: BoxDecoration(
+                      color: option.selected
+                          ? p.accent.withValues(alpha: 0.14)
+                          : Colors.transparent,
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(
+                          option.icon,
+                          size: 20,
+                          color: option.selected ? p.accent : p.muted,
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                option.label,
+                                style: TextStyle(
+                                  color: p.text,
+                                  fontSize: 15,
+                                  fontWeight: option.selected
+                                      ? FontWeight.w700
+                                      : FontWeight.w500,
+                                ),
+                              ),
+                              Text(
+                                option.detail,
+                                style: TextStyle(
+                                  color: p.muted,
+                                  fontSize: 12.5,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        if (option.selected)
+                          Icon(
+                            Icons.check_rounded,
+                            size: 19,
+                            color: p.accent,
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  void _showDocumentTypeSheet(Palette p, DocumentContentType current) {
+    _showDocumentParamSheet(
+      p,
+      title: 'Тип документа',
+      options: [
+        for (final t in DocumentContentType.values)
+          (
+            key: ValueKey('document_type_option_${t.id}'),
+            icon: switch (t) {
+              DocumentContentType.document =>
+                Icons.description_rounded,
+              DocumentContentType.html => Icons.language_rounded,
+              DocumentContentType.presentation =>
+                Icons.slideshow_rounded,
+              DocumentContentType.table => Icons.table_chart_rounded,
+              DocumentContentType.code => Icons.code_rounded,
+            },
+            label: t.label,
+            detail: 'Файл: ${documentTypeResultLabel(t)}',
+            selected: current == t,
+            onPick: () => settings.setDocumentContentType(t.id),
+          ),
+      ],
+    );
+  }
+
+  void _showDocumentLengthSheet(Palette p, DocumentLength current) {
+    _showDocumentParamSheet(
+      p,
+      title: 'Длина документа',
+      options: [
+        for (final l in DocumentLength.values)
+          (
+            key: ValueKey('document_length_option_${l.id}'),
+            icon: Icons.straighten_rounded,
+            label: l.label,
+            detail: switch (l) {
+              DocumentLength.brief => 'Только главное, коротко',
+              DocumentLength.normal => 'Полная структура, по делу',
+              DocumentLength.detailed => 'Глубокий разбор с примерами',
+            },
+            selected: current == l,
+            onPick: () => settings.setDocumentLength(l.id),
+          ),
+      ],
     );
   }
 
@@ -585,6 +681,8 @@ class _TextChatInputState extends State<TextChatInput> {
             const SizedBox(width: 4),
             Text(
               label,
+              maxLines: 1,
+              softWrap: false,
               style: TextStyle(
                 fontSize: 12,
                 fontWeight:
@@ -713,7 +811,6 @@ class _TextChatInputState extends State<TextChatInput> {
     // поле ввода и не портит набранное — меняется только placeholder
     // и чип над полем. Выжимка по ссылке честно гасит капсулу
     // поиска: в её запросе только чтение страницы.
-    _openDocumentParam = null;
     selectedChatTool.value = tool;
     if (tool.needsSearch) chatSearch.setEnabled(true);
     if (tool.suppressSearch) chatSearch.setEnabled(false);
@@ -754,7 +851,7 @@ class _TextChatInputState extends State<TextChatInput> {
         shape: const CircleBorder(),
       ),
       icon: Icon(
-        widget.streaming ? Icons.stop_rounded : Icons.rocket_launch_rounded,
+        widget.streaming ? Icons.stop_rounded : Icons.arrow_upward_rounded,
         size: 26,
       ),
     );
@@ -800,7 +897,6 @@ class _TextChatInputState extends State<TextChatInput> {
           duration: const Duration(milliseconds: 180),
           curve: Curves.easeOutCubic,
           height: 36,
-          constraints: const BoxConstraints(minWidth: 112),
           padding: const EdgeInsets.symmetric(horizontal: 12),
           decoration: BoxDecoration(
             color: const Color(0xFF3A3733).withValues(alpha: 0.25),
@@ -817,14 +913,17 @@ class _TextChatInputState extends State<TextChatInput> {
                 color: Colors.grey,
               ),
               SizedBox(width: 6),
-              Text(
+              Flexible(
+                child: Text(
                 'Мышление',
                 maxLines: 1,
+                overflow: TextOverflow.ellipsis,
                 style: TextStyle(
                   fontSize: 13,
                   height: 1.2,
                   fontWeight: FontWeight.w700,
                   color: Colors.grey,
+                ),
                 ),
               ),
             ],
@@ -853,7 +952,6 @@ class _TextChatInputState extends State<TextChatInput> {
           duration: const Duration(milliseconds: 180),
           curve: Curves.easeOutCubic,
           height: 36,
-          constraints: const BoxConstraints(minWidth: 112),
           padding: const EdgeInsets.symmetric(horizontal: 12),
           decoration: BoxDecoration(
             color: on ? fill : fill.withValues(alpha: 0.25),
@@ -883,14 +981,17 @@ class _TextChatInputState extends State<TextChatInput> {
                 color: levelColor,
               ),
               const SizedBox(width: 6),
-              Text(
+              Flexible(
+                child: Text(
                 on ? 'Вкл' : 'Выкл',
                 maxLines: 1,
+                overflow: TextOverflow.ellipsis,
                 style: TextStyle(
                   fontSize: 13,
                   height: 1.2,
                   fontWeight: FontWeight.w700,
                   color: levelColor,
+                ),
                 ),
               ),
             ],
@@ -929,7 +1030,6 @@ class _TextChatInputState extends State<TextChatInput> {
           duration: const Duration(milliseconds: 180),
           curve: Curves.easeOutCubic,
           height: 36,
-          constraints: const BoxConstraints(minWidth: 112),
           padding: const EdgeInsets.symmetric(horizontal: 12),
           decoration: BoxDecoration(
             color: fill,
@@ -949,14 +1049,17 @@ class _TextChatInputState extends State<TextChatInput> {
             children: [
               leading,
               const SizedBox(width: 6),
-              Text(
+              Flexible(
+                child: Text(
                 label,
                 maxLines: 1,
+                overflow: TextOverflow.ellipsis,
                 style: TextStyle(
                   fontSize: 13,
                   height: 1.2,
                   fontWeight: FontWeight.w700,
                   color: levelColor,
+                ),
                 ),
               ),
             ],
@@ -1017,14 +1120,17 @@ class _TextChatInputState extends State<TextChatInput> {
               colorFilter: ColorFilter.mode(content, BlendMode.srcIn),
             ),
             const SizedBox(width: 6),
-            Text(
+            Flexible(
+              child: Text(
               nativeSupported ? 'Встроенный поиск' : 'Поиск',
               maxLines: 1,
+              overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 fontSize: 13,
                 height: 1.2,
                 fontWeight: FontWeight.w700,
                 color: content,
+              ),
               ),
             ),
           ],

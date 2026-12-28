@@ -45,6 +45,33 @@ String documentTypeResultLabel(DocumentContentType type) => switch (type) {
       DocumentContentType.code => 'код/PDF',
     };
 
+/// L62: короткая подпись закрытого чипа типа — только формат
+/// итога («Тип: PDF», «Тип: PPTX»), без длинного «Документ · PDF»
+/// (Tedd, живой тест #1082). Подробности — внутри окошка выбора.
+String documentTypeShortLabel(DocumentContentType type) => switch (type) {
+      DocumentContentType.document => 'PDF',
+      DocumentContentType.html => 'HTML',
+      DocumentContentType.presentation => 'PPTX',
+      DocumentContentType.table => 'CSV',
+      DocumentContentType.code => 'Код',
+    };
+
+/// L62: формат файла, который приложение собирает само сразу
+/// после создания документа выбранного типа, если пользователь
+/// не назвал другой формат словами. Документ — PDF (раньше тип
+/// «Документ» из автосборки выпадал и карточка честно писала
+/// «Файл ещё не собран» до ручной кнопки — живой тест #1082),
+/// презентация — PPTX, таблица — CSV, HTML — HTML, код — 'file'
+/// (расширение по языку кода решает resolveGeneratedFormat).
+String documentTypeDefaultFileFormat(DocumentContentType type) =>
+    switch (type) {
+      DocumentContentType.document => 'pdf',
+      DocumentContentType.html => 'html',
+      DocumentContentType.presentation => 'pptx',
+      DocumentContentType.table => 'csv',
+      DocumentContentType.code => 'file',
+    };
+
 /// Длина документа. Словами для текста, слайдами для презентации;
 /// для таблицы и кода объём задаёт задача, длина — степень
 /// подробности, а не страницы.
@@ -262,9 +289,15 @@ String _typeInstruction(DocumentContentType type) => switch (type) {
             '- Один слайд — одна мысль; не влезает — дели на два '
             'слайда. Никаких абзацев текста на слайде, текст для '
             'чтения идёт в заметки.\n'
-            '- Цифры крупно и с источником, если цифра ключевая; '
-            'источник полной ссылкой, голый домен запрещён, '
-            'ссылки и DOI не выдумывай.\n'
+            '- Цифры крупно и с источником, если цифра ключевая. '
+            'Ссылка на слайде — только короткой подписью '
+            'markdown-ссылкой [nature.com](полный адрес): голый '
+            'полный URL и запись «домен (https://…)» на слайде '
+            'запрещены, тезис не срезай ради ссылки. Полные '
+            'адреса источников собери последним слайдом '
+            '«## Слайд N. Источники», каждый пункт — полная '
+            'ссылка. Голый домен без адреса запрещён, ссылки и '
+            'DOI не выдумывай.\n'
             '- Таблицы только маленькие, до 4 колонок и 6 строк, '
             'иначе список. Пустая строка до и после таблицы, '
             'заголовок слайда внутрь таблицы не ставь.',

@@ -328,18 +328,20 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('chat_tool_create_document')));
       await tester.pumpAndSettle();
       // Тип «Документ» — итог PDF виден сразу.
-      expect(find.text('Тип: Документ · PDF'), findsOneWidget);
+      expect(find.text('Тип: PDF'), findsOneWidget);
 
       await tester.tap(find.byKey(const ValueKey('document_type_chip')));
       await tester.pumpAndSettle();
-      expect(find.text('Презентация · PPTX/PDF'), findsOneWidget);
-      expect(find.text('HTML · HTML/PDF'), findsOneWidget);
+      expect(find.text('Презентация'), findsOneWidget);
+      expect(find.text('Файл: PPTX/PDF'), findsOneWidget);
+      expect(find.text('HTML'), findsOneWidget);
+      expect(find.text('Файл: HTML/PDF'), findsOneWidget);
       await tester.tap(
         find.byKey(const ValueKey('document_type_option_presentation')),
       );
       await tester.pumpAndSettle();
       expect(settings.documentContentType, 'presentation');
-      expect(find.text('Тип: Презентация · PPTX/PDF'), findsOneWidget);
+      expect(find.text('Тип: PPTX'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
   });

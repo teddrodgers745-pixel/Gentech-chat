@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Minkail. All rights reserved.
 
 import 'canvas_document.dart';
+import 'presentation_slides.dart'
+    show normalizePresentationEditText;
 
 /// Canvas v1: контракт правки документа моделью.
 ///
@@ -195,6 +197,25 @@ List<Map<String, dynamic>> buildCanvasEditMessages(CanvasEditRequest req) {
       CanvasDocType.markdown => 'markdown-документ',
     },
   };
+  // L62: правка презентации держит структуру слайда и короткие
+  // подписи источников (живой тест #1082: модель вернула тезисы
+  // с полными URL в скобках, слайды стали обрывками).
+  final presentationNote = req.contentType == 'presentation'
+      ? ' Это презентация: сохраняй структуру слайда — заголовок '
+          '«## Слайд N. …» (если он был во фрагменте; если даны '
+          'только тезисы, заголовок не добавляй), тезисы списком '
+          'каждый с новой строки через «- », заметку докладчика '
+          'отдельной строкой «Заметка: …» после списка, а не '
+          'внутри тезисов. Текст '
+          'тезисов не срезай и не склеивай в абзац. Ссылки на '
+          'слайде — только короткой подписью markdown-ссылкой '
+          '[nature.com](полный адрес): голый полный URL и запись '
+          '«домен (https://…)» в тезисе запрещены; приложение '
+          'покажет на слайде подпись, а полный адрес соберёт в '
+          'слайд источников в конце, адрес не потеряется. Ссылки '
+          'и DOI не выдумывай: только те, что были во фрагменте '
+          'или реально даны поиском.'
+      : '';
   if (req.isMultiFragment) {
     final system = 'Ты редактируешь $kind «${req.title}» в Canvas. '
         'Дано ${req.fragments.length} фрагментов одного документа и одна '
@@ -203,7 +224,8 @@ List<Map<String, dynamic>> buildCanvasEditMessages(CanvasEditRequest req) {
         'между разделителями <<<FRAGMENT N>>> и <<<END FRAGMENT N>>>, '
         'где N — номер фрагмента. Без пояснений, без ограждения ```, '
         'без текста вне разделителей. Сохраняй формат, язык и разметку '
-        'каждого фрагмента, если инструкция не требует обратного.';
+        'каждого фрагмента, если инструкция не требует обратного.'
+        '$presentationNote';
     final buf = StringBuffer('Инструкция: ${req.instruction}\n');
     for (var i = 0; i < req.fragments.length; i++) {
       buf.write('\n<<<FRAGMENT ${i + 1}>>>\n'
@@ -220,7 +242,7 @@ List<Map<String, dynamic>> buildCanvasEditMessages(CanvasEditRequest req) {
       'целиком: без пояснений, без ограждения ```, без повтора инструкции '
       'и без служебных пометок. Сохраняй формат, язык и разметку исходника, '
       'если инструкция не требует обратного. Ничего не добавляй от себя '
-      'сверх инструкции.';
+      'сверх инструкции.$presentationNote';
   final user = req.isFragment
       ? 'Инструкция: ${req.instruction}\n\n'
           'Фрагмент документа, который нужно переписать:\n'
@@ -239,8 +261,22 @@ List<Map<String, dynamic>> buildCanvasEditMessages(CanvasEditRequest req) {
 String normalizeCanvasEditResult(CanvasEditRequest req, String raw) {
   // Мультиответ с разделителями не трогаем: его строго разбирает
   // parseCanvasMultiEditResult на экране Canvas.
-  if (req.isMultiFragment) return raw.trim();
+  if (req.isMultiFragment) {
+    var multi = raw.trim();
+    if (req.contentType == 'presentation') {
+      multi = multi.replaceAllMapped(
+        RegExp(r'(<<<FRAGMENT \d+>>>)([\s\S]*?)(<<<END FRAGMENT \d+>>>)'),
+        (m) => '${m.group(1)}\n'
+            '${normalizePresentationEditText(m.group(2)!)}\n'
+            '${m.group(3)}',
+      );
+    }
+    return multi;
+  }
   var text = raw.trim();
+  if (req.contentType == 'presentation') {
+    text = normalizePresentationEditText(text);
+  }
   final stripFence = req.type != CanvasDocType.markdown || !req.isFragment;
   if (stripFence) text = stripWrappingFence(text);
   return text;

@@ -874,6 +874,8 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
           links: _links,
           highlights: _searchOpen ? _searchHits : const <PdfSearchHit>[],
           currentHighlight: _searchHitIndex,
+          // L62: PDF презентации листается слева направо.
+          horizontal: _source.contentType == 'presentation',
         );
       }
       return const Center(child: CircularProgressIndicator(strokeWidth: 2));
@@ -900,6 +902,8 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
           links: _links,
           highlights: _searchOpen ? _searchHits : const <PdfSearchHit>[],
           currentHighlight: _searchHitIndex,
+          // L62: PDF презентации листается слева направо.
+          horizontal: _source.contentType == 'presentation',
         );
       case 'pptx':
         // L61: рендера PPTX нет — слайды текстом из самого файла
@@ -1125,6 +1129,15 @@ class PdfPagesView extends StatefulWidget {
   /// фоновый разбор PDFBox ещё не закончился.
   final Future<List<PdfTextLine>> Function()? onLoadTextLines;
 
+  /// L62: горизонтальный пейджер страниц для презентации:
+  /// свайп влево — следующая страница-слайд, вправо —
+  /// предыдущая, одна страница на экран, номер виден всегда.
+  /// Обычный документ (false) — прежняя вертикальная лента с
+  /// зумом, поиском и ссылками без изменений. В горизонтальном
+  /// режиме поиск прыгает на страницу, ссылки нажимаются как
+  /// раньше, щипок/зум не ведётся (свайп листает слайды).
+  final bool horizontal;
+
   const PdfPagesView({
     super.key,
     required this.path,
@@ -1140,6 +1153,7 @@ class PdfPagesView extends StatefulWidget {
     this.onTextTap,
     this.textLines = const <PdfTextLine>[],
     this.onLoadTextLines,
+    this.horizontal = false,
   });
 
   @override
@@ -1156,6 +1170,9 @@ class _PdfPagesViewState extends State<PdfPagesView>
 
   final ScrollController _vScroll = ScrollController();
   final ScrollController _hScroll = ScrollController();
+  late final PageController _pageController = PageController(
+    initialPage: (widget.initialPage < 1 ? 1 : widget.initialPage) - 1,
+  );
   // Кэш рендера по странице и ширине: при зуме страница
   // перерендеривается шире, прежние байты показываются, пока
   // новые не готовы, — без спиннера и мигания.
@@ -1296,6 +1313,23 @@ class _PdfPagesViewState extends State<PdfPagesView>
 
   /// Прыжок на страницу (миниатюры, поиск, оглавление-ссылки).
   void jumpToPage(int page, {bool animate = true}) {
+    if (widget.horizontal) {
+      setState(() => _currentPage = page);
+      widget.onPageChanged?.call(page);
+      _showIndicator();
+      if (_pageController.hasClients) {
+        if (animate) {
+          _pageController.animateToPage(
+            page - 1,
+            duration: const Duration(milliseconds: 300),
+            curve: Curves.easeOutCubic,
+          );
+        } else {
+          _pageController.jumpToPage(page - 1);
+        }
+      }
+      return;
+    }
     if (!_vScroll.hasClients) return;
     final target = _pageOffset(page).clamp(
         0.0, _vScroll.position.maxScrollExtent);
@@ -1314,8 +1348,12 @@ class _PdfPagesViewState extends State<PdfPagesView>
   /// L46: прыжок к совпадению поиска: страница и место слова
   /// на ней, а не только начало страницы.
   void jumpToMatch(PdfSearchHit hit) {
-    if (!_vScroll.hasClients) return;
     final page = hit.page + 1;
+    if (widget.horizontal) {
+      jumpToPage(page);
+      return;
+    }
+    if (!_vScroll.hasClients) return;
     var target = _pageOffset(page);
     if (hit.rects.isNotEmpty && hit.pageHeight > 0) {
       final pageDisplayHeight =
@@ -1593,6 +1631,7 @@ class _PdfPagesViewState extends State<PdfPagesView>
     _vScroll.removeListener(_onScroll);
     _vScroll.dispose();
     _hScroll.dispose();
+    _pageController.dispose();
     super.dispose();
   }
 
@@ -1739,6 +1778,7 @@ class _PdfPagesViewState extends State<PdfPagesView>
   // --- Указатели: щипок двумя пальцами и двойной тап ---
 
   void _onPointerDown(PointerDownEvent event) {
+    if (widget.horizontal) return;
     _pointers[event.pointer] = event.localPosition;
     if (_pointers.length == 2) {
       final pts = _pointers.values.toList();
@@ -2154,13 +2194,40 @@ class _PdfPagesViewState extends State<PdfPagesView>
                   behavior: HitTestBehavior.translucent,
                   onDoubleTapDown: (details) =>
                       _doubleTapFocal = details.localPosition,
-                  onDoubleTap: () => _doubleTapZoom(_doubleTapFocal),
+                  onDoubleTap: widget.horizontal
+                      ? null
+                      : () => _doubleTapZoom(_doubleTapFocal),
                   child: Listener(
                     onPointerDown: _onPointerDown,
                     onPointerMove: _onPointerMove,
                     onPointerUp: _onPointerUp,
                     onPointerCancel: _onPointerCancel,
-                    child: SingleChildScrollView(
+                    child: widget.horizontal
+                        ? PageView.builder(
+                            key: const ValueKey(
+                                'file_viewer_pdf_pages_horizontal'),
+                            controller: _pageController,
+                            scrollDirection: Axis.horizontal,
+                            physics: frozen
+                                ? const NeverScrollableScrollPhysics()
+                                : const PageScrollPhysics(),
+                            itemCount: count,
+                            onPageChanged: (i) {
+                              setState(() => _currentPage = i + 1);
+                              widget.onPageChanged?.call(i + 1);
+                              _showIndicator();
+                            },
+                            itemBuilder: (context, page) => Padding(
+                              padding: const EdgeInsets.fromLTRB(
+                                  _margin, _margin, _margin, 28),
+                              child: Center(
+                                child: SingleChildScrollView(
+                                  child: _page(p, page, renderWidth),
+                                ),
+                              ),
+                            ),
+                          )
+                        : SingleChildScrollView(
                     controller: _hScroll,
                     scrollDirection: Axis.horizontal,
                     physics: frozen || _scale <= 1.01
@@ -2237,12 +2304,12 @@ class _PdfPagesViewState extends State<PdfPagesView>
                   right: 16,
                   bottom: 16,
                   child: IgnorePointer(
-                    ignoring: !_indicatorVisible,
+                    ignoring: !widget.horizontal && !_indicatorVisible,
                     child: GestureDetector(
                     onTap: showThumbnails,
                     child: AnimatedOpacity(
                       key: const ValueKey('file_viewer_page_indicator'),
-                      opacity: _indicatorVisible ? 1 : 0,
+                      opacity: widget.horizontal || _indicatorVisible ? 1 : 0,
                       duration: const Duration(milliseconds: 200),
                       child: Container(
                         padding: const EdgeInsets.symmetric(

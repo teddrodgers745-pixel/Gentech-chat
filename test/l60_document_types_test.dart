@@ -543,7 +543,7 @@ void main() {
           findsOneWidget);
       expect(find.byKey(const ValueKey('document_length_chip')),
           findsOneWidget);
-      expect(find.text('Тип: Документ · PDF'), findsOneWidget);
+      expect(find.text('Тип: PDF'), findsOneWidget);
       expect(find.text('Длина: Обычно'), findsOneWidget);
       // Варианты не вывалены все сразу.
       expect(find.byKey(const ValueKey('document_type_option_table')),
@@ -561,7 +561,7 @@ void main() {
           .tap(find.byKey(const ValueKey('document_type_option_table')));
       await tester.pumpAndSettle();
       expect(settings.documentContentType, 'table');
-      expect(find.text('Тип: Таблица · CSV/PDF'), findsOneWidget);
+      expect(find.text('Тип: CSV'), findsOneWidget);
       expect(find.byKey(const ValueKey('document_type_option_code')),
           findsNothing);
 
