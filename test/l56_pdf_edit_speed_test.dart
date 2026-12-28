@@ -167,4 +167,50 @@ void main() {
     expect(printCalls, hasLength(2),
         reason: 'повторной печати без изменений нет');
   });
+
+  testWidgets(
+      'версии HTML: просмотр документом, код только явной кнопкой, '
+      'откат без кода на экране', (tester) async {
+    final store = CanvasStore(_FakeBackend());
+    const html = '<html><body><h1>Гистоны</h1>'
+        '<p>Первый абзац про гистоны.</p></body></html>';
+    final doc = await store.openOrCreate(
+      chatId: 'c56h',
+      messageId: 'm56h',
+      candidate: canvasCandidateFor(html, force: true)!,
+    );
+    expect(doc.type, CanvasDocType.html);
+    await store.appendVersion(doc,
+        text: html.replaceAll('Первый', 'Изменённый'),
+        origin: 'Ручная правка');
+    await tester.pumpWidget(
+      MaterialApp(
+        home: CanvasScreen(
+          document: doc,
+          store: store,
+          pdfRenderer: const _FakePdfRenderer(),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.tap(find.byKey(const ValueKey('canvas_history')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('canvas_version_preview_0')));
+    await tester.pumpAndSettle();
+    // Отрисованный документ, а не код неожиданно.
+    expect(find.byKey(const ValueKey('canvas_version_html')),
+        findsOneWidget);
+    expect(find.textContaining('<html>'), findsNothing);
+    // Код HTML — явным выбором.
+    await tester.tap(find.byKey(const ValueKey('canvas_version_code_toggle')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('<html>'), findsOneWidget);
+    await tester.tap(find.text('Закрыть'));
+    await tester.pumpAndSettle();
+    // Откат возвращает документ, кода на экране нет.
+    await tester.tap(find.byKey(const ValueKey('canvas_rollback_0')));
+    await tester.pumpAndSettle();
+    expect(doc.text, contains('Первый абзац'));
+    expect(find.textContaining('<html>'), findsNothing);
+  });
 }

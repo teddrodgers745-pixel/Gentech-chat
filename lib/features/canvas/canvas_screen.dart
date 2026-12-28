@@ -1763,9 +1763,23 @@ class _CanvasScreenState extends State<CanvasScreen> {
                                   if (!mounted) return;
                                   if (ok) {
                                     _controller.text = _doc.text;
+                                    _fragments.clear();
                                     setState(() {});
                                     _snack('Откат выполнен, '
                                         'создана новая версия.');
+                                    // L56: восстановленный документ
+                                    // показывается в том же виде,
+                                    // что до отката: PDF страницами
+                                    // пересобирается сам, без
+                                    // выхода и ручной пересборки.
+                                    if (_exportFormat == 'pdf' ||
+                                        _exportFormat == 'txt') {
+                                      _changeExportFormat(
+                                        _exportFormat,
+                                        keepEdit:
+                                            _mode == _CanvasMode.edit,
+                                      );
+                                    }
                                   }
                                 },
                               ),
@@ -1783,36 +1797,60 @@ class _CanvasScreenState extends State<CanvasScreen> {
   }
 
   void _previewVersion(BuildContext ctx, Palette p, CanvasVersion v) {
+    // L56: версия показывается документом, а не исходным кодом:
+    // HTML отрисованным текстом, markdown отрисованным. Код
+    // HTML — только явным выбором пользователя кнопкой «Код»
+    // (Tedd: «HTML можно и кодом показывать и нормальным
+    // текстом»), неожиданно в код не бросает. Код документа-
+    // кода показывается как есть: это его содержание.
+    var showCode = false;
     showDialog<void>(
       context: ctx,
-      builder: (dctx) => AlertDialog(
-        backgroundColor: p.surface,
-        title: Text(
-          v.origin.isEmpty ? 'Версия' : v.origin,
-          style: TextStyle(fontSize: 15, color: p.text),
-        ),
-        content: SizedBox(
-          width: double.maxFinite,
-          child: SingleChildScrollView(
-            child: SelectableText(
-              v.text,
-              style: fontStyle(
-                _doc.type == CanvasDocType.markdown
-                    ? settings.bodyFont
-                    : settings.codeFont,
-                size: 13,
-                color: p.text,
-                height: 1.45,
+      builder: (dctx) => StatefulBuilder(
+        builder: (dctx, setDialogState) => AlertDialog(
+          backgroundColor: p.surface,
+          title: Text(
+            v.origin.isEmpty ? 'Версия' : v.origin,
+            style: TextStyle(fontSize: 15, color: p.text),
+          ),
+          content: SizedBox(
+            width: double.maxFinite,
+            height: MediaQuery.sizeOf(dctx).height * 0.6,
+            child: switch (_doc.type) {
+              CanvasDocType.html when !showCode => CanvasHtmlPreview(
+                  key: const ValueKey('canvas_version_html'),
+                  html: v.text,
+                ),
+              CanvasDocType.markdown => SingleChildScrollView(
+                  child: RichMarkdown(v.text),
+                ),
+              _ => SingleChildScrollView(
+                  child: SelectableText(
+                    v.text,
+                    style: fontStyle(
+                      settings.codeFont,
+                      size: 13,
+                      color: p.text,
+                      height: 1.45,
+                    ),
+                  ),
+                ),
+            },
+          ),
+          actions: [
+            if (_doc.type == CanvasDocType.html)
+              TextButton(
+                key: const ValueKey('canvas_version_code_toggle'),
+                onPressed: () =>
+                    setDialogState(() => showCode = !showCode),
+                child: Text(showCode ? 'Документ' : 'Код'),
               ),
+            TextButton(
+              onPressed: () => Navigator.of(dctx).pop(),
+              child: const Text('Закрыть'),
             ),
-          ),
+          ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dctx).pop(),
-            child: const Text('Закрыть'),
-          ),
-        ],
       ),
     );
   }

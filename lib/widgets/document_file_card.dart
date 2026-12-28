@@ -82,6 +82,10 @@ Future<void> openGeneratedFileViewer(
         unavailableFormat: unavailable,
         onOpenCanvas: onOpenCanvas,
         onResolveSource: resolve,
+        // L56: метаданные карточки живые: Canvas после правки
+        // обновляет message.generatedFile, просмотрщик по
+        // возвращении подхватит пересобранный файл.
+        onResolveMeta: () async => message.generatedFile,
         onMetaChanged: onMetaChanged,
         pdfRenderer: pdfRenderer,
       ),

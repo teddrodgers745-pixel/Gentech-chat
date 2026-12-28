@@ -90,6 +90,12 @@ class FileViewerScreen extends StatefulWidget {
   final Future<void> Function()? onOpenCanvas;
   final Future<GeneratedFileSource?> Function()? onResolveSource;
 
+  /// L56: актуальные метаданные файла карточки после возврата
+  /// из Canvas: Canvas уже пересобрал PDF после правки и
+  /// обновил карточку, просмотрщик обязан показать новый файл,
+  /// а не прежний с баннером устаревания.
+  final Future<GeneratedFileMeta?> Function()? onResolveMeta;
+
   /// Файл пересобран (смена формата/пересборка): карточка в чате
   /// должна показать новый формат, размер и страницы.
   final void Function(GeneratedFileMeta meta)? onMetaChanged;
@@ -114,6 +120,7 @@ class FileViewerScreen extends StatefulWidget {
     this.unavailableFormat,
     this.onOpenCanvas,
     this.onResolveSource,
+    this.onResolveMeta,
     this.onMetaChanged,
     this.pdfRenderer,
     this.pdfTextLoader,
@@ -267,6 +274,11 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
           _refreshLinks(meta.format == 'pdf' ? bytes : null);
         });
         _loadResumePage();
+        // L56: документ изменили в Canvas после сборки файла —
+        // пересобираем сами, без ручной кнопки и баннера.
+        // Прежние страницы остаются на экране, пока идёт печать;
+        // баннер появится, только если пересборка упадёт.
+        if (_stale) await _convert(_format);
         return;
       } catch (_) {
         // Файл пропал с устройства: пересобираем из документа ниже.
@@ -412,15 +424,54 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
     final open = widget.onOpenCanvas;
     if (open == null) return;
     await open();
-    // Документ могли отредактировать: перечитываем источник и
-    // честно помечаем показанный файл устаревшим, а не подменяем.
+    if (!mounted) return;
+    // L56: документ могли отредактировать, а Canvas уже
+    // пересобрал файл и обновил карточку. Перечитываем источник
+    // И метаданные: актуальный файл показываем сразу, без
+    // баннера и ручной пересборки. Если Canvas файл не
+    // пересобирал (правили в другом формате) — пересобираем
+    // сами. Раньше перечитывался только источник, метаданные
+    // оставались прежними и просмотрщик показывал старый файл
+    // с предложением пересобрать вручную.
     final resolve = widget.onResolveSource;
-    if (resolve == null || !mounted) return;
-    final fresh = await resolve();
-    if (!mounted || fresh == null) return;
-    if (fresh.text != _source.text) {
-      setState(() => _source = fresh);
+    if (resolve != null) {
+      final fresh = await resolve();
+      if (!mounted) return;
+      if (fresh != null && fresh.text != _source.text) {
+        setState(() => _source = fresh);
+      }
     }
+    final resolveMeta = widget.onResolveMeta;
+    if (resolveMeta != null) {
+      final meta = await resolveMeta();
+      if (!mounted) return;
+      if (meta != null &&
+          meta.format == _format &&
+          meta.sourceHash == generatedFileSourceHash(_source.text) &&
+          meta.localPath != _pdfPath) {
+        try {
+          final bytes = await File(meta.localPath).readAsBytes();
+          if (!mounted) return;
+          setState(() {
+            _meta = meta;
+            _data = GeneratedFileData(
+              fileName: meta.fileName,
+              format: meta.format,
+              mimeType: meta.mimeType,
+              bytes: bytes,
+              pageCount: meta.pageCount,
+            );
+            _previewHash = meta.sourceHash;
+            _pdfPath = meta.format == 'pdf' ? meta.localPath : null;
+            _refreshLinks(meta.format == 'pdf' ? bytes : null);
+          });
+          return;
+        } catch (_) {
+          // Файл не прочитался — пересборка ниже.
+        }
+      }
+    }
+    if (_stale && !_busy) await _convert(_format);
   }
 
   /// L40: поиск по тексту PDF. Текст извлекается локально по
@@ -744,7 +795,7 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
                     'пока не собирается. Показан доступный формат, '
                     'другой выбирается в меню сверху справа.',
                   ),
-                if (_stale)
+                if (_stale && !_busy)
                   _banner(
                     p,
                     'Документ в Canvas изменён после сборки файла. '

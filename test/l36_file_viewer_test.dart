@@ -364,7 +364,8 @@ void main() {
         findsOneWidget);
   });
 
-  testWidgets('просмотрщик: документ изменили — пометка и пересборка',
+  testWidgets(
+      'просмотрщик: документ изменили — пересборка сама, без баннера',
       (tester) async {
     final oldText = _longMarkdown();
     final newText = '$oldText\n\nНовый абзац после правки в Canvas.';
@@ -383,18 +384,17 @@ void main() {
       ),
     );
     await tester.pump();
-    await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 200)));
-    await tester.pump();
-    expect(find.textContaining('изменён после сборки'), findsOneWidget);
-    final rebuild = find.byKey(const ValueKey('file_viewer_rebuild'));
-    expect(rebuild, findsOneWidget);
-    await tester.tap(rebuild);
-    await tester.pump();
-    await pumpUntilGone(
-        tester, find.textContaining('изменён после сборки'));
+    // L56: устаревший файл пересобирается сам при открытии,
+    // ручная кнопка и баннер не нужны (Tedd: правка применилась,
+    // а просмотрщик показывал прежний файл с «Пересобрать»).
+    for (var i = 0; i < 40 && changed == null; i++) {
+      await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 100)));
+      await tester.pump();
+    }
     expect(changed?.sourceHash, generatedFileSourceHash(newText));
     expect(find.textContaining('изменён после сборки'), findsNothing);
+    expect(find.byKey(const ValueKey('file_viewer_rebuild')), findsNothing);
   });
 
   testWidgets('просмотрщик PDF: ошибка рендера — панель с действиями',
