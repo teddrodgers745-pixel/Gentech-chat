@@ -218,10 +218,26 @@ class MessageView extends StatelessWidget {
             );
           }
 
+          // L59: живой стрим определяет и маркер на самом сообщении,
+          // а не только флаг списка: карточка вызова инструмента
+          // после ответа делает его не последним, флаг streaming
+          // гаснет, а генерация ещё идёт.
+          final liveStreaming =
+              streaming || message.errorCode.trim() == 'streaming';
+          // L59: запрос документа/файла известен до первого токена
+          // (инструмент либо формат на сообщении) — итогом такого
+          // запроса является карточка, а не простыня текста.
+          final documentRequest =
+              message.chatToolId == 'create_document' ||
+                  message.requestedFileFormat.isNotEmpty;
+          final streamingDocument = liveStreaming && documentRequest;
+
           // Плашка «Думает...»: стриминг идёт, текст ответа ещё пуст, а
           // уровень размышлений не выключен — reasoning-модели думают
           // 10-20 секунд до первого токена, показываем счётчик секунд.
-          final thinking = streaming &&
+          // У документа своя плашка ниже, дубля нет.
+          final thinking = liveStreaming &&
+              !streamingDocument &&
               message.content.isEmpty &&
               ReasoningMapper.fromId(settings.reasoningLevel) !=
                   ReasoningLevel.off;
@@ -234,7 +250,7 @@ class MessageView extends StatelessWidget {
                   (toolDocument && isCanvasClarification(message.content))
               ? null
               : canvasCandidateFor(message.content, force: toolDocument);
-          final showUnavailableFormat = !streaming &&
+          final showUnavailableFormat = !liveStreaming &&
               message.generatedFile == null &&
               message.requestedFileFormat.isNotEmpty &&
               canvasCandidate != null &&
@@ -255,17 +271,18 @@ class MessageView extends StatelessWidget {
           // сразу под ней, тап — просмотрщик файла. Обычные длинные
           // ответы без файлового намерения не сворачиваются,
           // уточняющий вопрос (canvasCandidate == null) идёт
-          // обычным текстом целиком, стриминг не трогаем.
+          // обычным текстом целиком. L59: стриминг документа сырой
+          // текст не показывает вовсе (плашка ниже), карточка —
+          // сразу итог по завершении, без сворачивания простыни.
           // L49-B7: сворачивается только документ, который сразу
           // запрашивали файлом (инструмент либо файловое намерение
           // в запросе). Обычный длинный ответ, которому потом
           // нажали «Сделать файлом», не сворачивается: ответ
           // остаётся целиком, компактная карточка файла — ниже
           // без повторения текста.
-          final compactDocument = !streaming &&
+          final compactDocument = !liveStreaming &&
               canvasCandidate != null &&
-              (toolDocument ||
-                  message.requestedFileFormat.isNotEmpty) &&
+              documentRequest &&
               message.content.trim().length > 700;
 
           return ConstrainedBox(
@@ -288,15 +305,30 @@ class MessageView extends StatelessWidget {
                 // строка файла), тап открывает просмотрщик.
                 // Короткий документ с готовым файлом — карточка
                 // файла, тоже тап в просмотрщик.
-                if (compactDocument)
+                if (streamingDocument)
+                  // L59: документ ещё пишется — компактный прогресс
+                  // вместо сырого полного текста, который потом
+                  // свернулся бы в карточку. Размышления выше видны
+                  // как раньше; обычный ответ стримится текстом.
+                  ThinkingIndicator(
+                    key: const ValueKey('document_streaming_progress'),
+                    p: p,
+                    label: 'Готовлю документ...',
+                  )
+                else if (compactDocument)
                   DocumentFileCard(
                     message: message,
                     chatId: chatId,
                     candidate: canvasCandidate,
                     excerpt: compactDocumentExcerpt(canvasCandidate),
                     size: size,
-                    expandedBuilder: () =>
-                        _contentWidgets(message.content),
+                    // L59-6: раскрытый текст — чистый документ, а не
+                    // сырой ответ: преамбула модели («В этом
+                    // интерфейсе я не могу прикрепить готовый
+                    // бинарный PDF… Сохраните код ниже») под
+                    // карточкой не показывается.
+                    expandedBuilder: () => _contentWidgets(
+                        expandedDocumentText(canvasCandidate)),
                     onTapViewer: () =>
                         _openFileViewer(context, canvasCandidate),
                     onOpenCanvas: onOpenCanvas,
@@ -307,7 +339,7 @@ class MessageView extends StatelessWidget {
                   )
                 else ...[
                   ..._contentWidgets(message.content),
-                  if (!streaming && message.generatedFile != null)
+                  if (!liveStreaming && message.generatedFile != null)
                     GeneratedFileCard(
                       message: message,
                       chatId: chatId,
@@ -328,7 +360,7 @@ class MessageView extends StatelessWidget {
                 ..._costWidgets(p, context),
                 ..._sourcesWidgets(p),
                 if (thinking) ThinkingIndicator(p: p),
-                if (!streaming && message.content.isNotEmpty)
+                if (!liveStreaming && message.content.isNotEmpty)
                   Wrap(
                     crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
@@ -749,38 +781,203 @@ class MessageView extends StatelessWidget {
   }
 }
 
-/// L35-compact-document: начало документа для компактного блока в
-/// чате — первые содержательные строки без markdown-разметки.
-/// Заголовки пропускаются (заголовок документа уже показан
-/// отдельно), код показывается первыми строками как есть, из HTML
-/// вырезаются теги. Полный текст никуда не девается: Canvas и
-/// кнопка «Показать текст».
+/// L59-6: человеческий текст HTML-документа блоками тела:
+/// head/style/script/noscript/svg выброшены целиком (раньше
+/// excerpt просто срезал теги, и CSS из <style> — «@page { size:
+/// A4; margin: 18mm… body { margin: 0; color…» — становился
+/// описанием карточки гистонов, живой скриншот Tedd).
+typedef _HtmlBlock = ({String text, int headingLevel, bool isListItem});
+
+String _decodeHtmlEntities(String s) {
+  var out = s
+      .replaceAll('&nbsp;', ' ')
+      .replaceAll('&lt;', '<')
+      .replaceAll('&gt;', '>')
+      .replaceAll('&quot;', '"')
+      .replaceAll('&#39;', "'")
+      .replaceAll('&apos;', "'")
+      .replaceAll('&mdash;', '—')
+      .replaceAll('&ndash;', '–')
+      .replaceAll('&hellip;', '…');
+  out = out.replaceAllMapped(RegExp(r'&#(\d+);'), (m) {
+    final code = int.tryParse(m.group(1) ?? '');
+    return code == null ? m.group(0)! : String.fromCharCode(code);
+  });
+  // &amp; последним, чтобы не декодировать дважды.
+  return out.replaceAll('&amp;', '&');
+}
+
+String _htmlInnerText(String html) => _decodeHtmlEntities(
+      html
+          .replaceAll(RegExp(r'<br\s*/?>', caseSensitive: false), ' ')
+          .replaceAll(RegExp(r'<[^>]+>'), ' '),
+    ).replaceAll(RegExp(r'\s+'), ' ').trim();
+
+List<_HtmlBlock> _htmlTextBlocks(String html) {
+  var body = stripFilePrepNote(html);
+  body = body.replaceAll(RegExp(r'<!--.*?-->', dotAll: true), ' ');
+  for (final tag in const <String>[
+    'head',
+    'style',
+    'script',
+    'noscript',
+    'svg',
+    'template',
+    'iframe',
+  ]) {
+    body = body.replaceAll(
+      RegExp('<$tag\\b[^>]*>.*?</$tag\\s*>',
+          caseSensitive: false, dotAll: true),
+      ' ',
+    );
+  }
+  final bodyMatch = RegExp(r'<body\b[^>]*>(.*)</body\s*>',
+          caseSensitive: false, dotAll: true)
+      .firstMatch(body);
+  if (bodyMatch != null) body = bodyMatch.group(1) ?? body;
+
+  final blocks = <_HtmlBlock>[];
+  final blockRe = RegExp(
+    r'<(h[1-6]|p|li|blockquote|td|th|button|summary|figcaption|dt|dd)'
+    r'\b[^>]*>(.*?)</\1\s*>',
+    caseSensitive: false,
+    dotAll: true,
+  );
+  for (final m in blockRe.allMatches(body)) {
+    final tag = (m.group(1) ?? '').toLowerCase();
+    final text = _htmlInnerText(m.group(2) ?? '');
+    if (text.isEmpty) continue;
+    blocks.add((
+      text: text,
+      headingLevel: tag.startsWith('h') ? int.parse(tag.substring(1)) : 0,
+      isListItem: tag == 'li',
+    ));
+  }
+  if (blocks.isEmpty) {
+    // Тело без абзацных тегов (голые div/текст): теги срезаем,
+    // style/script/head уже выброшены выше.
+    final plain = _htmlInnerText(
+      body.replaceAll(
+        RegExp(r'</(div|section|article|main|tr)\s*>',
+            caseSensitive: false),
+        '\n',
+      ),
+    );
+    if (plain.isNotEmpty) {
+      blocks.add((text: plain, headingLevel: 0, isListItem: false));
+    }
+  }
+  return blocks;
+}
+
+String _normalizeForTitleCompare(String s) => s
+    .toLowerCase()
+    .replaceAll(RegExp(r'[«»"“”]'), '')
+    .replaceAll(RegExp(r'\s+'), ' ')
+    .trim()
+    .replaceAll(RegExp(r'[.:;…]+$'), '')
+    .trim();
+
+/// Отрывок не дублирует заголовок, уже показанный в шапке
+/// карточки (заголовок кандидата может быть обрезан с «…»).
+bool _duplicatesCardTitle(String text, String title) {
+  final t = _normalizeForTitleCompare(text);
+  final h = _normalizeForTitleCompare(title);
+  if (t.isEmpty || h.isEmpty) return false;
+  return t == h || t.startsWith('$h ') || h.startsWith('$t ');
+}
+
+/// Абзац, начинающийся с заголовка шапки и продолжающийся дальше,
+/// не выбрасываем целиком: отрезаем только повтор заголовка.
+String _stripTitlePrefix(String text, String title) {
+  final t = text.trim();
+  final h = title.trim().replaceAll(RegExp(r'…$'), '').trim();
+  if (h.isEmpty || t.length <= h.length) return t;
+  if (!t.toLowerCase().startsWith(h.toLowerCase())) return t;
+  final rest = t.substring(h.length).replaceFirst(
+        RegExp(r'^[\s—–\-.:;]+'),
+        '',
+      );
+  return rest.length >= 20 ? rest : t;
+}
+
+String _capExcerpt(String joined) =>
+    joined.length > 340 ? '${joined.substring(0, 340).trimRight()}…' : joined;
+
+/// L35-compact-document + L59-6: описание карточки — человеческий
+/// отрывок текста документа без кода, стилей и разметки.
+/// HTML: текст тела (первый абзац и дальше), style/script/head
+/// пропущены. Markdown: разметка снята, ограждённый код и
+/// встроенные style/script не показываются. Код: только ведущий
+/// комментарий/docstring, сам код в описание не идёт (нет
+/// комментария — описания нет, карточка его просто не рисует).
+/// Заголовок из шапки карточки в отрывке не дублируется.
 @visibleForTesting
 String compactDocumentExcerpt(CanvasCandidate candidate) {
-  final text = candidate.text;
-  if (candidate.type == CanvasDocType.code) {
-    final lines = text
-        .split('\n')
-        .map((l) => l.trimRight())
-        .where((l) => l.trim().isNotEmpty)
-        .take(4)
-        .join('\n');
-    return lines.length > 340 ? '${lines.substring(0, 340)}…' : lines;
+  switch (candidate.type) {
+    case CanvasDocType.html:
+      final blocks = _htmlTextBlocks(candidate.text);
+      final parts = <String>[];
+      var length = 0;
+      for (final block in blocks) {
+        if (block.headingLevel > 0) continue;
+        final text = _stripTitlePrefix(block.text, candidate.title);
+        if (_duplicatesCardTitle(text, candidate.title)) continue;
+        parts.add(text);
+        length += text.length + 1;
+        if (length > 320) break;
+      }
+      if (parts.isEmpty) {
+        // Только заголовки: берём первый, не дублирующий шапку.
+        for (final block in blocks) {
+          if (_duplicatesCardTitle(block.text, candidate.title)) continue;
+          parts.add(block.text);
+          break;
+        }
+      }
+      return _capExcerpt(parts.join(' '));
+    case CanvasDocType.code:
+      return _capExcerpt(_codeLeadingComment(candidate));
+    case CanvasDocType.markdown:
+      return _capExcerpt(_markdownExcerpt(candidate));
   }
-  final plain = candidate.type == CanvasDocType.html
-      ? text.replaceAll(RegExp(r'<[^>]+>'), ' ')
-      : text;
+}
+
+String _markdownExcerpt(CanvasCandidate candidate) {
+  final text = stripModelFilePreamble(candidate.text);
   final parts = <String>[];
   var length = 0;
-  for (final raw in plain.split('\n')) {
+  var inFence = false;
+  var inStyleOrScript = false;
+  for (final raw in text.split('\n')) {
     var line = raw.trim();
-    if (line.isEmpty ||
-        line.startsWith('#') ||
-        line.startsWith('```') ||
-        RegExp(r'^\|?[\s:|-]+\|?$').hasMatch(line)) {
+    if (line.startsWith('```') || line.startsWith('~~~')) {
+      inFence = !inFence;
       continue;
     }
-    line = line
+    if (inFence) continue;
+    final lower = line.toLowerCase();
+    if (inStyleOrScript) {
+      if (lower.contains('</style>') || lower.contains('</script>')) {
+        inStyleOrScript = false;
+      }
+      continue;
+    }
+    if (lower.startsWith('<style') || lower.startsWith('<script')) {
+      if (!lower.contains('</style>') && !lower.contains('</script>')) {
+        inStyleOrScript = true;
+      }
+      continue;
+    }
+    if (line.isEmpty ||
+        line.startsWith('#') ||
+        RegExp(r'^\|?[\s:|-]+\|?$').hasMatch(line) ||
+        // Строка CSS вне ограждения — не человеческий текст.
+        RegExp(r'^@(page|media|font-face|keyframes)\b').hasMatch(line) ||
+        RegExp(r'^[.#]?[a-zA-Z][\w-]*\s*\{[^}]*[;}]').hasMatch(line)) {
+      continue;
+    }
+    line = _decodeHtmlEntities(line)
         .replaceFirst(RegExp(r'^>\s?'), '')
         .replaceFirst(RegExp(r'^[-*+]\s+'), '')
         .replaceFirst(RegExp(r'^\d+[.)]\s+'), '')
@@ -789,17 +986,123 @@ String compactDocumentExcerpt(CanvasCandidate candidate) {
           RegExp(r'\[([^\]]+)\]\([^)]*\)'),
           (m) => m.group(1) ?? '',
         )
+        .replaceAll(RegExp(r'<[^>]+>'), ' ')
         .replaceAll(RegExp(r'[*_`~]'), '')
         .replaceAll('|', ' ')
         .replaceAll(RegExp(r'\s+'), ' ')
         .trim();
     if (line.isEmpty) continue;
+    line = _stripTitlePrefix(line, candidate.title);
+    if (_duplicatesCardTitle(line, candidate.title)) continue;
     parts.add(line);
     length += line.length + 1;
     if (length > 320) break;
   }
-  final joined = parts.join(' ');
-  return joined.length > 340 ? '${joined.substring(0, 340)}…' : joined;
+  return parts.join(' ');
+}
+
+/// Ведущий комментарий или docstring кода — единственная
+/// человеческая часть кодового документа для описания карточки.
+String _codeLeadingComment(CanvasCandidate candidate) {
+  final lines = candidate.text.split('\n');
+  final parts = <String>[];
+  var i = 0;
+  while (i < lines.length && lines[i].trim().isEmpty) {
+    i++;
+  }
+  if (i < lines.length && lines[i].trim().startsWith('#!')) i++;
+  var inBlockComment = false;
+  String? docstringQuote;
+  for (; i < lines.length; i++) {
+    final line = lines[i].trim();
+    if (docstringQuote != null) {
+      final end = line.indexOf(docstringQuote);
+      final chunk = end < 0 ? line : line.substring(0, end);
+      if (chunk.trim().isNotEmpty) parts.add(chunk.trim());
+      if (end >= 0) break;
+      continue;
+    }
+    if (inBlockComment) {
+      final end = line.indexOf('*/');
+      var chunk = end < 0 ? line : line.substring(0, end);
+      chunk = chunk.replaceFirst(RegExp(r'^\*+\s?'), '').trim();
+      if (chunk.isNotEmpty) parts.add(chunk);
+      if (end >= 0) break;
+      continue;
+    }
+    if (line.isEmpty) {
+      if (parts.isNotEmpty) break;
+      continue;
+    }
+    if (line.startsWith('"""') || line.startsWith("'''")) {
+      final quote = line.substring(0, 3);
+      final rest = line.substring(3);
+      final end = rest.indexOf(quote);
+      if (end >= 0) {
+        final chunk = rest.substring(0, end).trim();
+        if (chunk.isNotEmpty) parts.add(chunk);
+        break;
+      }
+      if (rest.trim().isNotEmpty) parts.add(rest.trim());
+      docstringQuote = quote;
+      continue;
+    }
+    if (line.startsWith('/*')) {
+      var chunk = line.substring(2);
+      final end = chunk.indexOf('*/');
+      if (end >= 0) {
+        chunk = chunk.substring(0, end).trim();
+        if (chunk.isNotEmpty) parts.add(chunk);
+        break;
+      }
+      chunk = chunk.replaceFirst(RegExp(r'^\*+\s?'), '').trim();
+      if (chunk.isNotEmpty) parts.add(chunk);
+      inBlockComment = true;
+      continue;
+    }
+    final comment =
+        RegExp(r'^(?://+|#+|--|<!--)\s?(.*)$').firstMatch(line);
+    if (comment != null) {
+      var chunk = (comment.group(1) ?? '').trim();
+      chunk = chunk.replaceAll(RegExp(r'-->$'), '').trim();
+      if (chunk.isNotEmpty) parts.add(chunk);
+      continue;
+    }
+    break;
+  }
+  final joined = _stripTitlePrefix(
+    parts.join(' ').replaceAll(RegExp(r'\s+'), ' ').trim(),
+    candidate.title,
+  );
+  if (_duplicatesCardTitle(joined, candidate.title)) return '';
+  return joined;
+}
+
+/// L59-6: текст по «Показать текст» — чистый документ без
+/// преамбулы модели вокруг него. Markdown — сам документ
+/// (преамбула и примечание о подготовке уже срезаны), HTML —
+/// человеческий текст тела с заголовками и списками, без
+/// style/script/head и без исходного кода страницы, код — сам
+/// код ограждённым блоком (он и есть документ).
+@visibleForTesting
+String expandedDocumentText(CanvasCandidate candidate) {
+  switch (candidate.type) {
+    case CanvasDocType.markdown:
+      return stripModelFilePreamble(candidate.text);
+    case CanvasDocType.html:
+      final blocks = _htmlTextBlocks(candidate.text);
+      if (blocks.isEmpty) return compactDocumentExcerpt(candidate);
+      return blocks.map((block) {
+        if (block.headingLevel > 0) {
+          return '${'#' * block.headingLevel} ${block.text}';
+        }
+        return block.isListItem ? '- ${block.text}' : block.text;
+      }).join('\n\n');
+    case CanvasDocType.code:
+      final lang =
+          candidate.language.replaceAll(RegExp(r'[^A-Za-z0-9_+#.-]'), '');
+      return '```$lang\n${candidate.text.trim()}\n```';
+  }
 }
 
 /// L14: свёрнутые источники поиска под ответом.

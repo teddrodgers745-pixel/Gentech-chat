@@ -29,6 +29,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_highlight/flutter_highlight.dart';
 import 'package:flutter_highlight/themes/atom-one-dark.dart';
 import 'package:flutter_highlight/themes/github.dart';
@@ -1054,6 +1055,16 @@ class PdfPagesView extends StatefulWidget {
   /// null — обычный просмотр со ссылками.
   final void Function(int page, Offset normalized)? onTextTap;
 
+  /// L57: строки текстового слоя PDF для выделения долгим
+  /// нажатием поверх страниц-картинок. Пустой список и нет
+  /// [onLoadTextLines] — выделение выключено (просмотрщик файла:
+  /// строки туда не передаются, поведение прежнее).
+  final List<PdfTextLine> textLines;
+
+  /// L57: догрузка строк по первому долгому нажатию, если
+  /// фоновый разбор PDFBox ещё не закончился.
+  final Future<List<PdfTextLine>> Function()? onLoadTextLines;
+
   const PdfPagesView({
     super.key,
     required this.path,
@@ -1067,6 +1078,8 @@ class PdfPagesView extends StatefulWidget {
     this.highlights = const <PdfSearchHit>[],
     this.currentHighlight = -1,
     this.onTextTap,
+    this.textLines = const <PdfTextLine>[],
+    this.onLoadTextLines,
   });
 
   @override
@@ -1123,6 +1136,35 @@ class _PdfPagesViewState extends State<PdfPagesView>
   double _pinchStartV = 0;
   Offset _doubleTapFocal = Offset.zero;
 
+  // L57: выделение текста долгим нажатием. Детект — таймером в
+  // том же Listener страницы, что тап по ссылке/блоку, а не
+  // GestureDetector: арена жестов (двойной тап зума, щипок,
+  // скролл) не меняется. Пока палец тянет выделение, скроллы
+  // заморожены как при щипке, иначе список уезжает под пальцем.
+  Timer? _longPressTimer;
+  int? _pressPointer;
+  int _pressPage = 0;
+  Offset? _pressLocal;
+  double _pressWidth = 0;
+  double _pressAspect = 1.414;
+  bool _selecting = false;
+  int? _selectingPointer;
+  PdfTextSelection? _selection;
+  int? _selAnchorPage;
+  double _selAnchorNx = 0;
+  double _selAnchorNy = 0;
+  List<PdfTextLine> _loadedLines = const <PdfTextLine>[];
+  String? _loadedLinesPath;
+
+  List<PdfTextLine> get _effectiveLines => widget.textLines.isNotEmpty
+      ? widget.textLines
+      : (_loadedLinesPath == widget.path
+          ? _loadedLines
+          : const <PdfTextLine>[]);
+
+  bool get _selectionEnabled =>
+      _effectiveLines.isNotEmpty || widget.onLoadTextLines != null;
+
   late final AnimationController _anim = AnimationController(
     vsync: this,
     duration: const Duration(milliseconds: 220),
@@ -1173,6 +1215,14 @@ class _PdfPagesViewState extends State<PdfPagesView>
       // страницы перерисовывались со спиннерами.
       _pageCount = widget.renderer.pageCount(widget.path);
       _cache.clear();
+      // L57: новый файл — прежнее выделение и строки не про него.
+      _longPressTimer?.cancel();
+      _selecting = false;
+      _selectingPointer = null;
+      _selection = null;
+      _selAnchorPage = null;
+      _loadedLines = const <PdfTextLine>[];
+      _loadedLinesPath = null;
     }
   }
 
@@ -1314,6 +1364,136 @@ class _PdfPagesViewState extends State<PdfPagesView>
     if (chosen != null && mounted) jumpToPage(chosen);
   }
 
+  // --- L57: выделение текста долгим нажатием ---
+
+  /// Локальная точка страницы -> (страница, nx, ny). Протягивание
+  /// за край страницы переходит на соседнюю (зазор между
+  /// страницами не учитываем: для выбора строки точности хватает).
+  (int, double, double) _normalizedFor(
+      int page, Offset local, double width, double aspect) {
+    var p = page;
+    var ny = width * aspect <= 0 ? 0.0 : local.dy / (width * aspect);
+    final nx = width <= 0 ? 0.0 : local.dx / width;
+    while (ny > 1) {
+      p++;
+      ny -= 1;
+    }
+    while (ny < 0) {
+      p--;
+      ny += 1;
+    }
+    if (p < 0) {
+      p = 0;
+      ny = 0;
+    }
+    return (p, nx.clamp(0.0, 1.0), ny.clamp(0.0, 1.0));
+  }
+
+  void _clearSelection() {
+    if (_selection == null && _selAnchorPage == null) return;
+    setState(() {
+      _selection = null;
+      _selAnchorPage = null;
+    });
+  }
+
+  /// Долгое нажатие сработало: заморозить скролл, выбрать строку
+  /// под пальцем. Если выделение уже есть, повторное долгое
+  /// нажатие расширяет его от прежнего якоря до новой точки;
+  /// сброс — нажатием в пустое место или крестиком на плашке.
+  Future<void> _beginSelection() async {
+    final local = _pressLocal;
+    if (local == null || !_selectionEnabled) return;
+    _selecting = true;
+    _selectingPointer = _pressPointer;
+    _linkTapTimer?.cancel();
+    if (mounted) setState(() {});
+    HapticFeedback.selectionClick();
+    final (page, nx, ny) =
+        _normalizedFor(_pressPage, local, _pressWidth, _pressAspect);
+    var lines = _effectiveLines;
+    if (lines.isEmpty && widget.onLoadTextLines != null) {
+      try {
+        lines = await widget.onLoadTextLines!();
+      } catch (_) {
+        lines = const <PdfTextLine>[];
+      }
+      if (!mounted) return;
+      _loadedLines = lines;
+      _loadedLinesPath = widget.path;
+    }
+    if (lines.isEmpty) {
+      // Скан без текстового слоя: честно сказать, а не молчать.
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('В этом PDF нет текстового слоя: '
+                'выделить текст нельзя.'),
+            duration: Duration(seconds: 3),
+          ),
+        );
+      }
+      return;
+    }
+    final extending = _selection != null && _selAnchorPage != null;
+    final selection = pdfSelectionBetween(
+      lines,
+      anchorPage: extending ? _selAnchorPage! : page,
+      anchorNx: extending ? _selAnchorNx : nx,
+      anchorNy: extending ? _selAnchorNy : ny,
+      extentPage: page,
+      extentNy: ny,
+    );
+    if (!mounted) return;
+    if (selection == null) {
+      // Долгое нажатие в пустом поле страницы: сброс, строку не
+      // выдумываем.
+      _clearSelection();
+      return;
+    }
+    setState(() {
+      _selection = selection;
+      if (!extending) {
+        _selAnchorPage = page;
+        _selAnchorNx = nx;
+        _selAnchorNy = ny;
+      }
+    });
+  }
+
+  void _extendSelection(int page, Offset local, double width,
+      double aspect) {
+    final anchorPage = _selAnchorPage;
+    if (anchorPage == null || _effectiveLines.isEmpty) return;
+    final norm = _normalizedFor(page, local, width, aspect);
+    final p = norm.$1;
+    final ny = norm.$3;
+    final selection = pdfSelectionBetween(
+      _effectiveLines,
+      anchorPage: anchorPage,
+      anchorNx: _selAnchorNx,
+      anchorNy: _selAnchorNy,
+      extentPage: p,
+      extentNy: ny,
+    );
+    if (selection != null && mounted) {
+      setState(() => _selection = selection);
+    }
+  }
+
+  Future<void> _copySelection() async {
+    final text = _selection?.text ?? '';
+    if (text.isEmpty) return;
+    await Clipboard.setData(ClipboardData(text: text));
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Скопировано'),
+        duration: Duration(seconds: 2),
+      ),
+    );
+  }
+
   /// Тап по странице: если под пальцем ссылка-аннотация —
   /// открыть URI снаружи или прыгнуть на страницу оглавления.
   Future<void> _onPageTap(int page, Offset local, double width) async {
@@ -1348,6 +1528,7 @@ class _PdfPagesViewState extends State<PdfPagesView>
     _indicatorTimer?.cancel();
     _renderTimer?.cancel();
     _linkTapTimer?.cancel();
+    _longPressTimer?.cancel();
     _anim.dispose();
     _vScroll.removeListener(_onScroll);
     _vScroll.dispose();
@@ -1640,8 +1821,65 @@ class _PdfPagesViewState extends State<PdfPagesView>
                 _linkTapTimer?.cancel();
                 _linkDownPos = event.localPosition;
                 _linkDownTime = event.timeStamp;
+                // L57: долгое нажатие таймером. Второй палец
+                // (щипок) выделение отменяет: _pointers внешнего
+                // Listener ещё не содержит текущий указатель
+                // (события идут от внутреннего к внешнему), но
+                // содержит первый палец щипка.
+                _longPressTimer?.cancel();
+                if (_pointers.isNotEmpty || _selecting) {
+                  _selecting = false;
+                  _selectingPointer = null;
+                  return;
+                }
+                _pressPointer = event.pointer;
+                _pressPage = page;
+                _pressLocal = event.localPosition;
+                _pressWidth = width;
+                _pressAspect = aspect;
+                if (_selectionEnabled) {
+                  _longPressTimer = Timer(
+                    const Duration(milliseconds: 500),
+                    _beginSelection,
+                  );
+                }
+              },
+              onPointerMove: (event) {
+                // L57: протягивание после долгого нажатия
+                // расширяет выделение; движение до него —
+                // скролл, долгое нажатие отменяется.
+                if (_selecting && event.pointer == _selectingPointer) {
+                  _extendSelection(
+                      page, event.localPosition, width, aspect);
+                  return;
+                }
+                if (event.pointer == _pressPointer &&
+                    _pressLocal != null &&
+                    (event.localPosition - _pressLocal!).distance >
+                        18) {
+                  _longPressTimer?.cancel();
+                }
+              },
+              onPointerCancel: (event) {
+                _longPressTimer?.cancel();
+                if (_selecting && event.pointer == _selectingPointer) {
+                  _selecting = false;
+                  _selectingPointer = null;
+                  if (mounted) setState(() {});
+                }
               },
               onPointerUp: (event) {
+                _longPressTimer?.cancel();
+                if (_selecting && event.pointer == _selectingPointer) {
+                  // Конец протягивания: выделение остаётся,
+                  // плашка копирования на экране, тап блока/
+                  // ссылки не срабатывает.
+                  _selecting = false;
+                  _selectingPointer = null;
+                  _linkDownPos = null;
+                  if (mounted) setState(() {});
+                  return;
+                }
                 final down = _linkDownPos;
                 final since = _linkDownTime;
                 _linkDownPos = null;
@@ -1656,6 +1894,14 @@ class _PdfPagesViewState extends State<PdfPagesView>
                 _linkTapTimer =
                     Timer(const Duration(milliseconds: 280), () {
                   if (!mounted) return;
+                  // L57: нажатие при активном выделении сбрасывает
+                  // его и не правит блок/не открывает ссылку этим
+                  // же нажатием. Двойной тап зума таймер отменяет
+                  // вторым касанием — выделение при зуме живёт.
+                  if (_selection != null) {
+                    _clearSelection();
+                    return;
+                  }
                   final onTextTap = widget.onTextTap;
                   if (onTextTap != null) {
                     // L48: режим правки — нажатие правит текст,
@@ -1721,6 +1967,41 @@ class _PdfPagesViewState extends State<PdfPagesView>
                             color: hi == widget.currentHighlight
                                 ? const Color(0x99FF9800)
                                 : const Color(0x55FFEB3B),
+                          ),
+                        ),
+                  // L57: подсветка выделенных строк поверх поиска,
+                  // акцентным цветом, пересчёт под масштаб как у
+                  // подсветки поиска.
+                  if (_selection != null)
+                    for (var si = 0;
+                        si < _selection!.lines.length;
+                        si++)
+                      if (_selection!.lines[si].page == page)
+                        Positioned(
+                          key: ValueKey(
+                              'pdf_selection_highlight_${page}_$si'),
+                          left: _selection!.lines[si].rect.left /
+                                  _selection!.lines[si].pageWidth *
+                                  width -
+                              2,
+                          top: _selection!.lines[si].rect.top /
+                                  _selection!.lines[si].pageHeight *
+                                  width *
+                                  aspect -
+                              1,
+                          width: (_selection!.lines[si].rect.right -
+                                      _selection!.lines[si].rect.left) /
+                                  _selection!.lines[si].pageWidth *
+                                  width +
+                              4,
+                          height: (_selection!.lines[si].rect.bottom -
+                                      _selection!.lines[si].rect.top) /
+                                  _selection!.lines[si].pageHeight *
+                                  width *
+                                  aspect +
+                              2,
+                          child: ColoredBox(
+                            color: p.accent.withValues(alpha: 0.35),
                           ),
                         ),
                 ],
@@ -1803,7 +2084,9 @@ class _PdfPagesViewState extends State<PdfPagesView>
             final renderWidth = (_pageWidth * dpr * _renderScale)
                 .round()
                 .clamp(600, 2600);
-            final frozen = _pinching;
+            // L57: протягивание выделения замораживает скроллы,
+            // как щипок.
+            final frozen = _pinching || _selecting;
             return Stack(
               children: [
                 GestureDetector(
@@ -1843,6 +2126,53 @@ class _PdfPagesViewState extends State<PdfPagesView>
                     ),
                   ),
                 ),
+                // L57: плашка выделения слева внизу (индикатор
+                // страницы справа не перекрывается): копирование
+                // в буфер и сброс.
+                if (_selection != null && !_selection!.isEmpty)
+                  Positioned(
+                    left: 16,
+                    bottom: 16,
+                    child: Container(
+                      key: const ValueKey('pdf_selection_bar'),
+                      decoration: BoxDecoration(
+                        color: p.surface,
+                        borderRadius: BorderRadius.circular(24),
+                        border: Border.all(color: p.border),
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black.withValues(alpha: 0.25),
+                            blurRadius: 8,
+                            offset: const Offset(0, 2),
+                          ),
+                        ],
+                      ),
+                      padding: const EdgeInsets.fromLTRB(6, 4, 2, 4),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          FilledButton.icon(
+                            key: const ValueKey('pdf_selection_copy'),
+                            onPressed: _copySelection,
+                            icon: const Icon(Icons.content_copy_rounded,
+                                size: 16),
+                            label: const Text('Копировать'),
+                            style: FilledButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                            ),
+                          ),
+                          IconButton(
+                            key: const ValueKey('pdf_selection_clear'),
+                            tooltip: 'Сбросить выделение',
+                            onPressed: _clearSelection,
+                            icon: const Icon(Icons.close_rounded,
+                                size: 18),
+                            visualDensity: VisualDensity.compact,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
                 Positioned(
                   right: 16,
                   bottom: 16,

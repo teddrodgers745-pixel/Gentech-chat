@@ -15,7 +15,7 @@
 
 import 'package:markdown/markdown.dart' as md;
 
-import 'canvas_document.dart' show stripModelFilePreamble;
+import 'canvas_document.dart' show stripFilePrepNote, stripModelFilePreamble;
 
 String _escapeHtml(String s) => s
     .replaceAll('&', '&amp;')
@@ -203,7 +203,9 @@ String isolateHtmlDocument(String html) {
 /// копии печати; нативно JS и сеть тоже выключены. Сам
 /// HTML-файл пользователя не меняется.
 String prepareHtmlForPdfPrint(String rawHtml) {
-  final html = sanitizeHtmlForPdfPrint(rawHtml);
+  // L59-1: служебное примечание о подготовке файла не печатается
+  // и из старого HTML-документа, как преамбула из markdown.
+  final html = sanitizeHtmlForPdfPrint(stripFilePrepNote(rawHtml));
   const style = '<style id="gentech-print-normalize">'
       '@page { size: A4; margin: 12mm; }'
       'html, body { width: auto !important; max-width: none !important;'

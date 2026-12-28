@@ -197,7 +197,9 @@ String continuationInstruction(
   required bool hasPartial,
 }) {
   final buffer = StringBuffer(
-    'Предыдущий ответ прервался из-за обрыва соединения. ',
+    // L59: нейтрально — ответ мог оборваться соединением, а мог
+    // упереться в лимит длины вывода; модели важен факт незавершённости.
+    'Предыдущий ответ не был завершён. ',
   );
   if (hasPartial) {
     buffer.write(

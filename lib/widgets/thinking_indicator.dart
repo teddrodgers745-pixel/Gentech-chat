@@ -18,7 +18,15 @@ import '../theme.dart';
 class ThinkingIndicator extends StatefulWidget {
   final Palette p;
 
-  const ThinkingIndicator({super.key, required this.p});
+  /// Подпись плашки; по умолчанию «Думает...». L59: генерация
+  /// документа показывает ту же плашку с подписью про документ.
+  final String label;
+
+  const ThinkingIndicator({
+    super.key,
+    required this.p,
+    this.label = 'Думает...',
+  });
 
   @override
   State<ThinkingIndicator> createState() => _ThinkingIndicatorState();
@@ -61,7 +69,7 @@ class _ThinkingIndicatorState extends State<ThinkingIndicator> {
             _ThinkingDots(color: p.accent),
             const SizedBox(width: 10),
             Text(
-              'Думает... ${_seconds}с',
+              '${widget.label} ${_seconds}с',
               style: TextStyle(
                 fontSize: 13,
                 fontWeight: FontWeight.w600,

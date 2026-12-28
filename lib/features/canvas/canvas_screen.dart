@@ -1,6 +1,5 @@
 // Copyright (c) 2026 Minkail. All rights reserved.
 
-import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -101,6 +100,193 @@ String canvasInitialExportFormat(
   return formats.contains(wanted) ? wanted : formats.first;
 }
 
+/// L57: вид формата «Текст» на экране — человеческий plain text
+/// без сырой разметки. Раньше превью TXT показывало байты файла
+/// как есть: markdown со знаками `#`, `**` и штрихами таблиц
+/// `|---|`, HTML — тегами (Tedd: нажатие на глазик «Просмотр»
+/// при правке показывает «txt с разметкой»). Правило формата:
+/// PDF — страницами, markdown — отрисованный, HTML — документом
+/// (код только явной кнопкой «Код» в версиях, #1073), сырая
+/// разметка на экране не показывается. Сам экспортируемый .txt
+/// не меняется: файл честно содержит исходный текст, меняется
+/// только экранный вид. Код документа-кода — его содержание,
+/// показывается как есть.
+String canvasPlainTextPreview(String text, CanvasDocType type) {
+  switch (type) {
+    case CanvasDocType.code:
+      return text;
+    case CanvasDocType.html:
+      final blocks = extractHtmlTextBlocks(text);
+      if (blocks.isEmpty) {
+        final stripped = text
+            .replaceAll(
+                RegExp(r'<(script|style)[\s\S]*?</\1>',
+                    caseSensitive: false),
+                '')
+            .replaceAll(RegExp(r'<!--[\s\S]*?-->'), '');
+        return htmlBlockPlainText(stripped);
+      }
+      final parts = <String>[];
+      var cells = <String>[];
+      void flushCells() {
+        if (cells.isEmpty) return;
+        parts.add(cells.join(' · '));
+        cells = <String>[];
+      }
+
+      for (final block in blocks) {
+        if (block.tag == 'td' || block.tag == 'th') {
+          cells.add(block.text.replaceAll('\n', ' '));
+          continue;
+        }
+        flushCells();
+        parts.add(block.tag == 'li' ? '• ${block.text}' : block.text);
+      }
+      flushCells();
+      return parts.join('\n\n');
+    case CanvasDocType.markdown:
+      return _markdownPlainText(text);
+  }
+}
+
+String _markdownInlinePlain(String s) {
+  var out = s;
+  // Картинки и ссылки: виден текст, не адрес и не скобки.
+  out = out.replaceAllMapped(
+      RegExp(r'!\[([^\]]*)\]\([^)]*\)'), (m) => m.group(1)!);
+  out = out.replaceAllMapped(
+      RegExp(r'\[([^\]]+)\]\([^)]*\)'), (m) => m.group(1)!);
+  out = out.replaceAllMapped(
+      RegExp(r'\[([^\]]+)\]\[[^\]]*\]'), (m) => m.group(1)!);
+  out = out.replaceAllMapped(
+      RegExp(r'<((?:https?|mailto):[^>\s]+)>'), (m) => m.group(1)!);
+  // Inline-код, жирный, курсив, зачёркнутый: содержание без знаков.
+  out = out.replaceAllMapped(
+      RegExp(r'`+([^`]+)`+'), (m) => m.group(1)!);
+  out = out.replaceAllMapped(
+      RegExp(r'\*\*([^*]+)\*\*'), (m) => m.group(1)!);
+  out = out.replaceAllMapped(
+      RegExp(r'__([^_]+)__'), (m) => m.group(1)!);
+  out = out.replaceAllMapped(
+      RegExp(r'~~([^~]+)~~'), (m) => m.group(1)!);
+  out = out.replaceAllMapped(
+      RegExp(r'\*([^*]+)\*'), (m) => m.group(1)!);
+  out = out.replaceAllMapped(
+      RegExp(r'(^|[^\w])_([^_]+)_([^\w]|$)'),
+      (m) => '${m.group(1)}${m.group(2)}${m.group(3)}');
+  // HTML внутри markdown: <br> — пробел, остальные теги не видны.
+  out = out.replaceAll(RegExp(r'<br\s*/?>', caseSensitive: false), ' ');
+  out = out.replaceAll(RegExp(r'</?[a-zA-Z][^>]*>'), '');
+  out = out
+      .replaceAll('&nbsp;', ' ')
+      .replaceAll('&lt;', '<')
+      .replaceAll('&gt;', '>')
+      .replaceAll('&quot;', '"')
+      .replaceAll('&#39;', "'")
+      .replaceAll('&amp;', '&');
+  // Экранированные знаки разметки — сами знаки.
+  out = out.replaceAllMapped(
+      RegExp(r'\\([\\`*_{}\[\]()#+\-.!|>])'), (m) => m.group(1)!);
+  return out.trim();
+}
+
+String _markdownPlainText(String text) {
+  final lines = text.replaceAll('\r\n', '\n').split('\n');
+  final out = <String>[];
+  var inFence = false;
+  var i = 0;
+  // YAML front matter в начале — служебная шапка, не текст.
+  if (lines.isNotEmpty && lines.first.trim() == '---') {
+    final end = lines.indexWhere(
+        (l) => l.trim() == '---' || l.trim() == '...', 1);
+    // Только если внутри похоже на YAML (ключи), а не текст между
+    // двумя горизонтальными чертами.
+    if (end > 1 &&
+        lines
+            .sublist(1, end)
+            .every((l) =>
+                l.trim().isEmpty ||
+                RegExp(r'^[\w-]+:').hasMatch(l.trim()) ||
+                l.trim().startsWith('- '))) {
+      i = end + 1;
+    }
+  }
+  for (; i < lines.length; i++) {
+    final line = lines[i];
+    final trimmed = line.trim();
+    if (RegExp(r'^\s*(```|~~~)').hasMatch(line)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) {
+      // Содержимое кодового блока — текст как есть, без ограждения.
+      out.add(line);
+      continue;
+    }
+    if (trimmed.isEmpty) {
+      out.add('');
+      continue;
+    }
+    // Разделитель таблицы и горизонтальная черта: штрихи не видны.
+    if (RegExp(r'^\|?[\s:|-]+\|[\s:|-]*$').hasMatch(trimmed) &&
+        trimmed.contains('-')) {
+      continue;
+    }
+    if (RegExp(r'^([-*_])(\s*\1){2,}$').hasMatch(trimmed) ||
+        RegExp(r'^=+$').hasMatch(trimmed)) {
+      continue;
+    }
+    // Определения ссылок и сносок — служебные строки.
+    if (RegExp(r'^\[[^\]]+\]:\s*\S+').hasMatch(trimmed)) continue;
+    var s = line;
+    // Заголовок: текст без решёток.
+    s = s.replaceFirst(RegExp(r'^\s{0,3}#{1,6}\s+'), '');
+    s = s.replaceFirst(RegExp(r'\s+#+\s*$'), '');
+    // Цитата: без знаков >.
+    while (RegExp(r'^\s*>\s?').hasMatch(s)) {
+      s = s.replaceFirst(RegExp(r'^\s*>\s?'), '');
+    }
+    // Сноска в начале строки.
+    s = s.replaceFirst(RegExp(r'^\[\^[^\]]+\]:\s*'), '');
+    // Пункт списка: человеческий маркер вместо -/*/+.
+    final list = RegExp(r'^(\s*)[-*+]\s+(?:\[[ xX]\]\s+)?(.*)$')
+        .firstMatch(s);
+    if (list != null) {
+      out.add('${list.group(1)}• '
+          '${_markdownInlinePlain(list.group(2)!)}');
+      continue;
+    }
+    // Строка таблицы: ячейки через разделитель, без вертикальных
+    // штрихов.
+    if (trimmed.contains('|') &&
+        (trimmed.startsWith('|') ||
+            trimmed.endsWith('|') ||
+            trimmed.contains(' | '))) {
+      final cells = trimmed
+          .split('|')
+          .map((c) => _markdownInlinePlain(c))
+          .where((c) => c.isNotEmpty)
+          .toList();
+      if (cells.isNotEmpty) out.add(cells.join(' · '));
+      continue;
+    }
+    out.add(_markdownInlinePlain(s));
+  }
+  // Схлопнуть повторные пустые строки и срезать края.
+  final collapsed = <String>[];
+  for (final line in out) {
+    if (line.isEmpty &&
+        (collapsed.isEmpty || collapsed.last.isEmpty)) {
+      continue;
+    }
+    collapsed.add(line);
+  }
+  while (collapsed.isNotEmpty && collapsed.last.isEmpty) {
+    collapsed.removeLast();
+  }
+  return collapsed.join('\n');
+}
+
 /// Байты экспорта в выбранном формате. L44: тот же единый путь
 /// сборки, что просмотрщик и карточка файла
 /// (PdfExportService): PDF печатает адаптер Chromium для
@@ -197,6 +383,14 @@ enum _CanvasMode { preview, edit }
 class _CanvasScreenState extends State<CanvasScreen> {
   late final TextEditingController _controller;
   final TextEditingController _instruction = TextEditingController();
+
+  /// L57: поле «Что изменить?» при фокусе расширяется почти на
+  /// всю ширину, как обычное поле чата (Tedd: «маленькое окошко,
+  /// текст уходит влево строчкой»). Развёрнуто, пока в фокусе
+  /// или пока в нём есть текст; кнопка «Переписать» уходит под
+  /// поле и не перекрывается.
+  final FocusNode _instructionFocus = FocusNode();
+  bool _instructionExpanded = false;
   _CanvasMode _mode = _CanvasMode.preview;
   bool _busy = false;
 
@@ -257,6 +451,8 @@ class _CanvasScreenState extends State<CanvasScreen> {
     super.initState();
     _controller = TextEditingController(text: _doc.text);
     _controller.addListener(_onTextChanged);
+    _instructionFocus.addListener(_syncInstructionExpanded);
+    _instruction.addListener(_syncInstructionExpanded);
     _exportFormat = canvasInitialExportFormat(
       _doc.type,
       _doc.language,
@@ -338,8 +534,21 @@ class _CanvasScreenState extends State<CanvasScreen> {
   void dispose() {
     _controller.removeListener(_onTextChanged);
     _controller.dispose();
+    _instructionFocus.removeListener(_syncInstructionExpanded);
+    _instruction.removeListener(_syncInstructionExpanded);
+    _instructionFocus.dispose();
     _instruction.dispose();
     super.dispose();
+  }
+
+  /// L57: перестройка экрана только когда развёрнутость поля
+  /// инструкции реально меняется, а не на каждый символ.
+  void _syncInstructionExpanded() {
+    final expanded = _instructionFocus.hasFocus ||
+        _instruction.text.trim().isNotEmpty;
+    if (expanded != _instructionExpanded && mounted) {
+      setState(() => _instructionExpanded = expanded);
+    }
   }
 
   void _onTextChanged() {
@@ -624,6 +833,9 @@ class _CanvasScreenState extends State<CanvasScreen> {
             }
           },
           child: Scaffold(
+            // L57: клавиатура сжимает тело, поле инструкции и
+            // кнопка «Переписать» остаются над ней.
+            resizeToAvoidBottomInset: true,
             backgroundColor: p.bg,
             appBar: AppBar(
               backgroundColor: p.bg,
@@ -766,17 +978,28 @@ class _CanvasScreenState extends State<CanvasScreen> {
           links: _convertedLinks,
           initialPage: _pdfPage,
           onPageChanged: (page) => _pdfPage = page,
+          // L57: выделение текста долгим нажатием поверх страниц.
+          textLines: _pdfLinesPath == _convertedPath
+              ? _pdfLines
+              : const <PdfTextLine>[],
+          onLoadTextLines: () => _ensurePdfLines(_convertedPath!),
         );
       }
       if (converted.format == 'txt') {
+        // L57: «Текст» на экране — plain text без сырой разметки
+        // (раньше здесь были байты файла: markdown со знаками и
+        // штрихами таблиц, HTML тегами). Текущий текст документа,
+        // а не снимок конвертации: во время пересборки превью не
+        // показывает устаревшее. Файл .txt при экспорте прежний.
+        final isCode = _doc.type == CanvasDocType.code;
         return SingleChildScrollView(
           key: const ValueKey('canvas_text_preview'),
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
           child: SelectableText(
-            utf8.decode(converted.bytes, allowMalformed: true),
+            canvasPlainTextPreview(_controller.text, _doc.type),
             style: fontStyle(
-              settings.codeFont,
-              size: 13.5,
+              isCode ? settings.codeFont : settings.bodyFont,
+              size: isCode ? 13.5 : 15,
               color: p.text,
               height: 1.5,
             ),
@@ -859,6 +1082,12 @@ class _CanvasScreenState extends State<CanvasScreen> {
           initialPage: _pdfPage,
           onPageChanged: (page) => _pdfPage = page,
           onTextTap: _onPdfTextTap,
+          // L57: долгое нажатие выделяет текст и в правке, короткое
+          // по-прежнему открывает блок.
+          textLines: _pdfLinesPath == _convertedPath
+              ? _pdfLines
+              : const <PdfTextLine>[],
+          onLoadTextLines: () => _ensurePdfLines(_convertedPath!),
         );
       }
       return const Center(
@@ -1043,6 +1272,25 @@ class _CanvasScreenState extends State<CanvasScreen> {
     _editHtmlBlock(index);
   }
 
+  /// L57: строки PDF для правки нажатием и выделения долгим
+  /// нажатием. Фоновый разбор после конвертации мог ещё не
+  /// закончиться или быть пропущен (нет onMetaChanged) — тогда
+  /// догружаем по первому обращению тем же PDFBox.
+  Future<List<PdfTextLine>> _ensurePdfLines(String path) async {
+    if (_pdfLinesPath == path) return _pdfLines;
+    try {
+      final result = widget.pdfInspectLoader != null
+          ? await widget.pdfInspectLoader!(path)
+          : await GentechDownloads.pdfInspect(path: path);
+      _pdfLines = pdfTextLinesFromInspect(result?['lines']);
+    } catch (_) {
+      _pdfLines = const <PdfTextLine>[];
+    }
+    _pdfLinesPath = path;
+    if (mounted) setState(() {});
+    return _pdfLines;
+  }
+
   /// Нажатие на текст страницы PDF: строка под пальцем из
   /// PDFBox, блок исходника по тексту строки, редактор блока.
   Future<void> _onPdfTextTap(int page, Offset normalized) async {
@@ -1052,18 +1300,7 @@ class _CanvasScreenState extends State<CanvasScreen> {
     }
     final path = _convertedPath;
     if (path == null) return;
-    if (_pdfLinesPath != path) {
-      try {
-        final result = widget.pdfInspectLoader != null
-            ? await widget.pdfInspectLoader!(path)
-            : await GentechDownloads.pdfInspect(path: path);
-        _pdfLines = pdfTextLinesFromInspect(result?['lines']);
-        _pdfLinesPath = path;
-      } catch (_) {
-        _pdfLines = const <PdfTextLine>[];
-        _pdfLinesPath = path;
-      }
-    }
+    await _ensurePdfLines(path);
     if (!mounted) return;
     final line =
         pdfLineAtPoint(_pdfLines, page, normalized.dx, normalized.dy);
@@ -1168,46 +1405,84 @@ class _CanvasScreenState extends State<CanvasScreen> {
             },
           ),
           const SizedBox(height: 4),
-          Row(
-            children: [
-              Expanded(
-                child: TextField(
-                  key: const ValueKey('canvas_instruction'),
-                  controller: _instruction,
-                  enabled: !_busy && runner != null,
-                  textInputAction: TextInputAction.send,
-                  onSubmitted: (_) => _runModelEdit(),
-                  decoration: InputDecoration(
-                    hintText: 'Что изменить? короче…',
-                    filled: true,
-                    fillColor: p.surface,
-                    isDense: true,
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(24),
-                      borderSide: BorderSide(color: p.border),
-                    ),
-                    enabledBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(24),
-                      borderSide: BorderSide(color: p.border),
-                    ),
-                    focusedBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(24),
-                      borderSide: BorderSide(color: p.accent),
-                    ),
-                    contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 16, vertical: 10),
-                  ),
+          // L57: свёрнуто — прежняя строка «поле + кнопка справа»;
+          // при фокусе (или с текстом) поле почти во всю ширину,
+          // текст переносится по словам и растёт до 5 строк с
+          // внутренним скроллом дальше, кнопка под полем справа.
+          Builder(builder: (_) {
+            final expanded = _instructionExpanded;
+            final field = TextField(
+              key: const ValueKey('canvas_instruction'),
+              controller: _instruction,
+              focusNode: _instructionFocus,
+              enabled: !_busy && runner != null,
+              keyboardType: expanded
+                  ? TextInputType.multiline
+                  : TextInputType.text,
+              textInputAction: expanded
+                  ? TextInputAction.newline
+                  : TextInputAction.send,
+              minLines: 1,
+              maxLines: expanded ? 5 : 1,
+              onSubmitted:
+                  expanded ? null : (_) => _runModelEdit(),
+              decoration: InputDecoration(
+                hintText: 'Что изменить? короче…',
+                filled: true,
+                fillColor: p.surface,
+                isDense: true,
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(24),
+                  borderSide: BorderSide(color: p.border),
                 ),
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(24),
+                  borderSide: BorderSide(color: p.border),
+                ),
+                focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(24),
+                  borderSide: BorderSide(color: p.accent),
+                ),
+                contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 16, vertical: 10),
               ),
-              const SizedBox(width: 8),
-              FilledButton.icon(
-                key: const ValueKey('canvas_model_button'),
-                onPressed: _busy || runner == null ? null : _runModelEdit,
-                icon: const Icon(Icons.auto_awesome_rounded, size: 17),
-                label: const Text('Переписать'),
-              ),
-            ],
-          ),
+            );
+            final button = FilledButton.icon(
+              key: const ValueKey('canvas_model_button'),
+              onPressed: _busy || runner == null ? null : _runModelEdit,
+              icon: const Icon(Icons.auto_awesome_rounded, size: 17),
+              label: const Text('Переписать'),
+            );
+            // Поле всегда на одном месте дерева (Column > Row >
+            // Expanded): смена родителя пересоздала бы TextField
+            // и потеряла фокус/клавиатуру в момент расширения.
+            // Переезжает только кнопка: справа от поля свёрнуто,
+            // под полем справа развёрнуто, поле занимает всю
+            // ширину строки.
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
+                  children: [
+                    Expanded(child: field),
+                    if (!expanded) ...[
+                      const SizedBox(width: 8),
+                      button,
+                    ],
+                  ],
+                ),
+                if (expanded) ...[
+                  const SizedBox(
+                    key: ValueKey('canvas_instruction_expanded'),
+                    height: 8,
+                  ),
+                  Align(
+                      alignment: Alignment.centerRight, child: button),
+                ],
+              ],
+            );
+          }),
         ],
       ),
     );

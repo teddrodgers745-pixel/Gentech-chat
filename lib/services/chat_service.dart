@@ -139,6 +139,17 @@ class ChatServiceException implements Exception, CodedHttpException {
   /// не показывается.
   final String providerMessage;
 
+  /// L59: машинный вид неполного ответа ('' — обычная ошибка):
+  /// 'length' (лимит длины вывода), 'content_filter', другой
+  /// finish_reason провайдера как есть, 'broken_stream' (поток
+  /// оборван без finish_reason) либо 'empty_choices'. Чат по этому
+  /// полю ведёт length/обрыв в прерванный ответ с «Продолжить»,
+  /// а не в карточку «Ошибка генерации»: текст [message] при этом
+  /// человеческий, без служебных finish_reason/[DONE].
+  final String incompleteKind;
+
+  bool get isIncomplete => incompleteKind.isNotEmpty;
+
   ChatServiceException(
     this.message, {
     this.statusCode,
@@ -146,6 +157,7 @@ class ChatServiceException implements Exception, CodedHttpException {
     this.tokenPrefix = '',
     this.diagnostic = '',
     this.providerMessage = '',
+    this.incompleteKind = '',
   });
 
   @override
@@ -186,6 +198,9 @@ class _RoundResult {
   /// [content]/[reasoning] и показывается пользователю.
   final String incompleteReason;
 
+  /// Машинный вид неполноты для [ChatServiceException.incompleteKind].
+  final String incompleteKind;
+
   const _RoundResult(
     this.content,
     this.reasoning,
@@ -193,6 +208,7 @@ class _RoundResult {
     this.usage,
     this.sources = const <String>[],
     this.incompleteReason = '',
+    this.incompleteKind = '',
   });
 }
 
@@ -422,6 +438,10 @@ class ChatService {
     String? searchModeOverride,
     String? searchToolModelOverride,
     bool? webSearchSupportedOverride,
+    // L59: явный лимит вывода из каталога модели (max_completion_tokens)
+    // для документального запроса; null — поле не отправляется и
+    // действует умолчание провайдера, как раньше.
+    int? maxTokens,
   }) async* {
     _wasCancelled = false;
     _searchPending = true;
@@ -453,6 +473,7 @@ class ChatService {
         searchModeOverride: searchModeOverride,
         searchToolModelOverride: searchToolModelOverride,
         webSearchSupportedOverride: webSearchSupportedOverride,
+        maxTokens: maxTokens,
         holder: holder,
       );
       final res = holder.result;
@@ -469,7 +490,10 @@ class ChatService {
             sources: res.sources,
           );
         }
-        throw ChatServiceException(res.incompleteReason);
+        throw ChatServiceException(
+          res.incompleteReason,
+          incompleteKind: res.incompleteKind,
+        );
       }
 
       if (res.toolCalls.isEmpty) {
@@ -604,6 +628,7 @@ class ChatService {
       searchModeOverride: searchModeOverride,
       searchToolModelOverride: searchToolModelOverride,
       webSearchSupportedOverride: webSearchSupportedOverride,
+      maxTokens: maxTokens,
       holder: holder,
     );
     final res = holder.result;
@@ -617,7 +642,10 @@ class ChatService {
           sources: res.sources,
         );
       }
-      throw ChatServiceException(res.incompleteReason);
+      throw ChatServiceException(
+        res.incompleteReason,
+        incompleteKind: res.incompleteKind,
+      );
     }
     if (!effectiveStream) {
       yield StreamChunk(
@@ -646,6 +674,7 @@ class ChatService {
     String? searchModeOverride,
     String? searchToolModelOverride,
     bool? webSearchSupportedOverride,
+    int? maxTokens,
     required _RoundHolder holder,
   }) {
     final src = _round(
@@ -664,6 +693,7 @@ class ChatService {
       searchModeOverride: searchModeOverride,
       searchToolModelOverride: searchToolModelOverride,
       webSearchSupportedOverride: webSearchSupportedOverride,
+      maxTokens: maxTokens,
       holder: holder,
     );
     final p = pacer;
@@ -730,6 +760,11 @@ class ChatService {
       },
       onError: (Object e) {
         if (out.isClosed) return;
+        // L59: остаток пейсера — уже полученный и оплаченный текст;
+        // при неполном ответе (length/обрыв) он обязан дойти до чата
+        // ДО ошибки, иначе частичный ответ теряет хвост в буфере.
+        final rest = pacer.flush();
+        if (rest.isNotEmpty) out.add(StreamChunk(rest, ''));
         out.addError(e);
         cleanup();
         out.close();
@@ -1386,6 +1421,7 @@ class ChatService {
     String? searchModeOverride,
     String? searchToolModelOverride,
     bool? webSearchSupportedOverride,
+    int? maxTokens,
     required _RoundHolder holder,
   }) async* {
     // Автоматических повторов после 400 больше нет: распознанный
@@ -1452,6 +1488,7 @@ class ChatService {
         searchModeOverride: searchModeOverride,
         searchToolModelOverride: searchToolModelOverride,
         webSearchSupportedOverride: webSearchSupportedOverride,
+        maxTokens: maxTokens,
         holder: holder,
       )) {
         yieldedAny = true;
@@ -1491,6 +1528,7 @@ class ChatService {
             searchModeOverride: searchModeOverride,
             searchToolModelOverride: searchToolModelOverride,
             webSearchSupportedOverride: webSearchSupportedOverride,
+            maxTokens: maxTokens,
             holder: holder,
           )) {
             yield chunk;
@@ -1528,7 +1566,7 @@ class ChatService {
     }
   }
 
-  /// Причина неполного ответа; '' — ответ полный.
+  /// Неполнота ответа; '' — ответ полный.
   ///
   /// Полный ответ: [DONE] получен ИЛИ finish_reason == 'stop' ИЛИ
   /// finish_reason штатно завершает раунд вызова инструментов
@@ -1537,8 +1575,10 @@ class ChatService {
   /// исполнение tool calls продолжается в sendMessage).
   /// Неполный: finish_reason length/content_filter и т.п.
   /// либо поток оборван — ни [DONE], ни finish_reason.
+  /// Машинный вид неполноты ('' — ответ полный) для
+  /// [ChatServiceException.incompleteKind].
   @visibleForTesting
-  static String incompleteReasonOf({
+  static String incompleteKindOf({
     required bool sawDone,
     required String finishReason,
   }) {
@@ -1547,14 +1587,59 @@ class ChatService {
         fr != 'stop' &&
         fr != 'tool_calls' &&
         fr != 'function_call') {
-      return 'Ответ модели неполный: провайдер завершил поток '
-          'с finish_reason «$finishReason».';
+      return fr;
     }
-    if (!sawDone && fr.isEmpty) {
-      return 'Ответ модели неполный: поток оборван — ни [DONE], '
-          'ни finish_reason не получены.';
-    }
+    if (!sawDone && fr.isEmpty) return 'broken_stream';
     return '';
+  }
+
+  /// L59: человеческий текст неполного ответа. Служебные
+  /// finish_reason/[DONE] пользователю не показываются (живой скрин
+  /// Tedd: «Ошибка генерации… finish_reason «length»»): вид неполноты
+  /// несёт [incompleteKindOf], текст объясняет последствие.
+  @visibleForTesting
+  static String incompleteReasonOf({
+    required bool sawDone,
+    required String finishReason,
+  }) {
+    return switch (incompleteKindOf(
+      sawDone: sawDone,
+      finishReason: finishReason,
+    )) {
+      '' => '',
+      'length' => 'Модель достигла лимита длины ответа и не успела '
+          'закончить.',
+      'content_filter' => 'Провайдер остановил ответ фильтром '
+          'содержимого, ответ неполный.',
+      'broken_stream' => 'Соединение оборвалось до конца ответа.',
+      _ => 'Провайдер завершил ответ раньше времени, ответ неполный.',
+    };
+  }
+
+  /// L59: лимит вывода для документального запроса — только значение
+  /// каталога модели (max_completion_tokens), ничего не выдумываем.
+  /// Без явного max_tokens действует умолчание провайдера, которое
+  /// при включённых размышлениях и поиске может целиком уйти на них:
+  /// документ не успевает начаться, поток завершается length.
+  /// Обычным ответам поле не добавляется (прежнее поведение).
+  /// Каталог перечислил supported_parameters и max_tokens среди них
+  /// нет — поле не отправляем; пустой список — данных нет, стандартное
+  /// поле OpenAI-совместимого API отправляется со значением каталога.
+  @visibleForTesting
+  static int? maxTokensForRequest({
+    required bool documentRequest,
+    required int? catalogMaxCompletionTokens,
+    List<String> supportedParams = const <String>[],
+  }) {
+    if (!documentRequest) return null;
+    final limit = catalogMaxCompletionTokens;
+    if (limit == null || limit <= 0) return null;
+    if (supportedParams.isNotEmpty &&
+        !supportedParams.contains('max_tokens') &&
+        !supportedParams.contains('max_completion_tokens')) {
+      return null;
+    }
+    return limit;
   }
 
   Stream<StreamChunk> _roundOnce({
@@ -1573,6 +1658,7 @@ class ChatService {
     String? searchModeOverride,
     String? searchToolModelOverride,
     bool? webSearchSupportedOverride,
+    int? maxTokens,
     required _RoundHolder holder,
   }) async* {
     final client = http.Client();
@@ -1782,6 +1868,9 @@ class ChatService {
         if (stream)
           'stream_options': <String, dynamic>{'include_usage': true},
         if (temperature != null) 'temperature': temperature,
+        // L59: только явное значение каталога от вызывающего
+        // (документальный запрос); иначе умолчание провайдера.
+        if (maxTokens != null && maxTokens > 0) 'max_tokens': maxTokens,
         ...reasoningPayload,
         ...providerSelectionPayload(base),
         if (searchEnabled && searchMode == SearchMode.native)
@@ -1925,6 +2014,7 @@ class ChatService {
         final msgImages = <String>[];
         var finishReason = '';
         var incompleteReason = '';
+        var incompleteKind = '';
         try {
           final j = jsonDecode(body) as Map<String, dynamic>;
           final choices = j['choices'] as List?;
@@ -1949,8 +2039,8 @@ class ChatService {
             sources.addAll(_sourcesFrom(msg?['citations']));
             sources.addAll(_sourcesFrom(msg?['annotations']));
           } else {
-            incompleteReason =
-                'Ответ модели неполный: провайдер не вернул выбор (choices).';
+            incompleteReason = 'Провайдер вернул пустой ответ.';
+            incompleteKind = 'empty_choices';
           }
           usage = _usageOf(j['usage']);
           // L19-routerai-chat-cost: id генерации из тела как запасной
@@ -1962,6 +2052,10 @@ class ChatService {
         } catch (_) {}
         if (incompleteReason.isEmpty) {
           incompleteReason = incompleteReasonOf(
+            sawDone: true,
+            finishReason: finishReason,
+          );
+          incompleteKind = incompleteKindOf(
             sawDone: true,
             finishReason: finishReason,
           );
@@ -1993,6 +2087,7 @@ class ChatService {
           usage: usage,
           sources: _dedupSources(sources),
           incompleteReason: incompleteReason,
+          incompleteKind: incompleteKind,
         );
         return;
       }
@@ -2165,6 +2260,10 @@ class ChatService {
         usage: usage,
         sources: _dedupSources(sources),
         incompleteReason: incompleteReason,
+        incompleteKind: incompleteKindOf(
+          sawDone: sawDone,
+          finishReason: finishReason,
+        ),
       );
       final deduped = _dedupSources(sources);
       if (deduped.isNotEmpty) {

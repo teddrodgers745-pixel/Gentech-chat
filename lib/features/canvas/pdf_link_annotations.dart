@@ -416,6 +416,180 @@ PdfTextLine? pdfLineAtPoint(
   return nearest;
 }
 
+// ---------------------------------------------------------------------------
+// L57: выделение текста поверх страниц PDF. Страницы — картинки,
+// текстовый слой даёт PDFBox строками с прямоугольниками (глифов
+// с координатами плагин наружу не отдаёт), поэтому выделение —
+// целыми строками в порядке чтения: долгое нажатие выбирает
+// строку, протягивание или повторное долгое нажатие расширяет
+// диапазон строк, копирование собирает текст строк. Ручки и
+// выделение по словам внутри строки честно не делаем: без
+// координат глифов граница слова по пропорции символов врёт на
+// пропорциональном шрифте.
+// ---------------------------------------------------------------------------
+
+/// Выделенные строки PDF в порядке чтения и их текст для буфера.
+class PdfTextSelection {
+  final List<PdfTextLine> lines;
+
+  const PdfTextSelection(this.lines);
+
+  bool get isEmpty => lines.isEmpty;
+
+  /// Текст выделения: строки одного абзаца склеиваются пробелом,
+  /// перенос по слогам — без пробела и дефиса, разрыв абзаца
+  /// (большой вертикальный зазор или смена страницы) — пустой
+  /// строкой.
+  String get text {
+    final buf = StringBuffer();
+    PdfTextLine? prev;
+    for (final line in lines) {
+      final clean = line.text.replaceAll(RegExp(r'\s+'), ' ').trim();
+      if (clean.isEmpty) continue;
+      if (prev == null) {
+        buf.write(clean);
+      } else {
+        final prevText = prev.text.trim();
+        final hyphenated = prevText.endsWith('-') &&
+            prevText.length > 1 &&
+            RegExp(r'\p{L}$', unicode: true)
+                .hasMatch(prevText.substring(0, prevText.length - 1)) &&
+            RegExp(r'^\p{L}', unicode: true).hasMatch(clean);
+        if (hyphenated) {
+          final current = buf.toString();
+          buf
+            ..clear()
+            ..write(current.substring(0, current.length - 1))
+            ..write(clean);
+        } else if (line.page != prev.page ||
+            line.rect.top - prev.rect.top >
+                (prev.rect.bottom - prev.rect.top) * 1.9) {
+          buf.write('\n\n$clean');
+        } else {
+          buf.write(' $clean');
+        }
+      }
+      prev = line;
+    }
+    return buf.toString();
+  }
+}
+
+/// Строки в порядке чтения: страница, затем сверху вниз, затем
+/// слева направо. Исходный список не трогаем.
+List<PdfTextLine> sortedPdfTextLines(List<PdfTextLine> lines) {
+  final sorted = List<PdfTextLine>.of(lines);
+  sorted.sort((a, b) {
+    if (a.page != b.page) return a.page.compareTo(b.page);
+    final byTop = a.rect.top.compareTo(b.rect.top);
+    if (byTop != 0) return byTop;
+    return a.rect.left.compareTo(b.rect.left);
+  });
+  return sorted;
+}
+
+/// Строка для начала выделения под точкой (нормированные
+/// координаты страницы 0..1 слева сверху). В отличие от
+/// [pdfLineAtPoint] для правки блока, здесь нажатие в пустом
+/// поле страницы строку не выдумывает: допустим только небольшой
+/// запас вокруг прямоугольника строки (палец шире глифов).
+PdfTextLine? pdfLineForSelection(
+  List<PdfTextLine> lines,
+  int page,
+  double nx,
+  double ny,
+) {
+  PdfTextLine? best;
+  var bestDist = double.infinity;
+  for (final line in lines) {
+    if (line.page != page || line.pageWidth <= 0 || line.pageHeight <= 0) {
+      continue;
+    }
+    final x = nx * line.pageWidth;
+    final y = ny * line.pageHeight;
+    final r = line.rect;
+    final height = r.bottom - r.top;
+    final tolX = 10.0;
+    final tolY = height > 8 ? height * 0.5 : 4.0;
+    if (x < r.left - tolX ||
+        x > r.right + tolX ||
+        y < r.top - tolY ||
+        y > r.bottom + tolY) {
+      continue;
+    }
+    final dx = x < r.left ? r.left - x : (x > r.right ? x - r.right : 0.0);
+    final dy = y < r.top ? r.top - y : (y > r.bottom ? y - r.bottom : 0.0);
+    final dist = dx * dx + dy * dy;
+    if (dist < bestDist) {
+      bestDist = dist;
+      best = line;
+    }
+  }
+  return best;
+}
+
+/// Индекс строки, до которой дотянули выделение: точка может
+/// уйти в поля страницы или на соседнюю страницу — берётся
+/// ближайшая строка в порядке чтения, а не «ничего».
+int _pdfSelectionExtentIndex(
+  List<PdfTextLine> sorted,
+  int page,
+  double ny,
+) {
+  if (sorted.isEmpty) return -1;
+  if (page <= sorted.first.page && ny <= 0) return 0;
+  if (page >= sorted.last.page && ny >= 1) return sorted.length - 1;
+  var candidate = -1;
+  for (var i = 0; i < sorted.length; i++) {
+    final line = sorted[i];
+    if (line.page < page) {
+      candidate = i;
+      continue;
+    }
+    if (line.page > page) {
+      return candidate >= 0 ? candidate : i;
+    }
+    // Та же страница: последняя строка, чья верхняя граница выше
+    // точки (с небольшим запасом), иначе первая строка страницы.
+    final y = ny * line.pageHeight;
+    if (line.rect.top <= y + 4) {
+      candidate = i;
+    } else {
+      return candidate >= 0 && sorted[candidate].page == page
+          ? candidate
+          : i;
+    }
+  }
+  return candidate >= 0 ? candidate : sorted.length - 1;
+}
+
+/// Выделение от якорной точки (долгое нажатие) до точки
+/// протягивания/повторного нажатия. Якорь обязан попадать в
+/// строку ([pdfLineForSelection]), иначе null — выделение не
+/// начинается в пустом месте. Диапазон — все строки между
+/// якорной и конечной в порядке чтения, в любую сторону и через
+/// страницы.
+PdfTextSelection? pdfSelectionBetween(
+  List<PdfTextLine> lines, {
+  required int anchorPage,
+  required double anchorNx,
+  required double anchorNy,
+  required int extentPage,
+  required double extentNy,
+}) {
+  final sorted = sortedPdfTextLines(lines);
+  final anchorLine =
+      pdfLineForSelection(sorted, anchorPage, anchorNx, anchorNy);
+  if (anchorLine == null) return null;
+  final anchorIndex = sorted.indexOf(anchorLine);
+  final extentIndex =
+      _pdfSelectionExtentIndex(sorted, extentPage, extentNy);
+  if (anchorIndex < 0 || extentIndex < 0) return null;
+  final start = anchorIndex < extentIndex ? anchorIndex : extentIndex;
+  final end = anchorIndex < extentIndex ? extentIndex : anchorIndex;
+  return PdfTextSelection(sorted.sublist(start, end + 1));
+}
+
 /// Ссылки PDF: сначала PDFBox по пути файла (видит сжатые
 /// аннотации Chromium), при недоступности канала — прежний
 /// текстовый разбор байтов (наши markdown-PDF).

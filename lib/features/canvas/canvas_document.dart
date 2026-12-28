@@ -162,12 +162,228 @@ final RegExp _metaFileSentenceRe = RegExp(
   r'(экспортируйте|сохраните|скачайте|конвертируйте)'
   r'|(сохраните|сохранить|экспортируйте|конвертируйте|конвертировать)'
   r'[^.!\n]{0,80}(как\s+pdf|в\s+pdf|как\s+\.md|pandoc|typora|obsidian)'
-  r'|(pandoc|typora|obsidian)[^.!\n]{0,60}(конверт|экспорт|pdf)',
+  r'|(pandoc|typora|obsidian)[^.!\n]{0,60}(конверт|экспорт|pdf)'
+  // L59-6, живой скриншот гистонов: «В этом интерфейсе я не могу
+  // прикрепить готовый бинарный PDF… Сохраните код ниже как…».
+  r'|в\s+этом\s+интерфейсе\s+я\s+не\s+могу'
+  r'|(сохраните|скопируйте|вставьте)\s+(код|текст|документ)\s+ниже',
   caseSensitive: false,
 );
 
 bool _isMetaFileSentence(String sentence) =>
     _metaFileSentenceRe.hasMatch(sentence.toLowerCase());
+
+/// L59-1: служебное примечание о подготовке файла («Примечание о
+/// подготовке PDF» про автономные инструменты, HTML без сервера и
+/// CDN, редактирование PDF/Markdown/HTML и источники вида
+/// github.com/dev.to/teacherjournal.ru — живой PDF Tedd
+/// «Частичное перепрограммирование клеток»): модель с поиском
+/// нахватала источников по формату файла, а не по теме, и вставила
+/// их разделом после источников по теме. Такое примечание —
+/// не часть документа: вырезается в начале и в конце, заключение
+/// и источники по теме сохраняются. Содержательный раздел в
+/// середине документа (в том числе обычный текст про PDF) не
+/// трогается: режется только явно помеченный служебный раздел у
+/// края документа либо крайний абзац с плотным набором маркеров
+/// подготовки файла.
+final RegExp _prepNotePhraseRe = RegExp(
+  r'(служебн\w+\s+)?(примечание|комментарий|заметка)\s+'
+  r'(о|об|про)\s+'
+  r'(подготовк\w*|создани\w*|сборк\w*|вёрстк\w*|верстк\w*|'
+  r'оформлени\w*|формат\w*)'
+  r'|служебн\w+\s+(примечание|комментарий|заметка)\b'
+  r'|note\s+on\s+(the\s+)?(preparation|creation|formatting)',
+  caseSensitive: false,
+);
+
+/// Строка-заголовок служебного примечания: markdown-заголовок,
+/// жирная строка или строка, начинающаяся с самой пометки
+/// (заголовок и текст в одном абзаце: «**Примечание о подготовке
+/// PDF.** Такие подходы…»).
+bool _isPrepNoteHeadingLine(String line) {
+  var t = line.trim();
+  t = t.replaceFirst(RegExp(r'^#{1,6}\s+'), '');
+  t = t.replaceFirst(RegExp(r'^\d+[.)]\s+'), '');
+  t = t.replaceFirst(RegExp(r'^>\s?'), '');
+  t = t.replaceFirst(RegExp(r'^(\*\*|__)'), '');
+  return _prepNotePhraseRe.hasMatch(t) &&
+      _prepNotePhraseRe.firstMatch(t)!.start <= 2;
+}
+
+bool _isMarkdownHeadingLine(String line) =>
+    RegExp(r'^\s{0,3}#{1,6}\s+\S').hasMatch(line);
+
+/// Крайний абзац без заголовка, целиком про подготовку файла:
+/// плотный набор маркеров (автономность, сервер/CDN, внешние
+/// зависимости, редактирование форматов), а не обычный текст про
+/// PDF. Одного-двух упоминаний мало — при сомнении не режем.
+bool _isPrepNoteParagraph(String paragraph) {
+  final t = paragraph.toLowerCase();
+  if (!t.contains('pdf') && !t.contains('html') && !t.contains('markdown')) {
+    return false;
+  }
+  const markers = <String>[
+    'автономн',
+    'без сервера',
+    'cdn',
+    'внешних зависимостей',
+    'без внешних',
+    'редактирования pdf',
+    'редактирование pdf',
+    'одном html',
+    'подготовке pdf',
+    'подготовки файла',
+    'подготовке файла',
+  ];
+  var hits = 0;
+  for (final m in markers) {
+    if (t.contains(m)) hits++;
+  }
+  return hits >= 4;
+}
+
+/// Вырезает служебное примечание о подготовке файла из markdown
+/// (раздел в начале/конце или крайний абзац без заголовка) и из
+/// HTML (заголовок h1–h6 с той же пометкой в начале/конце тела).
+/// Без примечания возвращает исходный текст без изменений.
+String stripFilePrepNote(String content) {
+  var out = _stripHtmlPrepNote(content);
+  out = _stripMarkdownPrepNoteSection(out);
+  out = _stripEdgePrepNoteParagraphs(out);
+  return out;
+}
+
+String _stripMarkdownPrepNoteSection(String content) {
+  final lines = content.split('\n');
+  for (var i = 0; i < lines.length; i++) {
+    if (!_isPrepNoteHeadingLine(lines[i])) continue;
+    final hasContentBefore =
+        lines.sublist(0, i).any((l) => l.trim().isNotEmpty);
+    var nextHeading = -1;
+    for (var j = i + 1; j < lines.length; j++) {
+      if (_isMarkdownHeadingLine(lines[j])) {
+        nextHeading = j;
+        break;
+      }
+    }
+    // «В начале» — до примечания нет содержательного текста,
+    // только заголовок документа и/или служебная преамбула.
+    // Примечание после вводного абзаца — содержательная часть,
+    // её не режем.
+    final substantiveBefore = lines.sublist(0, i).any((l) {
+      final t = l.trim();
+      return t.isNotEmpty &&
+          !_isMarkdownHeadingLine(t) &&
+          !_isMetaFileSentence(t);
+    });
+    if (nextHeading < 0) {
+      // Раздел в конце: всё после заголовка примечания — его тело.
+      // Документ из одного примечания не опустошаем.
+      if (!hasContentBefore) return content;
+      final kept = lines.sublist(0, i).join('\n').trimRight();
+      return kept.isEmpty ? content : kept;
+    }
+    if (!substantiveBefore) {
+      // Раздел в начале (до него в лучшем случае заголовок
+      // документа и преамбула): режем до следующего заголовка.
+      final kept = <String>[
+        ...lines.sublist(0, i),
+        ...lines.sublist(nextHeading),
+      ].join('\n').trim();
+      return kept.isEmpty ? content : kept;
+    }
+    // Содержательная середина: заголовки есть с обеих сторон —
+    // не трогаем, это может быть часть темы документа.
+    return content;
+  }
+  return content;
+}
+
+String _stripEdgePrepNoteParagraphs(String content) {
+  final raw = content.trim();
+  if (raw.isEmpty || raw.startsWith('<')) return content;
+  final paragraphs = raw.split(RegExp(r'\n\s*\n'));
+  if (paragraphs.length < 2) return content;
+  var changed = false;
+  for (var i = 0; i < paragraphs.length && i < 2; i++) {
+    final p = paragraphs[i].trim();
+    if (p.startsWith('#') || p.startsWith('```')) continue;
+    if (_isPrepNoteParagraph(p)) {
+      paragraphs[i] = '';
+      changed = true;
+    }
+  }
+  for (var i = paragraphs.length - 1;
+      i >= 0 && i >= paragraphs.length - 2;
+      i--) {
+    final p = paragraphs[i].trim();
+    if (p.isEmpty || p.startsWith('#') || p.startsWith('```')) continue;
+    if (_isPrepNoteParagraph(p)) {
+      paragraphs[i] = '';
+      changed = true;
+    }
+  }
+  if (!changed) return content;
+  final rest =
+      paragraphs.where((p) => p.trim().isNotEmpty).join('\n\n').trim();
+  return rest.isEmpty ? content : rest;
+}
+
+String _stripHtmlPrepNote(String content) {
+  if (!content.contains('<')) return content;
+  final headingRe = RegExp(
+    r'<h[1-6]\b[^>]*>(.*?)</h[1-6]\s*>',
+    caseSensitive: false,
+    dotAll: true,
+  );
+  for (final m in headingRe.allMatches(content)) {
+    final headingText =
+        (m.group(1) ?? '').replaceAll(RegExp(r'<[^>]+>'), ' ').trim();
+    if (!_prepNotePhraseRe.hasMatch(headingText)) continue;
+    final before = content.substring(0, m.start);
+    final after = content.substring(m.end);
+    final nextHeading =
+        RegExp(r'<h[1-6]\b', caseSensitive: false).firstMatch(after);
+    if (nextHeading == null) {
+      // Примечание в конце тела: режем заголовок и его тело,
+      // закрывающие обёртки (</body></html> и т.п.) сохраняем.
+      final suffix = RegExp(
+        r'(\s*</(div|section|article|main|body|html|footer|header)>\s*)+$',
+        caseSensitive: false,
+      ).firstMatch(after);
+      final keptAfter =
+          suffix == null ? '' : after.substring(suffix.start);
+      final kept = '$before$keptAfter'.trimRight();
+      // Документ из одного примечания не опустошаем: содержательный
+      // текст до заголовка обязан быть.
+      final beforeText =
+          before.replaceAll(RegExp(r'<[^>]+>'), ' ').trim();
+      return beforeText.isEmpty ? content : kept;
+    }
+    // Примечание в начале тела: до него нет содержательного
+    // текста, кроме заголовка документа и служебной преамбулы.
+    var beforeBody = before;
+    for (final tag in const <String>['head', 'style', 'script']) {
+      beforeBody = beforeBody.replaceAll(
+        RegExp('<$tag\\b[^>]*>.*?</$tag\\s*>',
+            caseSensitive: false, dotAll: true),
+        ' ',
+      );
+    }
+    beforeBody = beforeBody.replaceAll(
+      RegExp(r'<h[1-6]\b[^>]*>.*?</h[1-6]\s*>',
+          caseSensitive: false, dotAll: true),
+      ' ',
+    );
+    final beforeText =
+        beforeBody.replaceAll(RegExp(r'<[^>]+>'), ' ').trim();
+    if (beforeText.isEmpty || _isMetaFileSentence(beforeText)) {
+      return before + after.substring(nextHeading.start);
+    }
+    return content;
+  }
+  return content;
+}
 
 /// Убирает мета-предложения из одного абзаца; null — абзац был
 /// целиком служебным.
@@ -185,10 +401,13 @@ String? _stripMetaSentences(String paragraph) {
 }
 
 String stripModelFilePreamble(String content) {
-  final raw = content.trim();
+  // L59-1: сначала служебное примечание о подготовке файла
+  // (раздел в начале/конце), затем мета-предложения преамбулы.
+  final withoutNote = stripFilePrepNote(content);
+  final raw = withoutNote.trim();
   if (raw.isEmpty) return content;
   final paragraphs = raw.split(RegExp(r'\n\s*\n'));
-  if (paragraphs.length < 2) return content;
+  if (paragraphs.length < 2) return withoutNote;
   var changed = false;
 
   // Начало: первые два абзаца, заголовок не трогаем.
@@ -220,10 +439,10 @@ String stripModelFilePreamble(String content) {
       changed = true;
     }
   }
-  if (!changed) return content;
+  if (!changed) return withoutNote;
   final rest =
       paragraphs.where((p) => p.trim().isNotEmpty).join('\n\n').trim();
-  return rest.isEmpty ? content : rest;
+  return rest.isEmpty ? withoutNote : rest;
 }
 
 /// Определяет, можно ли открыть ответ в Canvas и что именно станет
@@ -305,21 +524,30 @@ CanvasCandidate? canvasCandidateFor(String content, {bool force = false}) {
       final language = type == CanvasDocType.html
           ? 'html'
           : (b.lang.isNotEmpty ? b.lang : ext);
+      // L59-1: документ в ограждении чистится так же, как обычный
+      // markdown: преамбула и примечание о подготовке файла внутрь
+      // документа, карточки и PDF не попадают. Код не трогаем.
+      final text = switch (type) {
+        CanvasDocType.markdown => stripModelFilePreamble(b.code),
+        CanvasDocType.html => stripFilePrepNote(b.code),
+        CanvasDocType.code => b.code,
+      };
       return CanvasCandidate(
         type: type,
         language: language,
-        text: b.code,
-        title: canvasTitleFor(type, language, b.code, fileName: b.name),
+        text: text,
+        title: canvasTitleFor(type, language, text, fileName: b.name),
       );
     }
   }
 
   if (_looksLikeHtml(raw)) {
+    final text = stripFilePrepNote(raw);
     return CanvasCandidate(
       type: CanvasDocType.html,
       language: 'html',
-      text: raw,
-      title: canvasTitleFor(CanvasDocType.html, 'html', raw),
+      text: text,
+      title: canvasTitleFor(CanvasDocType.html, 'html', text),
     );
   }
 

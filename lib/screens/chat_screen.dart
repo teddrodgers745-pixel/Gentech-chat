@@ -4764,12 +4764,17 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     // НЕ блокируется: отсутствие данных не запрещает polza:web_search;
     // блокируем только явное supportsTools == false.
     bool modelAcceptsTools = true;
+    // L59: лимит вывода каталога для документального запроса.
+    int? catalogMaxCompletionTokens;
+    var catalogSupportedParams = const <String>[];
     try {
       final entry = await providerCatalog.lookup(
         _catalogConnectionIdFor(cfg.baseUrl),
         cfg.model.trim(),
       );
       modelAcceptsTools = entry.supportsTools != false;
+      catalogMaxCompletionTokens = entry.maxCompletionTokens;
+      catalogSupportedParams = entry.supportedParams;
     } catch (_) {
       modelAcceptsTools = true;
     }
@@ -4830,6 +4835,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
 
     ChatMessage? toolMsg;
     GenError? genError;
+    // L59: вид неполного ответа провайдера ('length' и т.п.), если
+    // поток завершился неполно; '' — обычная ошибка либо успех.
+    var incompleteKind = '';
     var lastPartialSave = DateTime.now();
     /// jobId последнего прогресса медиа-инструмента: по нему ожидающая
     /// часть замещается результатом (или снимается при ошибке).
@@ -4910,6 +4918,16 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         searchModeOverride: requestContext?.searchMode,
         searchToolModelOverride: requestContext?.searchToolModel,
         webSearchSupportedOverride: requestContext?.webSearchSupported,
+        // L59: документу — весь лимит вывода из каталога модели,
+        // чтобы размышления и поиск не съели умолчание провайдера
+        // до начала текста (finish_reason length на скрине Tedd).
+        // Обычному ответу поле не добавляется.
+        maxTokens: ChatService.maxTokensForRequest(
+          documentRequest: chatToolId == 'create_document' ||
+              requestedFileFormat.isNotEmpty,
+          catalogMaxCompletionTokens: catalogMaxCompletionTokens,
+          supportedParams: catalogSupportedParams,
+        ),
       )) {
         if (ch.toolName != null) {
           final jobId = (ch.toolJobId ?? '').trim();
@@ -4977,7 +4995,10 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         _scheduleUi();
       }
     } catch (e) {
-      if (!service.wasCancelled) genError = GenErrorMapper.fromException(e);
+      if (!service.wasCancelled) {
+        genError = GenErrorMapper.fromException(e);
+        if (e is ChatServiceException) incompleteKind = e.incompleteKind;
+      }
     }
 
     _uiTimer?.cancel();
@@ -4992,7 +5013,38 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     final interruptedInBackground = err != null &&
         (gen?.backgrounded ?? false) &&
         (err.code == 'network' || err.code == 'timeout');
-    if (interruptedInBackground) {
+    // L59: лимит длины вывода и оборванный поток — прерванный ответ,
+    // а не «Ошибка генерации»: частичный текст (если успел прийти)
+    // остаётся на экране, «Продолжить» дописывает его новым платным
+    // запросом, авто-повтора нет. length приходит от провайдера
+    // штатным завершением потока: сворачивание приложения его не
+    // создаёт, генерация в фоне дожила до лимита (размышления и
+    // поиск съели умолчание провайдера) — текст плашки честно про
+    // лимит, а не про фон. Без текста объясняем, куда мог уйти
+    // лимит, и что «Продолжить» — новый платный запрос.
+    final incompleteInterrupted =
+        incompleteKind == 'length' || incompleteKind == 'broken_stream';
+    if (incompleteInterrupted) {
+      final hasPartial = reply.content.trim().isNotEmpty;
+      reply
+        ..errorCode = 'interrupted'
+        ..errorText = switch ((incompleteKind, hasPartial)) {
+          ('length', true) => 'Модель достигла лимита длины ответа и '
+              'не успела закончить. Частичный текст сохранён; '
+              '«Продолжить» допишет его с того же места новым '
+              'платным запросом.',
+          ('length', false) => 'Модель достигла лимита длины ответа, '
+              'не успев написать текст: лимит мог уйти на '
+              'размышления и поиск. «Продолжить» отправит новый '
+              'платный запрос; если повторится, отключите '
+              'размышления или поиск либо попросите документ короче.',
+          (_, true) => 'Соединение оборвалось до конца ответа. '
+              'Частичный текст сохранён; «Продолжить» допишет его '
+              'с того же места новым платным запросом.',
+          (_, false) => 'Соединение оборвалось до начала ответа. '
+              '«Продолжить» отправит новый платный запрос.',
+        };
+    } else if (interruptedInBackground) {
       reply
         ..errorCode = 'interrupted'
         ..errorText = 'Ответ прервался, пока приложение было '
@@ -5014,8 +5066,12 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     }
     // L51: стоимость оплаченных раундов не теряется при сетевой
     // ошибке/прерывании/отмене — итог прикрепляется и при err.
+    // L59: неполный ответ (length/обрыв) оплачен заведомо: usage не
+    // пришёл — честное «Стоимость неизвестна», а не молчание.
     if (chat.messages.contains(reply) &&
-        (err == null || roundCosts.isNotEmpty)) {
+        (err == null ||
+            roundCosts.isNotEmpty ||
+            incompleteKind.isNotEmpty)) {
       // Итоговая стоимость всех раундов: токены суммируются всегда,
       // суммы — только при одной известной валюте у всех раундов.
       final usageCost = _sumRoundCosts(roundCosts) ??
