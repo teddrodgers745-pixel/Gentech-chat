@@ -33,6 +33,18 @@ enum DocumentContentType {
   }
 }
 
+/// L61: итог формата у чипа типа — видно до создания, какой файл
+/// получится: документ PDF, презентация PPTX/PDF и т.д. (Tedd,
+/// живой тест #1079: «почему среди форматов нет пдф?» — итог
+/// должен быть виден у чипов, а не только в меню после).
+String documentTypeResultLabel(DocumentContentType type) => switch (type) {
+      DocumentContentType.document => 'PDF',
+      DocumentContentType.html => 'HTML/PDF',
+      DocumentContentType.presentation => 'PPTX/PDF',
+      DocumentContentType.table => 'CSV/PDF',
+      DocumentContentType.code => 'код/PDF',
+    };
+
 /// Длина документа. Словами для текста, слайдами для презентации;
 /// для таблицы и кода объём задаёт задача, длина — степень
 /// подробности, а не страницы.
@@ -233,8 +245,9 @@ String _typeInstruction(DocumentContentType type) => switch (type) {
       DocumentContentType.presentation =>
         'Тип: презентация слайдами текстом. Формат ответа — '
             'markdown без кодового ограждения, приложение соберёт '
-            'PDF, слайд на страницу. PPTX приложение не собирает и '
-            'обещать его нельзя.\n'
+            'PPTX и альбомный PDF, слайд на страницу, заметки '
+            'докладчика попадут в заметки слайдов PPTX, а не на '
+            'слайды.\n'
             'Структура каждого слайда:\n'
             '- ## Слайд N. Заголовок слайда\n'
             '- 3–5 тезисов списком, каждый тезис одна строка до 12 '
@@ -406,8 +419,35 @@ bool _isSourceContextLine(String line, bool inSources) {
 /// одного домена честно помечается, домен в конце предложения после
 /// двоеточия убирается вместе с двоеточием.
 String _stripBareDomains(String line, bool inSources) {
-  if (!_isSourceContextLine(line, inSources)) return line;
   if (line.contains('http://') || line.contains('https://')) {
+    return line;
+  }
+  // L61, контроль Хэйфлика #1079: голый doi.org вторым слайдом
+  // презентации — пункт списка из одного домена и «Источник:
+  // doi.org» убираются/помечаются в любом контексте, не только в
+  // разделе источников: адрес не выдумываем.
+  final labelled = RegExp(
+    r'^(\s*(?:[-*+]|\d+[.)])\s*)?'
+    r'(?:источник|source|ссылка|doi)\s*[:：—-]\s*'
+    r'(?:[a-z0-9-]+\.)+'
+    r'(?:com|org|net|ru|gov|edu|io|ai|info|biz|me|co|uk|de|fr|jp|cn|su|рф)'
+    r'\s*\.?\s*$',
+    caseSensitive: false,
+  ).firstMatch(line);
+  if (labelled != null) {
+    return '${labelled.group(1) ?? ''}Источник: ссылка не указана';
+  }
+  if (!_isSourceContextLine(line, inSources)) {
+    final only = RegExp(
+      r'^(\s*(?:[-*+]|\d+[.)])\s*)?\(?'
+      r'(?:[a-z0-9-]+\.)+'
+      r'(?:com|org|net|ru|gov|edu|io|ai|info|biz|me|co|uk|de|fr|jp|cn|su|рф)'
+      r'\)?\s*\.?\s*$',
+      caseSensitive: false,
+    ).firstMatch(line);
+    if (only != null) {
+      return '${only.group(1) ?? ''}Источник: ссылка не указана';
+    }
     return line;
   }
   var out = line;
@@ -712,10 +752,17 @@ List<String> validateDocumentMarkdown(
       continue;
     }
     if (_oneLineListToItems(line) != null) add('one_line_list');
-    if (_isSourceContextLine(line, inSources) &&
-        !line.contains('http://') &&
+    if (!line.contains('http://') &&
         !line.contains('https://') &&
-        _bareDomainRe.hasMatch(line)) {
+        _bareDomainRe.hasMatch(line) &&
+        (_isSourceContextLine(line, inSources) ||
+            RegExp(
+              r'^\s*(?:[-*+]|\d+[.)])\s*\(?'
+              r'(?:[a-z0-9-]+\.)+'
+              r'(?:com|org|net|ru|gov|edu|io|ai|info|biz|me|co|uk|de|fr|jp|cn|su|рф)'
+              r'\)?\s*\.?\s*$',
+              caseSensitive: false,
+            ).hasMatch(line))) {
       add('bare_domain_source');
     }
   }

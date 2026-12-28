@@ -394,7 +394,7 @@ class _DocumentFileCardState extends State<DocumentFileCard> {
         generatedFileFormatLabel(meta.format),
         generatedFileSizeLabel(meta.sizeBytes),
         if (meta.pageCount != null)
-          generatedFilePagesLabel(meta.pageCount!),
+          generatedFileCountLabel(meta.format, meta.pageCount!),
       ].join(' · ');
     }
     final unavailable = widget.unavailableFormat;

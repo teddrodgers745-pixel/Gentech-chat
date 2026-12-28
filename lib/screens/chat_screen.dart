@@ -2488,7 +2488,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
             : tool.applyTo(txt);
     if (requestedFileFormat != null && tool?.id == 'create_document') {
       // Модель пишет содержание, файл собирает приложение: никаких
-      // фейковых ссылок на скачивание и обещаний DOCX/XLSX/PPTX.
+      // фейковых ссылок на скачивание и обещаний DOCX/XLSX.
       apiTxt = '$apiTxt${fileIntentInstructionNote(
         requestedFileFormat,
         contentType: documentContentType,
@@ -5492,7 +5492,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
 
   /// L34: собрать файл запрошенного формата из готового документа
   /// и повесить метаданные на сообщение (карточка в чате, переживает
-  /// перезапуск). Несобираемый формат (DOCX/XLSX/PPTX, PDF из HTML)
+  /// перезапуск). Несобираемый формат (DOCX/XLSX, PDF из HTML)
   /// здесь молча пропускается: MessageView покажет честную карточку
   /// с доступными форматами по requestedFileFormat на сообщении.
   Future<void> _maybeGenerateRequestedFile(

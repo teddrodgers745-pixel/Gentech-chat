@@ -122,7 +122,7 @@ void main() {
           DocumentContentType.presentation, DocumentLength.normal);
       expect(pres, contains('## Слайд N'));
       expect(pres, contains('Заметка:'));
-      expect(pres, contains('PPTX приложение не собирает'));
+      expect(pres, contains('PPTX и альбомный PDF'));
       expect(pres, contains('8–12 слайдов'));
 
       final table = buildDocumentInstruction(
@@ -155,7 +155,7 @@ void main() {
   });
 
   group('L60-FORMATS: тип → форматы честно', () {
-    test('таблица форматов по типам, DOCX/PPTX/XLSX нет', () {
+    test('таблица форматов по типам, DOCX/XLSX нет, PPTX есть', () {
       expect(
         availableGeneratedFormats(CanvasDocType.markdown, '',
             contentType: 'document'),
@@ -169,7 +169,7 @@ void main() {
       expect(
         availableGeneratedFormats(CanvasDocType.markdown, '',
             contentType: 'presentation'),
-        <String>['pdf'],
+        <String>['pptx', 'pdf'],
       );
       expect(
         availableGeneratedFormats(CanvasDocType.markdown, '',
@@ -182,7 +182,7 @@ void main() {
         <String>['pdf', 'py', 'txt'],
       );
       for (final type in DocumentContentType.values) {
-        for (final format in const <String>['docx', 'pptx', 'xlsx']) {
+        for (final format in const <String>['docx', 'xlsx']) {
           expect(
             isSupportedGeneratedFormat(
                 format, CanvasDocType.markdown, '',
@@ -201,7 +201,7 @@ void main() {
       expect(
         resolveGeneratedFormat('file', CanvasDocType.markdown, '',
             contentType: 'presentation'),
-        'pdf',
+        'pptx',
       );
       expect(
         resolveGeneratedFormat('file', CanvasDocType.html, 'html',
@@ -217,7 +217,7 @@ void main() {
       expect(
         canvasExportFormats(CanvasDocType.markdown, '',
             contentType: 'presentation'),
-        <String>['pdf'],
+        <String>['pptx', 'pdf'],
       );
       expect(
         canvasInitialExportFormat(
@@ -235,7 +235,7 @@ void main() {
       expect(detectFileIntent('сделай пдф про CRISPR')?.contentType,
           'document');
       final pres = detectFileIntent('сделай презентацию про итоги');
-      expect(pres?.format, 'pdf');
+      expect(pres?.format, 'pptx');
       expect(pres?.contentType, 'presentation');
       final pptx = detectFileIntent('сделай презентацию в pptx');
       expect(pptx?.format, 'pptx');
@@ -256,7 +256,7 @@ void main() {
       );
       expect(
         fileIntentInstructionNote('pptx', contentType: 'presentation'),
-        contains('PDF слайдами'),
+        contains('соберёт PPTX'),
       );
       expect(fileIntentInstructionNote('docx'), contains('пока не собирает'));
     });
@@ -443,7 +443,9 @@ void main() {
       expect(printedHtml, contains('class="slide"'));
       expect('class="slide"'.allMatches(printedHtml!).length, 2);
       expect(printedHtml, contains('break-after: page'));
-      expect(printedHtml, contains('slide-note'));
+      // L61: альбомная страница, заметка на слайд не печатается.
+      expect(printedHtml, contains('size: A4 landscape'));
+      expect(printedHtml, isNot(contains('сказать про план')));
     });
 
     test('УТОЧНЕНИЕ в файл не оформляется', () async {
@@ -541,7 +543,7 @@ void main() {
           findsOneWidget);
       expect(find.byKey(const ValueKey('document_length_chip')),
           findsOneWidget);
-      expect(find.text('Тип: Документ'), findsOneWidget);
+      expect(find.text('Тип: Документ · PDF'), findsOneWidget);
       expect(find.text('Длина: Обычно'), findsOneWidget);
       // Варианты не вывалены все сразу.
       expect(find.byKey(const ValueKey('document_type_option_table')),
@@ -559,7 +561,7 @@ void main() {
           .tap(find.byKey(const ValueKey('document_type_option_table')));
       await tester.pumpAndSettle();
       expect(settings.documentContentType, 'table');
-      expect(find.text('Тип: Таблица'), findsOneWidget);
+      expect(find.text('Тип: Таблица · CSV/PDF'), findsOneWidget);
       expect(find.byKey(const ValueKey('document_type_option_code')),
           findsNothing);
 

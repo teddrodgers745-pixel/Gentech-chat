@@ -473,6 +473,8 @@ class GentechDownloadsPlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
         val title: String,
         val result: Result,
         val group: String? = null,
+        // L61: альбомный A4 презентации; документ — книжный.
+        val landscape: Boolean = false,
     ) {
         // L54: сигналы отмены layout/write и флаг отмены активного
         // задания; завершение ровно одно (finished в pumpPrintQueue).
@@ -497,6 +499,7 @@ class GentechDownloadsPlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
             ?.takeIf { it.isNotEmpty() } ?: "print-${System.nanoTime()}"
         val group = call.argument<String>("jobGroup")?.trim()
             ?.takeIf { it.isNotEmpty() }
+        val landscape = call.argument<Boolean>("landscape") == true
         // L56: новое задание того же документа отменяет
         // устаревшие: ждущие в очереди снимаются, активное
         // прерывается сигналами. Иначе правка блока ждала за
@@ -519,7 +522,7 @@ class GentechDownloadsPlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
                 active.cancelActive?.invoke()
             }
         }
-        printQueue.addLast(HtmlPrintJob(jobId, html, title, result, group))
+        printQueue.addLast(HtmlPrintJob(jobId, html, title, result, group, landscape))
         pumpPrintQueue()
     }
 
@@ -615,8 +618,13 @@ class GentechDownloadsPlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
                 val adapter = view.createPrintDocumentAdapter(
                     job.title.ifBlank { "GenTech document" },
                 )
+                val mediaSize = if (job.landscape) {
+                    PrintAttributes.MediaSize.ISO_A4.asLandscape()
+                } else {
+                    PrintAttributes.MediaSize.ISO_A4
+                }
                 val attrs = PrintAttributes.Builder()
-                    .setMediaSize(PrintAttributes.MediaSize.ISO_A4)
+                    .setMediaSize(mediaSize)
                     .setResolution(
                         PrintAttributes.Resolution("gentech", "300dpi", 300, 300),
                     )

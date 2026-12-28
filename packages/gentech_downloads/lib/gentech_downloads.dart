@@ -63,6 +63,10 @@ class GentechDownloads {
     required String html,
     required String title,
     String? jobGroup,
+
+    /// L61: альбомный A4 для PDF презентации (слайд на страницу);
+    /// остальные документы — книжный A4 как раньше.
+    bool landscape = false,
   }) async {
     // L54: ожидание в очереди и выполнение считаются раздельно:
     // нативный таймаут выполнения 60 с стартует с начала задания,
@@ -79,6 +83,7 @@ class GentechDownloads {
             'title': title,
             'jobId': jobId,
             'jobGroup': jobGroup,
+            'landscape': landscape,
           },
         )
         .timeout(const Duration(minutes: 5), onTimeout: () async {

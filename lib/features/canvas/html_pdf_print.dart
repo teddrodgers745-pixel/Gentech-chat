@@ -17,6 +17,7 @@ import 'package:markdown/markdown.dart' as md;
 
 import 'canvas_document.dart' show stripFilePrepNote, stripModelFilePreamble;
 import 'document_types.dart' show normalizeDocumentMarkdown;
+import 'presentation_slides.dart';
 
 String _escapeHtml(String s) => s
     .replaceAll('&', '&amp;')
@@ -388,57 +389,57 @@ String codeToPrintHtml({
 }
 
 
-/// L60: презентация слайдами текстом → печатный HTML, слайд на
-/// страницу. Слайды режутся по заголовкам ## (титульный # перед
-/// первым слайдом — свой слайд), заметки докладчика печатаются
-/// мелко под тезисами, а не теряются. Шаблонов типов слайдов нет:
-/// один спокойный вид, заголовок + тезисы списком.
+/// L60+L61: презентация слайдами текстом → печатный HTML
+/// альбомного PDF: слайд на страницу (A4 альбомная нативным
+/// адаптером, здесь @page landscape и тёмный графит во всю
+/// страницу, белого поля минимум — живой тест #1079 дал
+/// вертикальный A4 с белым полем). Заметки докладчика на слайд
+/// не печатаются: они живут в notes PPTX и в markdown-исходнике.
+/// Шаблонов типов слайдов нет: заголовок + тезисы списком,
+/// медный акцент, крупный шрифт.
 String presentationToPrintHtml({
   required String title,
   required String text,
 }) {
-  final clean = normalizeDocumentMarkdown(stripModelFilePreamble(text));
-  final lines = clean.split('\n');
-  final slides = <String>[];
-  var current = <String>[];
-  void flush() {
-    final slide = current.join('\n').trim();
-    if (slide.isNotEmpty) slides.add(slide);
-    current = <String>[];
-  }
-
-  for (final line in lines) {
-    if (RegExp(r'^##\s+\S').hasMatch(line.trim()) &&
-        current.any((l) => l.trim().isNotEmpty)) {
-      flush();
-    }
-    current.add(line);
-  }
-  flush();
-  if (slides.isEmpty) slides.add(clean);
-  final body = slides.map((slide) {
-    final html = sanitizeHtmlForPdfPrint(
-        _shortenLongLinkText(_markWideTables(md.markdownToHtml(
-      slide,
-      extensionSet: md.ExtensionSet.gitHubFlavored,
-      encodeHtml: true,
-    ))));
-    final withNotes = html.replaceAllMapped(
-      RegExp(r'<p>Заметка:\s*(.*?)</p>', dotAll: true),
-      (m) => '<p class="slide-note">Заметка: ${m.group(1)}</p>',
-    );
-    return '<section class="slide">$withNotes</section>';
+  final slides = parsePresentationSlides(text, fallbackTitle: title);
+  final body = slides.asMap().entries.map((entry) {
+    final slide = entry.value;
+    final heading = slide.isTitle ? 'h1' : 'h2';
+    final items = slide.bullets.map((b) {
+      final html = _escapeHtml(b);
+      return slide.isTitle
+          ? '<p class="slide-subtitle">$html</p>'
+          : '<li>$html</li>';
+    }).join();
+    final list = slide.isTitle || items.isEmpty ? items : '<ul>$items</ul>';
+    return '<section class="slide">'
+        '<$heading>${_escapeHtml(slide.title)}</$heading>'
+        '<div class="slide-accent"></div>$list'
+        '<div class="slide-number">${entry.key + 1} / '
+        '${slides.length}</div></section>';
   }).join('\n');
-  const slideCss = '.slide { break-after: page; break-inside: avoid;'
-      ' padding-top: 18mm; }'
+  const slideCss = '@page { size: A4 landscape; margin: 0; }'
+      'html, body { background: #211d1a; }'
+      'body { font-family: sans-serif; color: #e8ded2; }'
+      '.slide { break-after: page; break-inside: avoid;'
+      ' box-sizing: border-box; height: 209mm;'
+      ' padding: 16mm 18mm 14mm 18mm; background: #211d1a;'
+      ' position: relative; }'
       '.slide:last-child { break-after: auto; }'
-      '.slide h1 { font-size: 28pt; }'
-      '.slide h2 { font-size: 22pt; margin-top: 0; }'
-      '.slide li { font-size: 14pt; line-height: 1.45;'
-      ' margin-bottom: 8pt; }'
-      '.slide p { font-size: 13pt; }'
-      '.slide-note { font-size: 10pt !important; color: #6b655d;'
-      ' border-top: 0.5pt solid #b8afa3; padding-top: 6pt; }';
+      '.slide h1 { font-size: 38pt; line-height: 1.2;'
+      ' color: #f7f2ea; margin: 18mm 0 0 0; }'
+      '.slide h2 { font-size: 32pt; line-height: 1.2;'
+      ' color: #f7f2ea; margin: 4mm 0 0 0; }'
+      '.slide-accent { width: 36mm; height: 1.8mm;'
+      ' background: #d99a5c; margin: 7mm 0 9mm 0; }'
+      '.slide ul { margin: 0; padding-left: 8mm; }'
+      '.slide li { font-size: 20pt; line-height: 1.4;'
+      ' margin-bottom: 5mm; }'
+      '.slide li::marker { color: #d99a5c; }'
+      '.slide-subtitle { font-size: 20pt; line-height: 1.4;'
+      ' color: #d99a5c; margin: 0 0 4mm 0; }'
+      '.slide-number { position: absolute; right: 14mm;'
+      ' bottom: 9mm; font-size: 11pt; color: #b8afa3; }';
   return '<!doctype html><html lang="ru"><head><meta charset="utf-8">'
       '<meta http-equiv="Content-Security-Policy" content="'
       "default-src 'none'; style-src 'unsafe-inline'; "

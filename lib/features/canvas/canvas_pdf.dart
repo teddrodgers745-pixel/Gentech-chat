@@ -266,6 +266,10 @@ Future<Uint8List> buildCanvasPdf({
   required CanvasDocType type,
   required CanvasPdfFonts fonts,
   bool compress = true,
+
+  /// L61: альбомная страница запасного PDF презентации; документ
+  /// и остальные типы печатаются книжным A4 как раньше.
+  bool landscape = false,
 }) async {
   try {
     return await _buildCanvasPdfMain(
@@ -274,6 +278,7 @@ Future<Uint8List> buildCanvasPdf({
       type: type,
       fonts: fonts,
       compress: compress,
+      landscape: landscape,
     );
   } catch (_) {
     // L43: сложная пагинация (склейки заголовков, outline, таблицы)
@@ -287,6 +292,7 @@ Future<Uint8List> buildCanvasPdf({
       type: type,
       fonts: fonts,
       compress: compress,
+      landscape: landscape,
     );
   }
 }
@@ -297,6 +303,7 @@ Future<Uint8List> _buildCanvasPdfSimple({
   required CanvasDocType type,
   required CanvasPdfFonts fonts,
   required bool compress,
+  bool landscape = false,
 }) async {
   final styles = _Styles(fonts);
   final fullTitle = _fullPdfTitle(title, text, type);
@@ -332,7 +339,7 @@ Future<Uint8List> _buildCanvasPdfSimple({
   );
   doc.addPage(
     pw.MultiPage(
-      pageFormat: PdfPageFormat.a4,
+      pageFormat: landscape ? PdfPageFormat.a4.landscape : PdfPageFormat.a4,
       margin: const pw.EdgeInsets.fromLTRB(48, 44, 48, 48),
       maxPages: 160,
       theme: pw.ThemeData.withFont(
@@ -361,6 +368,7 @@ Future<Uint8List> _buildCanvasPdfMain({
   required CanvasDocType type,
   required CanvasPdfFonts fonts,
   bool compress = true,
+  bool landscape = false,
 }) async {
   final styles = _Styles(fonts);
   final fullTitle = _fullPdfTitle(title, text, type);
@@ -400,7 +408,7 @@ Future<Uint8List> _buildCanvasPdfMain({
   );
   doc.addPage(
     pw.MultiPage(
-      pageFormat: PdfPageFormat.a4,
+      pageFormat: landscape ? PdfPageFormat.a4.landscape : PdfPageFormat.a4,
       // Поля первого варианта.
       margin: const pw.EdgeInsets.fromLTRB(48, 44, 48, 48),
       maxPages: 160,

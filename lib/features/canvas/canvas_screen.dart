@@ -17,7 +17,7 @@ import '../../app_state.dart';
 import '../../models/generated_file.dart'
     show
         GeneratedFileMeta,
-        generatedFilePagesLabel,
+        generatedFileCountLabel,
         generatedFileSizeLabel,
         generatedFileSourceHash;
 import '../../theme.dart';
@@ -34,6 +34,8 @@ import 'file_viewer_screen.dart'
     show ChannelPdfPageRenderer, PdfPageRenderer, PdfPagesView;
 import 'html_blocks.dart';
 import 'html_pdf_print.dart' show isolateHtmlDocument;
+import 'presentation_slides.dart';
+import 'presentation_slides_view.dart';
 import 'generated_file_service.dart'
     show
         GeneratedFileData,
@@ -74,7 +76,7 @@ List<String> canvasExportFormats(
   final preferred = switch (contentType) {
     'document' => const <String>['md', 'pdf', 'txt'],
     'html' => const <String>['html', 'pdf'],
-    'presentation' => const <String>['pdf'],
+    'presentation' => const <String>['pptx', 'pdf'],
     'table' => const <String>['csv', 'pdf'],
     'code' => <String>[
         canvasExportExtension(type, language),
@@ -111,6 +113,7 @@ String canvasExportFormatLabel(
     'txt' => 'Текст',
     'html' => 'HTML',
     'csv' => 'CSV',
+    'pptx' => 'PPTX',
     _ => '.$format',
   };
 }
@@ -635,6 +638,7 @@ class _CanvasScreenState extends State<CanvasScreen> {
     // выбранный формат, а не про исходник.
     if (mode == _CanvasMode.preview &&
         (_exportFormat == 'pdf' ||
+            _exportFormat == 'pptx' ||
             _exportFormat == 'txt' ||
             _exportFormat == 'csv') &&
         (_converted == null ||
@@ -676,7 +680,7 @@ class _CanvasScreenState extends State<CanvasScreen> {
       canvasExportFormatLabel(converted.format, _doc.type, _doc.language),
       generatedFileSizeLabel(converted.bytes.length),
       if (converted.pageCount != null)
-        generatedFilePagesLabel(converted.pageCount!),
+        generatedFileCountLabel(converted.format, converted.pageCount!),
     ];
     return parts.join(' · ');
   }
@@ -1024,6 +1028,16 @@ class _CanvasScreenState extends State<CanvasScreen> {
           onLoadTextLines: () => _ensurePdfLines(_convertedPath!),
         );
       }
+      if (converted.format == 'pptx') {
+        // L61: рендера PPTX в приложении нет — честный просмотр
+        // слайдами текстом, заметки подписью под слайдом.
+        return PresentationSlidesView(
+          key: const ValueKey('canvas_pptx_preview'),
+          slides: parsePresentationSlides(_controller.text,
+              fallbackTitle: _doc.title),
+          palette: p,
+        );
+      }
       if (converted.format == 'txt') {
         // L57: «Текст» на экране — plain text без сырой разметки
         // (раньше здесь были байты файла: markdown со знаками и
@@ -1237,6 +1251,8 @@ class _CanvasScreenState extends State<CanvasScreen> {
     if (!await _saveManual()) return;
     if (_exportFormat == 'pdf' && mounted) {
       _changeExportFormat('pdf', keepEdit: true);
+    } else if (_exportFormat == 'pptx' && mounted) {
+      _changeExportFormat('pptx', keepEdit: true);
     }
   }
 

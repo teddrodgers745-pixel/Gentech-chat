@@ -31,6 +31,7 @@ import 'canvas_pdf.dart';
 import 'document_types.dart';
 import 'file_intent.dart';
 import 'html_pdf_print.dart';
+import 'presentation_pptx.dart';
 
 /// Источник сборки файла: текущий документ Canvas, если он уже
 /// открывался и мог быть отредактирован, иначе кандидат из текста
@@ -48,8 +49,8 @@ class GeneratedFileSource {
   final String? id;
 
   /// L60: тип содержимого при создании ('' — обычный документ).
-  /// Задаёт честные форматы и сборку: презентация — PDF слайдами,
-  /// таблица — CSV/PDF.
+  /// Задаёт честные форматы и сборку: презентация — PPTX и
+  /// альбомный PDF слайдами (L61), таблица — CSV/PDF.
   final String contentType;
 
   const GeneratedFileSource({
@@ -121,9 +122,13 @@ Future<({Uint8List bytes, int? pageCount})> _defaultHtmlPdfPrinter({
   required String html,
   required String title,
   String? jobGroup,
+  bool landscape = false,
 }) =>
     GentechDownloads.htmlToPdf(
-        html: html, title: title, jobGroup: jobGroup);
+        html: html,
+        title: title,
+        jobGroup: jobGroup,
+        landscape: landscape);
 
 Future<CanvasPdfFonts>? _fontsCache;
 
@@ -195,7 +200,7 @@ void validateGeneratedPdf(Uint8List bytes, int? pageCount) {
 }
 
 /// Собирает байты файла запрошенного формата из документа.
-/// Неподдерживаемый формат (DOCX/XLSX/PPTX) — ArgumentError:
+/// Неподдерживаемый формат (DOCX/XLSX) — ArgumentError:
 /// вызывающий код обязан проверить [isSupportedGeneratedFormat] и
 /// честно предложить доступные форматы, а не изображать готовность.
 ///
@@ -258,6 +263,9 @@ Future<GeneratedFileData> buildGeneratedFileData({
       CanvasDocType.code =>
         codeToPrintHtml(title: source.title, text: source.text),
     };
+    final isPresentation =
+        typed == DocumentContentType.presentation &&
+            source.type == CanvasDocType.markdown;
     ({Uint8List bytes, int? pageCount}) printed;
     try {
       printed = htmlPdfPrinter != null
@@ -266,17 +274,25 @@ Future<GeneratedFileData> buildGeneratedFileData({
               html: printHtml,
               title: source.title,
               jobGroup: source.id,
+              // L61: PDF презентации альбомный, остальные типы
+              // книжным A4 как раньше.
+              landscape: isPresentation,
             );
     } catch (_) {
       if (source.type == CanvasDocType.html) rethrow;
       // Запасной путь markdown/кода: прежний генератор L33.
       // Его вид хуже на таблицах, но файл честнее ошибки, когда
-      // WebView устройства капризничает.
+      // WebView устройства капризничает. Презентация и запасным
+      // путём альбомная и без заметок докладчика на слайдах.
       final bytes = await buildCanvasPdf(
         title: source.title,
-        text: source.text,
+        text: isPresentation
+            ? presentationTextWithoutNotes(source.text,
+                fallbackTitle: source.title)
+            : source.text,
         type: source.type,
         fonts: await (fontsLoader ?? loadCanvasPdfFonts)(),
+        landscape: isPresentation,
       );
       validateGeneratedPdf(bytes, pdfPageCount(bytes));
       return GeneratedFileData(
@@ -297,6 +313,24 @@ Future<GeneratedFileData> buildGeneratedFileData({
       mimeType: 'application/pdf',
       bytes: printed.bytes,
       pageCount: printed.pageCount ?? pdfPageCount(printed.bytes),
+    );
+  }
+  if (format == 'pptx') {
+    // L61: PPTX локально из готового текста слайдов открытым
+    // OOXML (archive уже в зависимостях), заметки докладчика в
+    // notes слайдов. Нового запроса модели нет.
+    final pptx = buildPresentationPptx(
+      title: source.title,
+      text: source.text,
+    );
+    return GeneratedFileData(
+      fileName: fileName,
+      format: format,
+      mimeType: 'application/vnd.openxmlformats-officedocument.'
+          'presentationml.presentation',
+      bytes: pptx.bytes,
+      // Число слайдов для карточки («10 слайдов», не страниц).
+      pageCount: pptx.slideCount,
     );
   }
   if (format == 'csv') {

@@ -24,18 +24,18 @@ import 'canvas_document.dart';
 import 'document_types.dart';
 
 /// Распознанный запрос файла. [format] — 'pdf', 'md', 'txt', 'html',
-/// пока не собираемые 'docx'/'xlsx'/'pptx' (документ всё равно
+/// пока не собираемые 'docx'/'xlsx' (документ всё равно
 /// создаётся, карточка честно предложит доступные форматы) или
 /// 'file' — готовый файл без названного формата (формат выберет
-/// приложение по типу документа: markdown → PDF, HTML → .html,
+/// приложение по типу документа: презентация → PPTX, markdown → PDF, HTML → .html,
 /// код → файл с расширением языка).
 class FileIntent {
   final String format;
 
   /// L60: тип содержимого, выведенный из запроса ('document',
   /// 'html', 'presentation', 'table', 'code'). Тип отделён от
-  /// формата: «презентация» — тип presentation и формат PDF,
-  /// явный PPTX — тот же тип и честно несобираемый формат.
+  /// формата: «презентация» — тип presentation и формат PPTX
+  /// (L61), явный PDF — тот же тип альбомным PDF слайдами.
   final String contentType;
   const FileIntent(this.format, {this.contentType = 'document'});
 }
@@ -70,8 +70,8 @@ final Map<String, RegExp> _formatRes = <String, RegExp>{
 };
 
 /// L60: тип содержимого словами запроса. Презентация и таблица —
-/// типы, а не форматы: презентация собирается PDF слайдами,
-/// таблица — CSV/PDF, PPTX/XLSX честно не собираются.
+/// типы, а не форматы: презентация собирается PPTX и альбомным
+/// PDF слайдами (L61), таблица — CSV/PDF, XLSX честно не собирается.
 final RegExp _presentationRe =
     RegExp('$_pre(презентаци[а-я]*|слайд[а-я]*|presentation|slides)$_post');
 final RegExp _tableRe =
@@ -205,7 +205,9 @@ FileIntent? detectFileIntent(
     );
   }
   if (presentation) {
-    return const FileIntent('pdf', contentType: 'presentation');
+    // L61: презентация без названного формата — PPTX итогом,
+    // PDF слайдами доступен сменой формата на карточке.
+    return const FileIntent('pptx', contentType: 'presentation');
   }
   if (table && !_reviewRe.hasMatch(t)) {
     return const FileIntent('file', contentType: 'table');
@@ -219,8 +221,8 @@ FileIntent? detectFileIntent(
 /// Форматы, которые приложение честно собирает, в порядке показа
 /// в листе выбора. L60: тип содержимого при создании задаёт
 /// таблицу форматов — документ PDF/Markdown/TXT, HTML HTML/PDF,
-/// презентация PDF, таблица CSV/PDF (XLSX экспортёра нет, честно
-/// недоступен), код расширение/TXT/PDF. DOCX/PPTX не собираются
+/// презентация PPTX/PDF (L61), таблица CSV/PDF (XLSX экспортёра
+/// нет, честно недоступен), код расширение/TXT/PDF. DOCX не собирается
 /// ни из какого типа и не фейкаются. Без типа (старый/обычный
 /// документ) — прежние форматы по фактическому типу Canvas.
 /// Модель могла вернуть не тот вид, что просили (HTML вместо
@@ -262,9 +264,10 @@ List<String> availableGeneratedFormats(
       };
     case DocumentContentType.presentation:
       return switch (type) {
-        CanvasDocType.markdown ||
-        CanvasDocType.html =>
-          const <String>['pdf'],
+        // PPTX собирается из текста слайдов; модель вернула HTML
+        // вместо слайдов — честно только PDF печатью страницы.
+        CanvasDocType.markdown => const <String>['pptx', 'pdf'],
+        CanvasDocType.html => const <String>['pdf'],
         CanvasDocType.code => const <String>['pdf', 'txt'],
       };
     case DocumentContentType.table:
@@ -288,8 +291,8 @@ List<String> availableGeneratedFormats(
 
 /// Собирается ли запрошенный формат из документа этого типа.
 /// 'file' (формат не назван) собирается всегда — формат выберет
-/// [resolveGeneratedFormat]. DOCX/XLSX/PPTX не собираются ни из
-/// какого типа.
+/// [resolveGeneratedFormat]. DOCX/XLSX не собираются ни из
+/// какого типа, PPTX — только из презентации слайдами.
 bool isSupportedGeneratedFormat(
   String format,
   CanvasDocType type,
@@ -321,7 +324,8 @@ String resolveGeneratedFormat(
       DocumentContentType.document => 'pdf',
       DocumentContentType.html =>
         type == CanvasDocType.html ? 'html' : 'pdf',
-      DocumentContentType.presentation => 'pdf',
+      DocumentContentType.presentation =>
+        type == CanvasDocType.markdown ? 'pptx' : 'pdf',
       DocumentContentType.table =>
         type == CanvasDocType.markdown ? 'csv' : 'pdf',
       DocumentContentType.code => type == CanvasDocType.code
@@ -345,6 +349,7 @@ String _formatLabel(String format) => switch (format) {
       'txt' => 'TXT',
       'html' => 'HTML',
       'csv' => 'CSV',
+      'pptx' => 'PPTX',
       _ => format.toUpperCase(),
     };
 
@@ -368,19 +373,18 @@ String fileIntentInstructionNote(
       'об этом. Служебных примечаний о подготовке файла '
       '(«Примечание о подготовке PDF» и подобных) и объяснений, '
       'как собран файл, в документ не пиши.';
-  if (f == 'docx' || f == 'xlsx' || f == 'pptx') {
+  if (f == 'docx' || f == 'xlsx') {
     final label = f.toUpperCase();
     final typed = DocumentContentType.fromId(contentType) ??
         switch (f) {
           'xlsx' => DocumentContentType.table,
-          'pptx' => DocumentContentType.presentation,
           _ => DocumentContentType.document,
         };
     // Честный список именно этого типа, а не общий для всех.
     final available = switch (typed) {
       DocumentContentType.document => 'PDF, Markdown, TXT',
       DocumentContentType.html => 'HTML, PDF',
-      DocumentContentType.presentation => 'PDF слайдами',
+      DocumentContentType.presentation => 'PPTX, PDF слайдами',
       DocumentContentType.table => 'CSV, PDF',
       DocumentContentType.code => 'файл с расширением языка, TXT, PDF',
     };
@@ -391,10 +395,17 @@ String fileIntentInstructionNote(
         'не пиши ссылок на скачивание и не изображай вложенный файл.'
         '$topicNote';
   }
+  if (f == 'pptx') {
+    return '\n\nПриложение само соберёт PPTX из твоего текста '
+        'слайдов (заметки докладчика — в заметки слайдов) и '
+        'покажет карточку файла в чате; альбомный PDF слайдами '
+        'доступен сменой формата. Не пиши ссылок на скачивание, '
+        'не изображай вложенный файл и не упоминай base64.$topicNote';
+  }
   if (f == 'pdf') {
     final typed = DocumentContentType.fromId(contentType);
     final what = typed == DocumentContentType.presentation
-        ? 'PDF слайдами, слайд на страницу,'
+        ? 'альбомный PDF слайдами, слайд на страницу,'
         : 'готовый PDF-файл';
     return '\n\nПриложение само соберёт $what из твоего '
         'документа и покажет карточку файла в чате. Не пиши ссылок '

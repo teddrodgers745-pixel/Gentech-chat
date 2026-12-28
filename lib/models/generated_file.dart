@@ -153,3 +153,21 @@ String generatedFilePagesLabel(int pages) {
   }
   return '$pages страниц';
 }
+
+/// Подпись слайдов PPTX с русским склонением: «1 слайд»,
+/// «3 слайда», «12 слайдов». pageCount у PPTX — число слайдов.
+String generatedFileSlidesLabel(int slides) {
+  final mod10 = slides % 10;
+  final mod100 = slides % 100;
+  if (mod10 == 1 && mod100 != 11) return '$slides слайд';
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) {
+    return '$slides слайда';
+  }
+  return '$slides слайдов';
+}
+
+/// Подпись числа страниц/слайдов по формату файла.
+String generatedFileCountLabel(String format, int count) =>
+    format.trim().toLowerCase() == 'pptx'
+        ? generatedFileSlidesLabel(count)
+        : generatedFilePagesLabel(count);

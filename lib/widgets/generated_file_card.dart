@@ -36,6 +36,8 @@ IconData generatedFileFormatIcon(String format) {
       return Icons.article_rounded;
     case 'csv':
       return Icons.table_chart_rounded;
+    case 'pptx':
+      return Icons.slideshow_rounded;
     default:
       return Icons.insert_drive_file_rounded;
   }
@@ -171,7 +173,7 @@ class _GeneratedFileCardState extends State<GeneratedFileCard> {
     final metaLine = <String>[
       generatedFileFormatLabel(meta.format),
       generatedFileSizeLabel(meta.sizeBytes),
-      if (meta.pageCount != null) generatedFilePagesLabel(meta.pageCount!),
+      if (meta.pageCount != null) generatedFileCountLabel(meta.format, meta.pageCount!),
     ].join(' · ');
     return Container(
       margin: const EdgeInsets.only(top: 10, bottom: 2),
@@ -278,7 +280,7 @@ class _GeneratedFileCardState extends State<GeneratedFileCard> {
 }
 
 /// Честная карточка вместо файла формата, который приложение пока не
-/// собирает (DOCX/XLSX/PPTX) или не собирает из этого типа документа
+/// собирает (DOCX/XLSX) или не собирает из этого типа документа
 /// (PDF из HTML): документ готов, готовность не изображается, тап
 /// открывает просмотрщик в доступном формате (L36).
 class UnavailableFormatCard extends StatelessWidget {

@@ -41,6 +41,8 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../app_state.dart';
 import '../../models/generated_file.dart';
+import '../../services/document_extractor.dart'
+    show DocumentKind, extractZipDocument;
 import '../../theme.dart';
 import '../../widgets/message_view.dart' show RichMarkdown;
 import 'canvas_document.dart';
@@ -50,6 +52,8 @@ import 'canvas_screen.dart'
 import 'export_menu.dart';
 import 'generated_file_service.dart';
 import 'pdf_link_annotations.dart';
+import 'presentation_slides.dart';
+import 'presentation_slides_view.dart';
 
 /// Рендер страниц PDF для просмотрщика. Боевая реализация — канал
 /// локального плагина (Android PdfRenderer); в тестах подменяется
@@ -713,7 +717,8 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
     final parts = <String>[
       generatedFileFormatLabel(_data?.format ?? _format),
       if (size != null) generatedFileSizeLabel(size),
-      if (pages != null) generatedFilePagesLabel(pages),
+      if (pages != null)
+        generatedFileCountLabel(shownFormat, pages),
     ];
     return parts.join(' · ');
   }
@@ -896,6 +901,15 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
           highlights: _searchOpen ? _searchHits : const <PdfSearchHit>[],
           currentHighlight: _searchHitIndex,
         );
+      case 'pptx':
+        // L61: рендера PPTX нет — слайды текстом из самого файла
+        // (парсер приложения), заметки подписью под слайдом.
+        // Настоящий вид — PDF сменой формата сверху справа.
+        return PresentationSlidesView(
+          key: const ValueKey('file_viewer_pptx'),
+          slides: _pptxSlides(data),
+          palette: p,
+        );
       case 'html':
         return CanvasHtmlPreview(
           key: ValueKey('file_viewer_html_${_previewHash ?? data.bytes.length}'),
@@ -949,6 +963,49 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
           ),
         );
     }
+  }
+
+  /// Слайды именно показанного PPTX-файла: разбор байтов парсером
+  /// приложения; не разобрался — слайды текущего источника.
+  List<PresentationSlide> _pptxSlides(GeneratedFileData data) {
+    try {
+      final result = extractZipDocument(DocumentKind.pptx, data.bytes);
+      final doc = result.document;
+      if (result.ok && doc != null && doc.sections.isNotEmpty) {
+        return <PresentationSlide>[
+          for (var i = 0; i < doc.sections.length; i++)
+            _slideFromExtracted(doc.sections[i].text, i == 0),
+        ];
+      }
+    } catch (_) {}
+    return parsePresentationSlides(_source.text,
+        fallbackTitle: _source.title);
+  }
+
+  PresentationSlide _slideFromExtracted(String text, bool isTitle) {
+    final lines = text
+        .split('\n')
+        .map((l) => l.trim())
+        .where((l) => l.isNotEmpty)
+        .toList();
+    if (lines.isEmpty) {
+      return PresentationSlide(title: _source.title, isTitle: isTitle);
+    }
+    var notes = '';
+    final bullets = <String>[];
+    for (final line in lines.skip(1)) {
+      if (line.startsWith('Заметки докладчика:')) {
+        notes = line.substring('Заметки докладчика:'.length).trim();
+      } else if (!RegExp(r'^\d+ / \d+$').hasMatch(line)) {
+        bullets.add(line);
+      }
+    }
+    return PresentationSlide(
+      title: lines.first,
+      bullets: bullets,
+      notes: notes,
+      isTitle: isTitle,
+    );
   }
 
   /// Текст именно показанного файла (при устаревании — прежней

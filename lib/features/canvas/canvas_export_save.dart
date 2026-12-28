@@ -72,6 +72,8 @@ String canvasMimeTypeForFile(String fileName) {
     'html' || 'htm' => 'text/html',
     'json' => 'application/json',
     'csv' => 'text/csv',
+    'pptx' => 'application/vnd.openxmlformats-officedocument.'
+        'presentationml.presentation',
     'xml' => 'application/xml',
     'txt' ||
     'dart' ||

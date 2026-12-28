@@ -479,9 +479,13 @@ class _TextChatInputState extends State<TextChatInput> {
                     p,
                     key: const ValueKey('document_type_chip'),
                     icon: Icons.dashboard_rounded,
+                    // L61: итог формата виден у чипа типа сразу
+                    // («Презентация · PPTX/PDF», «Документ · PDF»),
+                    // а не только в меню после создания.
                     label: _openDocumentParam == 'type'
                         ? 'Тип'
-                        : 'Тип: ${docType.label}',
+                        : 'Тип: ${docType.label} · '
+                            '${documentTypeResultLabel(docType)}',
                     selected: _openDocumentParam == 'type',
                     onTap: () => setState(() => _openDocumentParam =
                         _openDocumentParam == 'type' ? null : 'type'),
@@ -516,7 +520,8 @@ class _TextChatInputState extends State<TextChatInput> {
                           DocumentContentType.code =>
                             Icons.code_rounded,
                         },
-                        label: t.label,
+                        label: '${t.label} · '
+                            '${documentTypeResultLabel(t)}',
                         selected: docType == t,
                         onTap: () {
                           HapticFeedback.selectionClick();
