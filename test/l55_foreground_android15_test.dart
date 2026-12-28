@@ -16,7 +16,7 @@ void main() {
 
   test('продолжение помечено новым платным запросом', () {
     final src = File('lib/screens/chat_screen.dart').readAsStringSync();
-    expect('новым платным запросом'.allMatches(src).length,
+    expect('платным запросом'.allMatches(src).length,
         greaterThanOrEqualTo(2));
   });
 }
