@@ -1188,6 +1188,22 @@ class _PdfPagesViewState extends State<PdfPagesView>
   bool _indicatorVisible = true;
   Timer? _indicatorTimer;
 
+  /// L63: номер страницы и видимость индикатора — нотифаерами, а
+  /// не setState всего PdfPagesView. Раньше смена страницы при
+  /// листании перестраивала все видимые страницы-картинки
+  /// (Image.memory заново), а таймер индикатора пересоздавался на
+  /// каждый тик скролла — дёргания и артефакты при листании
+  /// (живой тест #1084). Теперь перестраивается только плашка.
+  final ValueNotifier<int> _pageNotifier = ValueNotifier<int>(1);
+  final ValueNotifier<bool> _indicatorNotifier =
+      ValueNotifier<bool>(true);
+  DateTime? _indicatorPokeAt;
+
+  void _setCurrentPage(int page) {
+    _currentPage = page;
+    if (_pageNotifier.value != page) _pageNotifier.value = page;
+  }
+
   // Один общий масштаб документа. Страницы в списке имеют
   // ширину _pageWidth * _scale; горизонталь при зуме — отдельный
   // скролл вокруг списка, вертикаль — сам список. Поэтому все
@@ -1259,6 +1275,7 @@ class _PdfPagesViewState extends State<PdfPagesView>
   void initState() {
     super.initState();
     _currentPage = widget.initialPage < 1 ? 1 : widget.initialPage;
+    _pageNotifier.value = _currentPage;
     _pageCount = widget.renderer.pageCount(widget.path);
     _vScroll.addListener(_onScroll);
     _anim.addListener(_applyAnimation);
@@ -1314,7 +1331,7 @@ class _PdfPagesViewState extends State<PdfPagesView>
   /// Прыжок на страницу (миниатюры, поиск, оглавление-ссылки).
   void jumpToPage(int page, {bool animate = true}) {
     if (widget.horizontal) {
-      setState(() => _currentPage = page);
+      _setCurrentPage(page);
       widget.onPageChanged?.call(page);
       _showIndicator();
       if (_pageController.hasClients) {
@@ -1333,7 +1350,7 @@ class _PdfPagesViewState extends State<PdfPagesView>
     if (!_vScroll.hasClients) return;
     final target = _pageOffset(page).clamp(
         0.0, _vScroll.position.maxScrollExtent);
-    setState(() => _currentPage = page);
+    _setCurrentPage(page);
     widget.onPageChanged?.call(page);
     _showIndicator();
     if (animate) {
@@ -1362,7 +1379,7 @@ class _PdfPagesViewState extends State<PdfPagesView>
       target -= _viewport.height / 3;
     }
     target = target.clamp(0.0, _vScroll.position.maxScrollExtent);
-    setState(() => _currentPage = page);
+    _setCurrentPage(page);
     widget.onPageChanged?.call(page);
     _showIndicator();
     _vScroll.animateTo(target,
@@ -1628,6 +1645,8 @@ class _PdfPagesViewState extends State<PdfPagesView>
     _linkTapTimer?.cancel();
     _longPressTimer?.cancel();
     _anim.dispose();
+    _pageNotifier.dispose();
+    _indicatorNotifier.dispose();
     _vScroll.removeListener(_onScroll);
     _vScroll.dispose();
     _hScroll.dispose();
@@ -1639,15 +1658,26 @@ class _PdfPagesViewState extends State<PdfPagesView>
     _indicatorTimer?.cancel();
     _indicatorTimer = Timer(const Duration(milliseconds: 1200), () {
       if (mounted && _indicatorVisible) {
-        setState(() => _indicatorVisible = false);
+        _indicatorVisible = false;
+        _indicatorNotifier.value = false;
       }
     });
   }
 
   void _showIndicator() {
-    if (!_indicatorVisible && mounted) {
-      setState(() => _indicatorVisible = true);
+    if (!_indicatorVisible) {
+      _indicatorVisible = true;
+      _indicatorNotifier.value = true;
     }
+    // L63: _onScroll зовёт сюда на каждый тик листания; таймер
+    // пересоздаём не чаще раза в 300 мс, а не на каждый тик.
+    final now = DateTime.now();
+    if (_indicatorPokeAt != null &&
+        now.difference(_indicatorPokeAt!) <
+            const Duration(milliseconds: 300)) {
+      return;
+    }
+    _indicatorPokeAt = now;
     _scheduleIndicatorHide();
   }
 
@@ -1665,7 +1695,7 @@ class _PdfPagesViewState extends State<PdfPagesView>
       if (page > 100000) break;
     }
     if (page != _currentPage && mounted) {
-      setState(() => _currentPage = page);
+      _setCurrentPage(page);
       widget.onPageChanged?.call(page);
     }
   }
@@ -1891,11 +1921,20 @@ class _PdfPagesViewState extends State<PdfPagesView>
           if (bytes == null) {
             final failed = snapshot.connectionState == ConnectionState.done &&
                 snapshot.hasError;
+            // L63: резерв высоты — по уже известному aspect этой
+            // страницы, а для альбомной презентации 0.707, а не
+            // портретный A4 1.414: иначе страница до рендера вдвое
+            // выше настоящей и список прыгает при её появлении.
+            final knownHeight = _heights[page];
+            final placeholderAspect = knownHeight != null &&
+                    _pageWidth > 0
+                ? knownHeight / _pageWidth
+                : (widget.horizontal ? 0.707 : 1.414);
             return _pageShell(
               p,
               Container(
                 width: width,
-                height: width * 1.414,
+                height: width * placeholderAspect,
                 alignment: Alignment.center,
                 color: p.card,
                 child: failed
@@ -2032,7 +2071,7 @@ class _PdfPagesViewState extends State<PdfPagesView>
               gaplessPlayback: true,
               errorBuilder: (context, error, stack) => Container(
                 width: width,
-                height: width * 1.414,
+                height: width * aspect,
                 alignment: Alignment.center,
                 color: p.card,
                 child: Text(
@@ -2172,7 +2211,6 @@ class _PdfPagesViewState extends State<PdfPagesView>
           );
         }
         final count = snapshot.data ?? _lastPageCount ?? 0;
-        final current = _currentPage.clamp(1, count);
         return LayoutBuilder(
           builder: (context, constraints) {
             _viewport = constraints.biggest;
@@ -2213,7 +2251,7 @@ class _PdfPagesViewState extends State<PdfPagesView>
                                 : const PageScrollPhysics(),
                             itemCount: count,
                             onPageChanged: (i) {
-                              setState(() => _currentPage = i + 1);
+                              _setCurrentPage(i + 1);
                               widget.onPageChanged?.call(i + 1);
                               _showIndicator();
                             },
@@ -2222,7 +2260,9 @@ class _PdfPagesViewState extends State<PdfPagesView>
                                   _margin, _margin, _margin, 28),
                               child: Center(
                                 child: SingleChildScrollView(
-                                  child: _page(p, page, renderWidth),
+                                  child: RepaintBoundary(
+                                    child: _page(p, page, renderWidth),
+                                  ),
                                 ),
                               ),
                             ),
@@ -2246,8 +2286,11 @@ class _PdfPagesViewState extends State<PdfPagesView>
                             _margin, _margin, _margin, 28),
                         cacheExtent: 600,
                         itemCount: count,
-                        itemBuilder: (context, page) =>
-                            _page(p, page, renderWidth),
+                        // L63: страница — отдельный слой: перерисовка
+                        // соседней/индикатора не трогает её картинку.
+                        itemBuilder: (context, page) => RepaintBoundary(
+                          child: _page(p, page, renderWidth),
+                        ),
                         ),
                       ),
                     ),
@@ -2303,28 +2346,36 @@ class _PdfPagesViewState extends State<PdfPagesView>
                 Positioned(
                   right: 16,
                   bottom: 16,
-                  child: IgnorePointer(
-                    ignoring: !widget.horizontal && !_indicatorVisible,
-                    child: GestureDetector(
-                    onTap: showThumbnails,
-                    child: AnimatedOpacity(
-                      key: const ValueKey('file_viewer_page_indicator'),
-                      opacity: widget.horizontal || _indicatorVisible ? 1 : 0,
-                      duration: const Duration(milliseconds: 200),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 8, vertical: 3),
-                        decoration: BoxDecoration(
-                          color: Colors.black.withValues(alpha: 0.55),
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                        child: Text(
-                          '$current / $count',
-                          style: const TextStyle(
-                              fontSize: 11.5, color: Colors.white),
+                  child: ValueListenableBuilder<bool>(
+                    valueListenable: _indicatorNotifier,
+                    builder: (context, visible, _) => IgnorePointer(
+                      ignoring: !widget.horizontal && !visible,
+                      child: GestureDetector(
+                        onTap: showThumbnails,
+                        child: AnimatedOpacity(
+                          key: const ValueKey(
+                              'file_viewer_page_indicator'),
+                          opacity: widget.horizontal || visible ? 1 : 0,
+                          duration: const Duration(milliseconds: 200),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 8, vertical: 3),
+                            decoration: BoxDecoration(
+                              color:
+                                  Colors.black.withValues(alpha: 0.55),
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: ValueListenableBuilder<int>(
+                              valueListenable: _pageNotifier,
+                              builder: (context, page, _) => Text(
+                                '${page.clamp(1, count)} / $count',
+                                style: const TextStyle(
+                                    fontSize: 11.5, color: Colors.white),
+                              ),
+                            ),
+                          ),
                         ),
                       ),
-                    ),
                     ),
                   ),
                 ),

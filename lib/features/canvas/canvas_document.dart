@@ -478,8 +478,12 @@ CanvasCandidate? canvasCandidateFor(
   // типа «HTML» — без скриптов: интерактив этим типом не обещан и
   // в документе не остаётся. Код не трогаем.
   String cleanText(CanvasDocType type, String value) => switch (type) {
-        CanvasDocType.markdown =>
-          normalizeDocumentMarkdown(stripModelFilePreamble(value)),
+        CanvasDocType.markdown => normalizeDocumentMarkdown(
+            stripModelFilePreamble(value),
+            // L63: у презентации подписи на слайдах и свой слайд
+            // источников; документу адреса — списком в конце.
+            collectSources: typed != DocumentContentType.presentation,
+          ),
         CanvasDocType.html => typed == DocumentContentType.html
             ? stripFilePrepNote(value).replaceAll(
                 RegExp(r'<script\b[^>]*>.*?</script\s*>',

@@ -130,7 +130,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Тип документа'), findsOneWidget);
       expect(find.text('Презентация'), findsOneWidget);
-      expect(find.text('Файл: PPTX/PDF'), findsOneWidget);
+      expect(find.text('Файл: PPTX'), findsOneWidget);
       final docDy = tester
           .getCenter(
               find.byKey(const ValueKey('document_type_option_document')))

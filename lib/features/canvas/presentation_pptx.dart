@@ -124,7 +124,10 @@ int _bulletSize(PresentationSlide slide) {
   if (slide.bullets.length <= 4 && chars <= 260) return 28;
   if (slide.bullets.length <= 6 && chars <= 520) return 24;
   if (slide.bullets.length <= 8 && chars <= 800) return 20;
-  return 18;
+  // L63: много тезисов — уплотняем дальше в пределах читаемости,
+  // чтобы все целиком помещались на слайде.
+  if (slide.bullets.length <= 10 && chars <= 1100) return 16;
+  return 14;
 }
 
 String _slideXml(PresentationSlide slide, int number, int total) {

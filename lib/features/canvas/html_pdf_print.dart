@@ -405,11 +405,28 @@ String presentationToPrintHtml({
   final body = slides.asMap().entries.map((entry) {
     final slide = entry.value;
     final heading = slide.isTitle ? 'h1' : 'h2';
+    // L63: шрифт слайда уплотняется по объёму тезисов, чтобы все
+    // тезисы целиком помещались на одной альбомной странице, а не
+    // уезжали на следующую (фиксированные 20pt при многих тезисах
+    // переполняли слайд).
+    final chars =
+        slide.bullets.fold<int>(0, (sum, b) => sum + b.length);
+    final (fontPt, gapMm) = slide.bullets.length <= 4 && chars <= 260
+        ? (20, 5)
+        : slide.bullets.length <= 6 && chars <= 520
+            ? (17, 4)
+            : slide.bullets.length <= 8 && chars <= 800
+                ? (14.5, 3)
+                : slide.bullets.length <= 10 && chars <= 1100
+                    ? (12.5, 2.5)
+                    : (11, 2);
     final items = slide.bullets.map((b) {
       final html = _escapeHtml(b);
       return slide.isTitle
-          ? '<p class="slide-subtitle">$html</p>'
-          : '<li>$html</li>';
+          ? '<p class="slide-subtitle" style="font-size:${fontPt}pt">'
+              '$html</p>'
+          : '<li style="font-size:${fontPt}pt;'
+              'margin-bottom:${gapMm}mm">$html</li>';
     }).join();
     final list = slide.isTitle || items.isEmpty ? items : '<ul>$items</ul>';
     return '<section class="slide">'

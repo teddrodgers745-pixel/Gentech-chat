@@ -28,6 +28,7 @@ import 'canvas_export_save.dart';
 import 'canvas_pdf.dart';
 import 'canvas_edit.dart';
 import 'canvas_store.dart';
+import 'document_types.dart' show normalizeDocumentMarkdown;
 import 'export_menu.dart';
 import 'file_intent.dart' show availableGeneratedFormats;
 import 'file_viewer_screen.dart'
@@ -1710,6 +1711,19 @@ class _CanvasScreenState extends State<CanvasScreen> {
     );
   }
 
+  /// L63: принятая правка markdown-документа нормализуется как
+  /// при создании: ссылки-домены из абзацев убираются, полные
+  /// адреса собираются «Источниками» в конце, [1] сохраняется.
+  /// Презентация не трогается: подписи на слайдах и слайд
+  /// источников — её контракт (L62).
+  String _normalizeAcceptedEdit(String text) {
+    if (_doc.type != CanvasDocType.markdown ||
+        _doc.contentType == 'presentation') {
+      return text;
+    }
+    return normalizeDocumentMarkdown(text);
+  }
+
   Future<void> _showEditPreview({
     required CanvasEditRequest request,
     required CanvasEditOutcome outcome,
@@ -1840,14 +1854,14 @@ class _CanvasScreenState extends State<CanvasScreen> {
             'фрагмент больше не совпадает, правка не применена.');
         return;
       }
-      newText = (result as CanvasReplaceOk).text;
+      newText = _normalizeAcceptedEdit((result as CanvasReplaceOk).text);
     } else {
       if (_controller.text != baseText) {
         _snack('Документ изменился, пока модель работала: '
             'правка целиком не применена.');
         return;
       }
-      newText = outcome.text;
+      newText = _normalizeAcceptedEdit(outcome.text);
     }
     try {
       await widget.store.appendVersion(
@@ -2039,10 +2053,11 @@ class _CanvasScreenState extends State<CanvasScreen> {
           'фрагменты больше не совпадают, правки не применены.');
       return;
     }
+    final normalizedText = _normalizeAcceptedEdit(result.text);
     try {
       await widget.store.appendVersion(
         _doc,
-        text: result.text,
+        text: normalizedText,
         origin: 'Правка: ${request.instruction} '
             '(фрагментов: ${request.fragments.length})',
       );
@@ -2055,7 +2070,7 @@ class _CanvasScreenState extends State<CanvasScreen> {
     }
     if (!mounted) return;
     _controller.value = TextEditingValue(
-      text: result.text,
+      text: normalizedText,
       selection: const TextSelection.collapsed(offset: 0),
     );
     _instruction.clear();

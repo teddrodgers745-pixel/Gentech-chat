@@ -293,13 +293,13 @@ void main() {
   group('L61-CHIPS: подпись итога формата у типа', () {
     test('итог каждого типа одной подписью', () {
       expect(documentTypeResultLabel(DocumentContentType.document), 'PDF');
-      expect(documentTypeResultLabel(DocumentContentType.html), 'HTML/PDF');
+      expect(documentTypeResultLabel(DocumentContentType.html), 'HTML');
       expect(
         documentTypeResultLabel(DocumentContentType.presentation),
-        'PPTX/PDF',
+        'PPTX',
       );
-      expect(documentTypeResultLabel(DocumentContentType.table), 'CSV/PDF');
-      expect(documentTypeResultLabel(DocumentContentType.code), 'код/PDF');
+      expect(documentTypeResultLabel(DocumentContentType.table), 'CSV');
+      expect(documentTypeResultLabel(DocumentContentType.code), 'файл кода');
     });
 
     testWidgets('чип типа показывает итог, варианты тоже', (tester) async {
@@ -333,9 +333,9 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('document_type_chip')));
       await tester.pumpAndSettle();
       expect(find.text('Презентация'), findsOneWidget);
-      expect(find.text('Файл: PPTX/PDF'), findsOneWidget);
+      expect(find.text('Файл: PPTX'), findsOneWidget);
       expect(find.text('HTML'), findsOneWidget);
-      expect(find.text('Файл: HTML/PDF'), findsOneWidget);
+      expect(find.text('Файл: HTML'), findsOneWidget);
       await tester.tap(
         find.byKey(const ValueKey('document_type_option_presentation')),
       );

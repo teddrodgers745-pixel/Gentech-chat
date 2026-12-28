@@ -75,6 +75,14 @@ class _GeneratedFileCardState extends State<GeneratedFileCard> {
   bool _missing = false;
   bool _busy = false;
 
+  /// L63: как в DocumentFileCard — проверка с диска не на каждую
+  /// перестройку и без применения устаревших результатов, иначе
+  /// stale/missing переключаются туда-обратно и карточка дёргает
+  /// список изменением высоты (живой тест #1084).
+  String? _checkKey;
+  DateTime? _checkAt;
+  int _checkToken = 0;
+
   GeneratedFileMeta get _meta => widget.message.generatedFile!;
 
   /// Текст документа из самого ответа: по нему устаревание видно
@@ -125,20 +133,35 @@ class _GeneratedFileCardState extends State<GeneratedFileCard> {
       _stale = isGeneratedFileStale(_meta, _candidateText());
       _check();
     } else {
-      _checkStaleOnly();
+      // Возврат из Canvas с правкой: метаданные те же, документ
+      // мог измениться. _check сам троттлит повторные вызовы,
+      // перестройки стриминга/листания диск не дёргают.
+      _check();
     }
   }
 
   Future<void> _check() async {
-    final exists = await File(_meta.localPath).exists();
-    if (!mounted) return;
+    final meta = _meta;
+    final key = '${meta.sourceHash}|${meta.localPath}|'
+        '${widget.message.content.hashCode}';
+    final now = DateTime.now();
+    if (key == _checkKey &&
+        _checkAt != null &&
+        now.difference(_checkAt!) < const Duration(milliseconds: 1500)) {
+      return;
+    }
+    _checkKey = key;
+    _checkAt = now;
+    final token = ++_checkToken;
+    final exists = await File(meta.localPath).exists();
+    if (!mounted || token != _checkToken) return;
     if (_missing != !exists) {
       setState(() => _missing = !exists);
     }
-    await _checkStaleOnly();
+    await _checkStaleOnly(token);
   }
 
-  Future<void> _checkStaleOnly() async {
+  Future<void> _checkStaleOnly(int token) async {
     String? currentText;
     try {
       final doc = await CanvasStore()
@@ -148,7 +171,7 @@ class _GeneratedFileCardState extends State<GeneratedFileCard> {
       currentText = null;
     }
     currentText ??= _candidateText();
-    if (!mounted) return;
+    if (!mounted || token != _checkToken) return;
     final stale = isGeneratedFileStale(_meta, currentText);
     if (stale != _stale) {
       setState(() => _stale = stale);

@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Minkail. All rights reserved.
 
 import 'canvas_document.dart';
+import 'document_types.dart' show normalizeDocumentMarkdown;
 import 'presentation_slides.dart'
     show normalizePresentationEditText;
 
@@ -216,6 +217,17 @@ List<Map<String, dynamic>> buildCanvasEditMessages(CanvasEditRequest req) {
           'и DOI не выдумывай: только те, что были во фрагменте '
           'или реально даны поиском.'
       : '';
+  // L63: правка документа не возвращает ссылки-домены в абзацы
+  // (живой тест #1084, версия 2 с pmc.ncbi.nlm.nih.gov в тексте):
+  // в тексте номер [1], полные адреса — «Источники» в конце.
+  final documentNote = req.type == CanvasDocType.markdown &&
+          req.contentType != 'presentation'
+      ? ' Ссылки-домены и полные адреса в абзацах не пиши: в '
+          'тексте только номер источника [1], [2], а полные '
+          'адреса — списком «## Источники» в конце документа, '
+          'без дублей и выдуманных адресов. Уже стоящие [1] в '
+          'тексте сохраняй.'
+      : '';
   if (req.isMultiFragment) {
     final system = 'Ты редактируешь $kind «${req.title}» в Canvas. '
         'Дано ${req.fragments.length} фрагментов одного документа и одна '
@@ -225,7 +237,7 @@ List<Map<String, dynamic>> buildCanvasEditMessages(CanvasEditRequest req) {
         'где N — номер фрагмента. Без пояснений, без ограждения ```, '
         'без текста вне разделителей. Сохраняй формат, язык и разметку '
         'каждого фрагмента, если инструкция не требует обратного.'
-        '$presentationNote';
+        '$presentationNote$documentNote';
     final buf = StringBuffer('Инструкция: ${req.instruction}\n');
     for (var i = 0; i < req.fragments.length; i++) {
       buf.write('\n<<<FRAGMENT ${i + 1}>>>\n'
@@ -242,7 +254,7 @@ List<Map<String, dynamic>> buildCanvasEditMessages(CanvasEditRequest req) {
       'целиком: без пояснений, без ограждения ```, без повтора инструкции '
       'и без служебных пометок. Сохраняй формат, язык и разметку исходника, '
       'если инструкция не требует обратного. Ничего не добавляй от себя '
-      'сверх инструкции.$presentationNote';
+      'сверх инструкции.$presentationNote$documentNote';
   final user = req.isFragment
       ? 'Инструкция: ${req.instruction}\n\n'
           'Фрагмент документа, который нужно переписать:\n'
@@ -279,5 +291,14 @@ String normalizeCanvasEditResult(CanvasEditRequest req, String raw) {
   }
   final stripFence = req.type != CanvasDocType.markdown || !req.isFragment;
   if (stripFence) text = stripWrappingFence(text);
+  // L63: правка документа целиком — та же нормализация, что при
+  // создании: домены из абзацев уходят, адреса списком в конце.
+  // Фрагмент нормализует экран Canvas после применения к целому
+  // документу (список источников живёт не во фрагменте).
+  if (req.type == CanvasDocType.markdown &&
+      req.contentType != 'presentation' &&
+      !req.isFragment) {
+    text = normalizeDocumentMarkdown(text);
+  }
   return text;
 }

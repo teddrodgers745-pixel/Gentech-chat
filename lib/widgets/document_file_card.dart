@@ -144,6 +144,17 @@ class _DocumentFileCardState extends State<DocumentFileCard> {
   bool _missing = false;
   bool _busy = false;
 
+  /// L63: ключ последней запущенной проверки и её номер.
+  /// Раньше _check() (File.exists + загрузка документа Canvas с
+  /// диска) запускался на КАЖДУЮ перестройку карточки — а при
+  /// стриминге список перестраивается каждые 60 мс: десятки
+  /// параллельных проверок, устаревший результат мог прийти
+  /// позже свежего и переключить stale/missing туда-обратно,
+  /// карточка меняла высоту и дёргала список (живой тест #1084).
+  String? _checkKey;
+  DateTime? _checkAt;
+  int _checkToken = 0;
+
   GeneratedFileMeta? get _meta => widget.message.generatedFile;
 
   @override
@@ -171,9 +182,24 @@ class _DocumentFileCardState extends State<DocumentFileCard> {
   Future<void> _check() async {
     final meta = _meta;
     if (meta == null) {
+      _checkKey = null;
       if (_missing && mounted) setState(() => _missing = false);
       return;
     }
+    final key = '${meta.sourceHash}|${meta.localPath}|'
+        '${widget.candidate.text.hashCode}';
+    // Тот же ключ в пределах паузы не перепроверяем (стриминг
+    // перестраивает каждые 60 мс); позже — можно: возврат из
+    // Canvas с правкой документа должен обновить stale.
+    final now = DateTime.now();
+    if (key == _checkKey &&
+        _checkAt != null &&
+        now.difference(_checkAt!) < const Duration(milliseconds: 1500)) {
+      return;
+    }
+    _checkKey = key;
+    _checkAt = now;
+    final token = ++_checkToken;
     final exists =
         meta.localPath.isNotEmpty && await File(meta.localPath).exists();
     String? currentText;
@@ -185,7 +211,8 @@ class _DocumentFileCardState extends State<DocumentFileCard> {
       currentText = null;
     }
     currentText ??= widget.candidate.text;
-    if (!mounted) return;
+    // Устаревший результат не применяем: проверка новее уже идёт.
+    if (!mounted || token != _checkToken) return;
     final stale = isGeneratedFileStale(meta, currentText);
     if (stale != _stale || _missing == exists) {
       setState(() {

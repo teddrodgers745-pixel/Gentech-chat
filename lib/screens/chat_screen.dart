@@ -1302,6 +1302,15 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   bool _userScrolledUp = false;
   Timer? _uiTimer;
 
+  /// L63: последняя высота списка, к которой автоскролл уже
+  /// прижимал экран. Повторный jumpTo к той же высоте на каждый
+  /// тик стриминга (60 мс) дёргал список вверх-вниз: maxScrollExtent
+  /// ленивого списка — оценка, jumpTo запускал коррекцию вёрстки,
+  /// оценка менялась, следующий тик прыгал обратно (живой тест
+  /// #1084: сильные дёргания при создании файла, прекращались
+  /// после нажатия — жест отменял программные прыжки).
+  double? _lastAutoScrollExtent;
+
   /// L27: кнопка «Вниз» — аккуратная полупрозрачная пилюля внизу по
   /// центру (просьба Tedd вместо большой коричневой плитки справа).
   /// Показывается при прокрутке чата в любую сторону, пока
@@ -2069,9 +2078,22 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       // не выполняется — экран не уносится вниз.
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (_userScrolledUp) return;
-        if (_atBottom && _scroll.hasClients) {
-          _scroll.jumpTo(_scroll.position.maxScrollExtent);
+        if (!_atBottom || !_scroll.hasClients) return;
+        final pos = _scroll.position;
+        final target = pos.maxScrollExtent;
+        // Уже у дна и высота не изменилась — не прыгаем: прыжок
+        // ради прыжка и есть дёргание. Прыгаем, только когда
+        // содержимое реально выросло (новые токены/карточка).
+        if ((target - pos.pixels).abs() < 1) {
+          _lastAutoScrollExtent = target;
+          return;
         }
+        if (_lastAutoScrollExtent != null &&
+            (target - _lastAutoScrollExtent!).abs() < 1) {
+          return;
+        }
+        _lastAutoScrollExtent = target;
+        _scroll.jumpTo(target);
       });
     });
   }
@@ -5756,6 +5778,10 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                 onNotification: _onScrollNotification,
                 child: ListView.builder(
                   controller: _scroll,
+                  // L63: высоты соседних сообщений известны заранее,
+                  // оценка maxScrollExtent не плавает при листании
+                  // (дёргания и артефакты, живой тест #1084).
+                  cacheExtent: 1200,
                   physics: _pinching
                       ? const NeverScrollableScrollPhysics()
                       : const ClampingScrollPhysics(),

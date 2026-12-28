@@ -33,16 +33,18 @@ enum DocumentContentType {
   }
 }
 
-/// L61: итог формата у чипа типа — видно до создания, какой файл
-/// получится: документ PDF, презентация PPTX/PDF и т.д. (Tedd,
-/// живой тест #1079: «почему среди форматов нет пдф?» — итог
-/// должен быть виден у чипов, а не только в меню после).
+/// L61+L63: главный формат типа в перечне окошка — одним понятным
+/// форматом без слэшей (Tedd, живой тест #1084: «HTML/PDF»,
+/// «PPTX/PDF» в перечне непонятны). Второй формат — смена формата
+/// потом в Canvas, в перечне типов он не показывается: документ —
+/// PDF, HTML — HTML, презентация — PPTX, таблица — CSV, код —
+/// файл кода.
 String documentTypeResultLabel(DocumentContentType type) => switch (type) {
       DocumentContentType.document => 'PDF',
-      DocumentContentType.html => 'HTML/PDF',
-      DocumentContentType.presentation => 'PPTX/PDF',
-      DocumentContentType.table => 'CSV/PDF',
-      DocumentContentType.code => 'код/PDF',
+      DocumentContentType.html => 'HTML',
+      DocumentContentType.presentation => 'PPTX',
+      DocumentContentType.table => 'CSV',
+      DocumentContentType.code => 'файл кода',
     };
 
 /// L62: короткая подпись закрытого чипа типа — только формат
@@ -173,7 +175,10 @@ const String _commonInstruction =
     'выдумывай, случайный источник утверждению не присваивай, '
     'список источников ради списка не делай. Голый домен без '
     'адреса (например, просто nature.com) запрещён: либо полная '
-    'ссылка на конкретную страницу, либо честно без ссылки.\n'
+    'ссылка на конкретную страницу, либо честно без ссылки. '
+    'Ссылки-домены в абзацах не пиши: в тексте только номер '
+    'источника [1], [2], а полные адреса — списком «Источники» '
+    'в конце документа, без дублей.\n'
     '- Язык документа — язык задания пользователя. Термины поясняй '
     'при первом употреблении, английские вставки только там, где '
     'это термин или название.\n'
@@ -584,14 +589,265 @@ List<String>? _oneLineListToItems(String line) {
   ];
 }
 
+
+// ---------------------------------------------------------------------------
+// L63: ссылки-домены в абзацах документа (Tedd, живой тест #1084:
+// «…сенесценции (pmc.ncbi.nlm.nih.gov).Однако…» прямо в абзаце PDF
+// после правки). Доменная ссылка из текста убирается, полный адрес
+// собирается списком «Источники» в конце документа без дублей;
+// адрес не выдумывается: голый домен без полного адреса никуда не
+// превращается, а просто уходит из абзаца. Номер [1] в тексте
+// сохраняется и указывает на тот же номер списка: существующий
+// список источников задаёт нумерацию, новые адреса дописываются
+// после него. Презентация сюда не ходит (collectSources: false):
+// у неё короткие подписи на слайде и свой слайд источников (L62).
+
+final RegExp _mdHttpLinkRe = RegExp(
+  r'(?<!\!)\[([^\]]+)\]\((https?://(?:[^()\s]|\([^()\s]*\))*)\)',
+);
+final RegExp _bareHttpUrlRe = RegExp(r'https?://[^\s\]\)]+');
+final RegExp _sourcesHeadingRe = RegExp(
+  r'^\s{0,3}(#{1,6})\s+.*(?:источник|sources|references|литература)',
+  caseSensitive: false,
+);
+
+String _urlKey(String url) {
+  final clean = url.trim().replaceAll(RegExp(r'[.,;:!?]+$'), '');
+  final uri = Uri.tryParse(clean);
+  if (uri == null || uri.host.isEmpty) return clean.toLowerCase();
+  var path = uri.path;
+  if (path.length > 1 && path.endsWith('/')) {
+    path = path.substring(0, path.length - 1);
+  }
+  final host = uri.host.toLowerCase().replaceFirst(RegExp(r'^www\.'), '');
+  return '${uri.scheme.toLowerCase()}://$host$path'
+      '${uri.hasQuery ? '?${uri.query}' : ''}';
+}
+
+String _trimUrl(String url) =>
+    url.trim().replaceAll(RegExp(r'[.,;:!?]+$'), '');
+
+bool _isDomainLabel(String label, String url) {
+  final t = label.trim().toLowerCase();
+  if (t == url.trim().toLowerCase()) return true;
+  if (!_bareDomainRe.hasMatch(t) ||
+      _bareDomainRe.firstMatch(t)?.group(0) != t) {
+    return false;
+  }
+  return true;
+}
+
+/// Собирает полные адреса из абзацев в «## Источники» в конце.
+/// [lines] — уже нормализованные строки документа.
+List<String> _collectDocumentSources(List<String> lines) {
+  // Разделить тело и существующий раздел источников.
+  final body = <String>[];
+  final existingEntries = <String>[];
+  var inFence = false;
+  var inSources = false;
+  for (final line in lines) {
+    if (_fenceRe.hasMatch(line)) {
+      inFence = !inFence;
+      if (!inSources) body.add(line);
+      continue;
+    }
+    if (!inFence && _sourcesHeadingRe.hasMatch(line)) {
+      inSources = true;
+      continue;
+    }
+    if (!inFence && inSources && _headingRe.hasMatch(line)) {
+      inSources = false;
+    }
+    if (inSources) {
+      final entry = line
+          .trim()
+          .replaceFirst(RegExp(r'^(?:[-*+]|\d+[.)])\s+'), '')
+          .trim();
+      if (entry.isNotEmpty) existingEntries.add(entry);
+    } else {
+      body.add(line);
+    }
+  }
+
+  // Нумерация: существующий список первым, в его порядке.
+  final entries = <String>[];
+  final numberByKey = <String, int>{};
+  final urlsByHost = <String, Set<String>>{};
+  void registerHost(String url) {
+    final host = Uri.tryParse(url)?.host.toLowerCase() ?? '';
+    if (host.isEmpty) return;
+    urlsByHost.putIfAbsent(host, () => <String>{}).add(_urlKey(url));
+    final bare = host.replaceFirst(RegExp(r'^www\.'), '');
+    urlsByHost.putIfAbsent(bare, () => <String>{}).add(_urlKey(url));
+  }
+
+  int numberFor(String url) {
+    final clean = _trimUrl(url);
+    final key = _urlKey(clean);
+    final known = numberByKey[key];
+    if (known != null) return known;
+    entries.add(clean);
+    numberByKey[key] = entries.length;
+    registerHost(clean);
+    return entries.length;
+  }
+
+  final unknownEntries = <String>[];
+  for (final entry in existingEntries) {
+    final urls = _bareHttpUrlRe
+        .allMatches(entry)
+        .map((m) => _trimUrl(m.group(0)!))
+        .toList();
+    if (urls.isEmpty) {
+      if (!unknownEntries.contains(entry)) unknownEntries.add(entry);
+      continue;
+    }
+    // Запись целиком — дубль уже известного адреса: не плодим.
+    final isOnlyUrl = urls.length == 1 &&
+        entry.replaceAll(urls.single, '').trim().isEmpty;
+    if (isOnlyUrl && numberByKey.containsKey(_urlKey(urls.single))) {
+      continue;
+    }
+    entries.add(entry);
+    for (final url in urls) {
+      numberByKey.putIfAbsent(_urlKey(url), () => entries.length);
+      registerHost(url);
+    }
+  }
+
+  // Предскан абзацев: хост голого домена можно связать с полным
+  // адресом, только если такой адрес в документе ровно один.
+  inFence = false;
+  for (final line in body) {
+    if (_fenceRe.hasMatch(line)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence || _headingRe.hasMatch(line) || _looksLikeTableRow(line)) {
+      continue;
+    }
+    for (final m in _bareHttpUrlRe.allMatches(line)) {
+      registerHost(_trimUrl(m.group(0)!));
+    }
+  }
+
+  String? markerForHost(String domain) {
+    final keys = urlsByHost[domain.toLowerCase()];
+    if (keys == null || keys.length != 1) return null;
+    final number = numberByKey[keys.single];
+    return number == null ? null : '[$number]';
+  }
+
+  String cleanLine(String line) {
+    // Инлайн-код не трогаем: домен в `code` — не ссылка.
+    final codeSpans = <String>[];
+    var out = line.replaceAllMapped(RegExp(r'`[^`]+`'), (m) {
+      codeSpans.add(m.group(0)!);
+      return '\u0001${codeSpans.length - 1}\u0002';
+    });
+    var removed = false;
+    // Markdown-ссылки: доменная подпись или голый адрес — номером,
+    // осмысленная подпись остаётся текстом, адрес — в список.
+    out = out.replaceAllMapped(_mdHttpLinkRe, (m) {
+      final label = m.group(1)!.trim();
+      final url = _trimUrl(m.group(2)!);
+      final number = numberFor(url);
+      if (_isDomainLabel(label, url) ||
+          RegExp(r'^\d+$').hasMatch(label)) {
+        return '[$number]';
+      }
+      return label;
+    });
+    // Автолинк <https://…> и голый полный адрес в абзаце.
+    out = out.replaceAllMapped(
+      RegExp(r'<(https?://[^>\s]+)>'),
+      (m) => '[${numberFor(m.group(1)!)}]',
+    );
+    out = out.replaceAllMapped(_bareHttpUrlRe, (m) {
+      final raw = m.group(0)!;
+      final url = _trimUrl(raw);
+      final tail = raw.substring(url.length);
+      return '[${numberFor(url)}]$tail';
+    });
+    // Голый домен в скобках: «(pmc.ncbi.nlm.nih.gov)» — убрать;
+    // номер, только если полный адрес этого хоста уже известен.
+    out = out.replaceAllMapped(
+      RegExp(
+        r'\(\s*((?:[a-z0-9-]+\.)+(?:com|org|net|ru|gov|edu|io|ai|'
+        r'info|biz|me|co|uk|de|fr|jp|cn|su|рф))\s*\)',
+        caseSensitive: false,
+      ),
+      (m) {
+        removed = true;
+        return markerForHost(m.group(1)!) ?? '';
+      },
+    );
+    // Остальные голые домены в абзаце.
+    out = out.replaceAllMapped(_bareDomainRe, (m) {
+      removed = true;
+      return markerForHost(m.group(1)!) ?? '';
+    });
+    if (removed) {
+      out = out
+          .replaceAll(RegExp(r'\s+([.,;:!?])'), r'$1')
+          .replaceAll(RegExp(r':\s*([.!?])'), r'$1')
+          .replaceAll(RegExp(r'([.!?])([А-ЯЁA-Z])'), r'$1 $2')
+          .replaceAll(RegExp(r'[ \t]{2,}'), ' ')
+          .trimRight();
+      // Строка из одного убранного домена не должна стать пустым
+      // пунктом списка.
+      if (RegExp(r'^\s*(?:[-*+]|\d+[.)])\s*$').hasMatch(out)) {
+        out = '';
+      }
+    }
+    for (var i = 0; i < codeSpans.length; i++) {
+      out = out.replaceAll('\u0001$i\u0002', codeSpans[i]);
+    }
+    return out;
+  }
+
+  final cleanedBody = <String>[];
+  inFence = false;
+  for (final line in body) {
+    if (_fenceRe.hasMatch(line)) {
+      inFence = !inFence;
+      cleanedBody.add(line);
+      continue;
+    }
+    if (inFence || _headingRe.hasMatch(line) || _looksLikeTableRow(line)) {
+      cleanedBody.add(line);
+      continue;
+    }
+    cleanedBody.add(cleanLine(line));
+  }
+  while (cleanedBody.isNotEmpty && cleanedBody.last.trim().isEmpty) {
+    cleanedBody.removeLast();
+  }
+  if (entries.isEmpty && unknownEntries.isEmpty) return cleanedBody;
+  return <String>[
+    ...cleanedBody,
+    '',
+    '## Источники',
+    '',
+    for (var i = 0; i < entries.length; i++) '${i + 1}. ${entries[i]}',
+    for (final entry in unknownEntries) '- $entry',
+  ];
+}
+
 /// Нормализация markdown-документа перед сборкой файла и показом в
 /// Canvas: пустые строки вокруг таблиц и заголовков, заголовок вне
 /// таблицы, строки таблицы с одинаковым числом ячеек (недостающие
 /// дополняются пустыми — неизвестное не ноль, лишние склеиваются в
 /// последнюю ячейку), перечисления пунктами, источники без голых
 /// доменов, незакрытый блок кода закрывается. Код внутри ограждений
-/// не трогается.
-String normalizeDocumentMarkdown(String text) {
+/// не трогается. L63: [collectSources] — ссылки-домены и полные
+/// адреса из абзацев собираются списком «Источники» в конце
+/// (документ); презентация и таблицы CSV зовут с false — у слайдов
+/// свои подписи и слайд источников, CSV адреса ячеек не теряет.
+String normalizeDocumentMarkdown(
+  String text, {
+  bool collectSources = true,
+}) {
   final rawLines = text.replaceAll('\r\n', '\n').split('\n');
   final out = <String>[];
   var inFence = false;
@@ -709,7 +965,10 @@ String normalizeDocumentMarkdown(String text) {
   while (collapsed.isNotEmpty && collapsed.last.trim().isEmpty) {
     collapsed.removeLast();
   }
-  return collapsed.join('\n');
+  final result = collectSources
+      ? _collectDocumentSources(collapsed)
+      : collapsed;
+  return result.join('\n');
 }
 
 /// Проблемы документа перед сборкой файла, кодами:
@@ -785,17 +1044,24 @@ List<String> validateDocumentMarkdown(
       continue;
     }
     if (_oneLineListToItems(line) != null) add('one_line_list');
-    if (!line.contains('http://') &&
-        !line.contains('https://') &&
-        _bareDomainRe.hasMatch(line) &&
-        (_isSourceContextLine(line, inSources) ||
-            RegExp(
-              r'^\s*(?:[-*+]|\d+[.)])\s*\(?'
-              r'(?:[a-z0-9-]+\.)+'
-              r'(?:com|org|net|ru|gov|edu|io|ai|info|biz|me|co|uk|de|fr|jp|cn|su|рф)'
-              r'\)?\s*\.?\s*$',
-              caseSensitive: false,
-            ).hasMatch(line))) {
+    // L63: голый домен в абзаце («(pmc.ncbi.nlm.nih.gov)» после
+    // правки) и доменная подпись markdown-ссылки вне раздела
+    // источников — та же проблема, что домен в списке источников.
+    // Таблицы и заголовки не считаем: там домен может быть данными.
+    if (!_looksLikeTableRow(line) &&
+        ((inSources &&
+                !line.contains('http://') &&
+                !line.contains('https://') &&
+                _bareDomainRe.hasMatch(line)) ||
+            (!inSources &&
+                contentType != DocumentContentType.presentation &&
+                (_mdHttpLinkRe
+                        .allMatches(line)
+                        .any((m) => _isDomainLabel(
+                            m.group(1)!, _trimUrl(m.group(2)!))) ||
+                    _bareDomainRe.hasMatch(
+                      line.replaceAll(_mdHttpLinkRe, ''),
+                    ))))) {
       add('bare_domain_source');
     }
   }
@@ -813,7 +1079,8 @@ List<String> validateDocumentMarkdown(
 /// ячеек, первая строка шапка. Нормализация применяется внутри:
 /// битые строки дополняются/склеиваются как в документе.
 List<List<List<String>>> markdownTables(String text) {
-  final lines = normalizeDocumentMarkdown(text).split('\n');
+  final lines =
+      normalizeDocumentMarkdown(text, collectSources: false).split('\n');
   final tables = <List<List<String>>>[];
   var inFence = false;
   for (var i = 0; i < lines.length; i++) {

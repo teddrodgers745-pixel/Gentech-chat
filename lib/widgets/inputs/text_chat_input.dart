@@ -627,7 +627,11 @@ class _TextChatInputState extends State<TextChatInput> {
               DocumentContentType.code => Icons.code_rounded,
             },
             label: t.label,
-            detail: 'Файл: ${documentTypeResultLabel(t)}',
+            // L63: один главный формат без слэшей; у кода —
+            // «Файл кода», а не «Файл: файл кода».
+            detail: t == DocumentContentType.code
+                ? 'Файл кода'
+                : 'Файл: ${documentTypeResultLabel(t)}',
             selected: current == t,
             onPick: () => settings.setDocumentContentType(t.id),
           ),

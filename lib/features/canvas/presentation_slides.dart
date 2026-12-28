@@ -194,7 +194,10 @@ List<PresentationSlide> parsePresentationSlides(
   String text, {
   String fallbackTitle = 'Презентация',
 }) {
-  final clean = normalizeDocumentMarkdown(stripModelFilePreamble(text));
+  final clean = normalizeDocumentMarkdown(
+    stripModelFilePreamble(text),
+    collectSources: false,
+  );
   final lines = clean.split('\n');
 
   final slides = <PresentationSlide>[];
