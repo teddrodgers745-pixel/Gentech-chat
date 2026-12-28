@@ -1625,7 +1625,6 @@ class ChatService {
   /// Каталог перечислил supported_parameters и max_tokens среди них
   /// нет — поле не отправляем; пустой список — данных нет, стандартное
   /// поле OpenAI-совместимого API отправляется со значением каталога.
-  @visibleForTesting
   static int? maxTokensForRequest({
     required bool documentRequest,
     required int? catalogMaxCompletionTokens,
