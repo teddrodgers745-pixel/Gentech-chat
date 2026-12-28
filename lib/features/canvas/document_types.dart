@@ -1065,22 +1065,23 @@ List<String> validateDocumentMarkdown(
     // правки) и доменная подпись markdown-ссылки вне раздела
     // источников — та же проблема, что домен в списке источников.
     // Таблицы и заголовки не считаем: там домен может быть данными.
+    final bareInSources = inSources &&
+        !line.contains('http://') &&
+        !line.contains('https://') &&
+        _bareDomainRe.hasMatch(line);
+    final domainLabelLink = !inSources &&
+        contentType != DocumentContentType.presentation &&
+        _mdHttpLinkRe
+            .allMatches(line)
+            .any((m) => _isDomainLabel(m.group(1)!, _trimUrl(m.group(2)!)));
+    final bareInBody = !inSources &&
+        _bareDomainRe.hasMatch(
+          line
+              .replaceAll(_mdHttpLinkRe, '')
+              .replaceAll(RegExp(r'!\[[^\]]*\]\([^)]*\)'), ''),
+        );
     if (!_looksLikeTableRow(line) &&
-        ((inSources &&
-                !line.contains('http://') &&
-                !line.contains('https://') &&
-                _bareDomainRe.hasMatch(line)) ||
-            (!inSources &&
-                ((contentType != DocumentContentType.presentation &&
-                        _mdHttpLinkRe.allMatches(line).any((m) =>
-                            _isDomainLabel(
-                                m.group(1)!, _trimUrl(m.group(2)!)))) ||
-                    _bareDomainRe.hasMatch(
-                      line
-                          .replaceAll(_mdHttpLinkRe, '')
-                          .replaceAll(
-                              RegExp(r'!\[[^\]]*\]\([^)]*\)'), ''),
-                    )))) {
+        (bareInSources || domainLabelLink || bareInBody)) {
       add('bare_domain_source');
     }
   }
