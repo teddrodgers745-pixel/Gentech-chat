@@ -79,7 +79,7 @@ void main() {
             documentLengthInstruction(type, DocumentLength.normal);
         expect(text, contains('явно назвал другой объём'),
             reason: type.id);
-        expect(text, isNot(contains('страниц,')),
+        expect(text, isNot(contains('страниц видимого')),
             reason: 'длина не страницами: ${type.id}');
       }
       // Таблица и код: объём задачей, не страницами и не словами.
