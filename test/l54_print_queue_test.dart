@@ -8,6 +8,7 @@ import 'package:gentech_chat/features/canvas/canvas_document.dart';
 import 'package:gentech_chat/features/canvas/generated_file_service.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   test('падение печатного движка: fallback помечен', () async {
     final data = await buildGeneratedFileData(
       source: const GeneratedFileSource(
