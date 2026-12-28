@@ -264,7 +264,7 @@ void main() {
         );
         final slideRaw = latin1.decode(slidePdf, allowInvalid: true);
         final slideBox =
-            RegExp(r'/MediaBox \[0 0 ([\d.]+) ([\d.]+)\]').firstMatch(slideRaw);
+            RegExp(r'/MediaBox\s*\[\s*0\s+0\s+([\d.]+)\s+([\d.]+)\s*\]').firstMatch(slideRaw);
         expect(slideBox, isNotNull);
         expect(
           double.parse(slideBox!.group(1)!),
@@ -280,7 +280,7 @@ void main() {
         );
         final docRaw = latin1.decode(docPdf, allowInvalid: true);
         final docBox =
-            RegExp(r'/MediaBox \[0 0 ([\d.]+) ([\d.]+)\]').firstMatch(docRaw);
+            RegExp(r'/MediaBox\s*\[\s*0\s+0\s+([\d.]+)\s+([\d.]+)\s*\]').firstMatch(docRaw);
         expect(docBox, isNotNull);
         expect(
           double.parse(docBox!.group(1)!),
