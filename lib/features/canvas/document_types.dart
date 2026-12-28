@@ -726,7 +726,9 @@ List<String> _collectDocumentSources(List<String> lines) {
     if (inFence || _headingRe.hasMatch(line) || _looksLikeTableRow(line)) {
       continue;
     }
-    for (final m in _bareHttpUrlRe.allMatches(line)) {
+    final withoutImages =
+        line.replaceAll(RegExp(r'!\[[^\]]*\]\([^)]*\)'), '');
+    for (final m in _bareHttpUrlRe.allMatches(withoutImages)) {
       registerHost(_trimUrl(m.group(0)!));
     }
   }
@@ -739,12 +741,24 @@ List<String> _collectDocumentSources(List<String> lines) {
   }
 
   String cleanLine(String line) {
-    // Инлайн-код не трогаем: домен в `code` — не ссылка.
+    // Инлайн-код и картинки не трогаем: домен в `code` — не
+    // ссылка, а адрес внешней картинки не источник документа
+    // (её срезает санитизация печати, L47).
     final codeSpans = <String>[];
-    var out = line.replaceAllMapped(RegExp(r'`[^`]+`'), (m) {
-      codeSpans.add(m.group(0)!);
+    String protect(String raw) {
+      codeSpans.add(raw);
       return '\u0001${codeSpans.length - 1}\u0002';
-    });
+    }
+
+    var out = line
+        .replaceAllMapped(
+          RegExp(r'!\[[^\]]*\]\([^)]*\)'),
+          (m) => protect(m.group(0)!),
+        )
+        .replaceAllMapped(
+          RegExp(r'`[^`]+`'),
+          (m) => protect(m.group(0)!),
+        );
     var removed = false;
     // Markdown-ссылки: доменная подпись или голый адрес — номером,
     // осмысленная подпись остаётся текстом, адрес — в список.
@@ -789,9 +803,12 @@ List<String> _collectDocumentSources(List<String> lines) {
     });
     if (removed) {
       out = out
-          .replaceAll(RegExp(r'\s+([.,;:!?])'), r'$1')
-          .replaceAll(RegExp(r':\s*([.!?])'), r'$1')
-          .replaceAll(RegExp(r'([.!?])([А-ЯЁA-Z])'), r'$1 $2')
+          .replaceAllMapped(
+              RegExp(r'\s+([.,;:!?])'), (m) => m.group(1)!)
+          .replaceAllMapped(
+              RegExp(r':\s*([.!?])'), (m) => m.group(1)!)
+          .replaceAllMapped(RegExp(r'([.!?])([А-ЯЁA-Z])'),
+              (m) => '${m.group(1)} ${m.group(2)}')
           .replaceAll(RegExp(r'[ \t]{2,}'), ' ')
           .trimRight();
       // Строка из одного убранного домена не должна стать пустым
@@ -1054,14 +1071,16 @@ List<String> validateDocumentMarkdown(
                 !line.contains('https://') &&
                 _bareDomainRe.hasMatch(line)) ||
             (!inSources &&
-                contentType != DocumentContentType.presentation &&
-                (_mdHttpLinkRe
-                        .allMatches(line)
-                        .any((m) => _isDomainLabel(
-                            m.group(1)!, _trimUrl(m.group(2)!))) ||
+                ((contentType != DocumentContentType.presentation &&
+                        _mdHttpLinkRe.allMatches(line).any((m) =>
+                            _isDomainLabel(
+                                m.group(1)!, _trimUrl(m.group(2)!)))) ||
                     _bareDomainRe.hasMatch(
-                      line.replaceAll(_mdHttpLinkRe, ''),
-                    ))))) {
+                      line
+                          .replaceAll(_mdHttpLinkRe, '')
+                          .replaceAll(
+                              RegExp(r'!\[[^\]]*\]\([^)]*\)'), ''),
+                    )))) {
       add('bare_domain_source');
     }
   }
