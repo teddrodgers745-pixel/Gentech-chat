@@ -10,6 +10,7 @@ import '../../core/models/reasoning_capability.dart';
 import '../../core/search/search_controller.dart';
 import '../../core/search/search_strategy.dart';
 import '../../core/utils/reasoning_mapper.dart';
+import '../../features/canvas/document_types.dart';
 import '../../features/composer/chat_tools.dart';
 import '../../features/composer/widgets/reasoning_sheet.dart';
 import '../../models/model_config.dart';
@@ -71,6 +72,11 @@ class _TextChatInputState extends State<TextChatInput> {
 
   /// Фокус поля сообщения: капсула подсвечивает обводку акцентом.
   final FocusNode _focus = FocusNode();
+
+  /// L60: какой параметр «Создания документа» развёрнут ('type'
+  /// или 'length'); тап по чипу открывает варианты только этого
+  /// параметра, как медиа/TTS-пресеты, выбор сворачивает.
+  String? _openDocumentParam;
 
   @override
   void initState() {
@@ -432,25 +438,158 @@ class _TextChatInputState extends State<TextChatInput> {
   /// Источники исследования переключателями не выбираются (L26,
   /// решение Tedd 2026-12-24): какие открытые базы нужны теме,
   /// решает сама модель роутер-вызовом перед сбором.
+  ///
+  /// L60: у «Создания документа» рядом доп. параметры чипами, как
+  /// медиа-пресеты: тип содержимого и длина. Тап по чипу открывает
+  /// варианты только этого параметра, выбор запоминается в
+  /// настройках и сворачивает варианты. Тип отделён от формата
+  /// сохранения (формат потом в Canvas), длина — словами.
   Widget _toolChip(Palette p) {
     return ValueListenableBuilder<ChatTool?>(
       valueListenable: selectedChatTool,
       builder: (context, tool, _) {
         if (tool == null) return const SizedBox.shrink();
+        final isDocument = tool.id == 'create_document';
+        final docType =
+            DocumentContentType.fromId(settings.documentContentType) ??
+                DocumentContentType.document;
+        final docLength =
+            DocumentLength.fromId(settings.documentLength);
         return Align(
           alignment: Alignment.centerLeft,
           child: Padding(
             padding: const EdgeInsets.fromLTRB(8, 0, 8, 4),
-            child: InputChip(
-              key: const ValueKey('chat_tool_chip'),
-              avatar: Icon(tool.icon, size: 16, color: p.accent),
-              label: Text(tool.title),
-              onDeleted: () => selectedChatTool.value = null,
-              deleteIcon: const Icon(Icons.close_rounded, size: 16),
+            child: Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                InputChip(
+                  key: const ValueKey('chat_tool_chip'),
+                  avatar: Icon(tool.icon, size: 16, color: p.accent),
+                  label: Text(tool.title),
+                  onDeleted: () {
+                    _openDocumentParam = null;
+                    selectedChatTool.value = null;
+                  },
+                  deleteIcon: const Icon(Icons.close_rounded, size: 16),
+                ),
+                if (isDocument) ...[
+                  _documentParamChip(
+                    p,
+                    key: const ValueKey('document_type_chip'),
+                    icon: Icons.dashboard_rounded,
+                    label: _openDocumentParam == 'type'
+                        ? 'Тип'
+                        : 'Тип: ${docType.label}',
+                    selected: _openDocumentParam == 'type',
+                    onTap: () => setState(() => _openDocumentParam =
+                        _openDocumentParam == 'type' ? null : 'type'),
+                  ),
+                  _documentParamChip(
+                    p,
+                    key: const ValueKey('document_length_chip'),
+                    icon: Icons.straighten_rounded,
+                    label: _openDocumentParam == 'length'
+                        ? 'Длина'
+                        : 'Длина: ${docLength.label}',
+                    selected: _openDocumentParam == 'length',
+                    onTap: () => setState(() => _openDocumentParam =
+                        _openDocumentParam == 'length'
+                            ? null
+                            : 'length'),
+                  ),
+                  if (_openDocumentParam == 'type')
+                    for (final t in DocumentContentType.values)
+                      _documentParamChip(
+                        p,
+                        key: ValueKey('document_type_option_${t.id}'),
+                        icon: switch (t) {
+                          DocumentContentType.document =>
+                            Icons.description_rounded,
+                          DocumentContentType.html =>
+                            Icons.language_rounded,
+                          DocumentContentType.presentation =>
+                            Icons.slideshow_rounded,
+                          DocumentContentType.table =>
+                            Icons.table_chart_rounded,
+                          DocumentContentType.code =>
+                            Icons.code_rounded,
+                        },
+                        label: t.label,
+                        selected: docType == t,
+                        onTap: () {
+                          HapticFeedback.selectionClick();
+                          settings.setDocumentContentType(t.id);
+                          setState(() => _openDocumentParam = null);
+                        },
+                      ),
+                  if (_openDocumentParam == 'length')
+                    for (final l in DocumentLength.values)
+                      _documentParamChip(
+                        p,
+                        key: ValueKey('document_length_option_${l.id}'),
+                        icon: Icons.straighten_rounded,
+                        label: l.label,
+                        selected: docLength == l,
+                        onTap: () {
+                          HapticFeedback.selectionClick();
+                          settings.setDocumentLength(l.id);
+                          setState(() => _openDocumentParam = null);
+                        },
+                      ),
+                ],
+              ],
             ),
           ),
         );
       },
+    );
+  }
+
+  /// Компактный чип параметра документа — тот же вид, что чипы
+  /// медиа/TTS-пресетов в adaptive_chat_input_bar.
+  Widget _documentParamChip(
+    Palette p, {
+    required Key key,
+    required IconData icon,
+    required String label,
+    required bool selected,
+    required VoidCallback onTap,
+  }) {
+    final bg = selected
+        ? p.accent.withValues(alpha: 0.18)
+        : p.bg.withValues(alpha: 0.55);
+    final fg = selected ? p.accent : p.text;
+    return InkWell(
+      key: key,
+      borderRadius: BorderRadius.circular(14),
+      onTap: widget.streaming ? null : onTap,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 140),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+        decoration: BoxDecoration(
+          color: bg,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: selected ? p.accent : p.border),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 17, color: fg),
+            const SizedBox(width: 4),
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight:
+                    selected ? FontWeight.w700 : FontWeight.w500,
+                color: fg,
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 
@@ -569,6 +708,7 @@ class _TextChatInputState extends State<TextChatInput> {
     // поле ввода и не портит набранное — меняется только placeholder
     // и чип над полем. Выжимка по ссылке честно гасит капсулу
     // поиска: в её запросе только чтение страницы.
+    _openDocumentParam = null;
     selectedChatTool.value = tool;
     if (tool.needsSearch) chatSearch.setEnabled(true);
     if (tool.suppressSearch) chatSearch.setEnabled(false);

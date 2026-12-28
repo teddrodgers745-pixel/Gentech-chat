@@ -43,6 +43,12 @@ class TextRequestContext {
   /// Запрошенный формат файла ('pdf', 'docx', 'file'; '' — не просили).
   final String requestedFileFormat;
 
+  /// L60: тип содержимого и длина документа при создании
+  /// ('' — обычный запрос/старая история). Скрипт уже в apiText,
+  /// поля нужны карточке файла и форматам после продолжения.
+  final String documentContentType;
+  final String documentLength;
+
   /// Задание для модели как оно ушло в первый запрос: скрипт
   /// инструмента и добавка про файл уже применены. Видимый текст
   /// пользователя хранится в самом сообщении и сюда не дублируется.
@@ -76,6 +82,8 @@ class TextRequestContext {
   const TextRequestContext({
     this.chatToolId = '',
     this.requestedFileFormat = '',
+    this.documentContentType = '',
+    this.documentLength = '',
     required this.apiText,
     this.searchEnabled = false,
     this.searchMode = 'off',
@@ -104,6 +112,8 @@ class TextRequestContext {
         'l42TextContext': true,
         'chatToolId': chatToolId,
         'requestedFileFormat': requestedFileFormat,
+        'documentContentType': documentContentType,
+        'documentLength': documentLength,
         'apiText': apiText,
         'searchEnabled': searchEnabled,
         'searchMode': searchMode,
@@ -156,6 +166,8 @@ class TextRequestContext {
     return TextRequestContext(
       chatToolId: str('chatToolId'),
       requestedFileFormat: str('requestedFileFormat'),
+      documentContentType: str('documentContentType'),
+      documentLength: str('documentLength'),
       apiText: str('apiText'),
       searchEnabled: boolean('searchEnabled'),
       searchMode: str('searchMode').isEmpty ? 'off' : str('searchMode'),

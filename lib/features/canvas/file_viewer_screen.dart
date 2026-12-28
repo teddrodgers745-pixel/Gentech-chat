@@ -237,6 +237,7 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
       _source.type,
       _source.language,
       widget.initialFormat ?? _meta?.format,
+      contentType: _source.contentType,
     );
     // Показанный файл — файл карточки: устаревание и подзаголовок
     // честны сразу, не дожидаясь чтения байтов с диска.
@@ -657,7 +658,8 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
     final action = await showExportDropdownMenu(
       context,
       anchorKey: _actionsAnchorKey,
-      formats: canvasExportFormats(_source.type, _source.language),
+      formats: canvasExportFormats(_source.type, _source.language,
+          contentType: _source.contentType),
       selectedFormat: _format,
       labelFor: (format) =>
           canvasExportFormatLabel(format, _source.type, _source.language),
@@ -960,7 +962,8 @@ class _FileViewerScreenState extends State<FileViewerScreen> {
     }
     String text;
     try {
-      text = utf8.decode(data.bytes);
+      // BOM CSV для Excel на экране не показываем.
+      text = utf8.decode(data.bytes).replaceFirst('\uFEFF', '');
     } catch (_) {
       // L47-аудит: битые байты не подменяем текущим текстом
       // документа — это был бы чужой текст под видом файла.

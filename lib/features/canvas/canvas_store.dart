@@ -86,7 +86,17 @@ class CanvasStore {
   }) async {
     final id = CanvasDocument.idFor(chatId, messageId);
     final existing = await load(id);
-    if (existing != null) return existing;
+    if (existing != null) {
+      // L60: документ создан до типов содержимого, а кандидат тип
+      // знает (сообщение хранит его): дописываем тип, версии и
+      // текст не трогаем.
+      if (existing.contentType.isEmpty &&
+          candidate.contentType.isNotEmpty) {
+        existing.contentType = candidate.contentType;
+        await save(existing);
+      }
+      return existing;
+    }
     // L47-аудит: битая запись не затирается кандидатом молча —
     // сохраняем её копию рядом, чтобы версии можно было спасти.
     try {

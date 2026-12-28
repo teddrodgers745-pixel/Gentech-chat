@@ -34,6 +34,8 @@ IconData generatedFileFormatIcon(String format) {
       return Icons.description_rounded;
     case 'txt':
       return Icons.article_rounded;
+    case 'csv':
+      return Icons.table_chart_rounded;
     default:
       return Icons.insert_drive_file_rounded;
   }
@@ -80,6 +82,7 @@ class _GeneratedFileCardState extends State<GeneratedFileCard> {
     final candidate = canvasCandidateFor(
       widget.message.content,
       force: widget.message.chatToolId == 'create_document',
+      contentType: widget.message.documentContentType,
     );
     return candidate?.text ?? widget.message.content;
   }
@@ -91,6 +94,7 @@ class _GeneratedFileCardState extends State<GeneratedFileCard> {
     final candidate = canvasCandidateFor(
       widget.message.content,
       force: widget.message.chatToolId == 'create_document',
+      contentType: widget.message.documentContentType,
     );
     final title = candidate?.title.trim() ?? '';
     if (title.isNotEmpty) return title;
@@ -339,9 +343,11 @@ Future<String?> showGeneratedFileFormatSheet(
   BuildContext context, {
   required CanvasDocType type,
   required String language,
+  String contentType = '',
 }) {
   final p = settings.palette;
-  final formats = availableGeneratedFormats(type, language);
+  final formats =
+      availableGeneratedFormats(type, language, contentType: contentType);
   return showModalBottomSheet<String>(
     context: context,
     backgroundColor: p.surface,

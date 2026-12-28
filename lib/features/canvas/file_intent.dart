@@ -21,6 +21,7 @@
 // уходят раньше текстового пути.
 
 import 'canvas_document.dart';
+import 'document_types.dart';
 
 /// Распознанный запрос файла. [format] — 'pdf', 'md', 'txt', 'html',
 /// пока не собираемые 'docx'/'xlsx'/'pptx' (документ всё равно
@@ -30,7 +31,13 @@ import 'canvas_document.dart';
 /// код → файл с расширением языка).
 class FileIntent {
   final String format;
-  const FileIntent(this.format);
+
+  /// L60: тип содержимого, выведенный из запроса ('document',
+  /// 'html', 'presentation', 'table', 'code'). Тип отделён от
+  /// формата: «презентация» — тип presentation и формат PDF,
+  /// явный PPTX — тот же тип и честно несобираемый формат.
+  final String contentType;
+  const FileIntent(this.format, {this.contentType = 'document'});
 }
 
 String _normalize(String text) =>
@@ -55,11 +62,20 @@ final Map<String, RegExp> _formatRes = <String, RegExp>{
   'pdf': RegExp('$_pre(pdf|пдф)$_post'),
   'docx': RegExp('$_pre(docx|word|ворд[а-я]*)$_post'),
   'xlsx': RegExp('$_pre(xlsx|excel|эксел[а-я]*)$_post'),
-  'pptx': RegExp('$_pre(pptx|powerpoint|презентаци[а-я]*)$_post'),
+  'pptx': RegExp('$_pre(pptx|powerpoint)$_post'),
+  'csv': RegExp('$_pre(csv)$_post'),
   'html': RegExp('$_pre(html|хтмл)$_post'),
   'md': RegExp('$_pre(markdown|маркдаун)$_post'),
   'txt': RegExp('$_pre(txt|текстов[а-я]*\\s+файл[а-я]*)$_post'),
 };
+
+/// L60: тип содержимого словами запроса. Презентация и таблица —
+/// типы, а не форматы: презентация собирается PDF слайдами,
+/// таблица — CSV/PDF, PPTX/XLSX честно не собираются.
+final RegExp _presentationRe =
+    RegExp('$_pre(презентаци[а-я]*|слайд[а-я]*|presentation|slides)$_post');
+final RegExp _tableRe =
+    RegExp('$_pre(таблиц[а-я]*|table|spreadsheet)$_post');
 
 final RegExp _genericFileRe = RegExp(
   '$_pre(готов[а-я]*\\s+файл[а-я]*|файл[а-я]*|документ[а-я]*|'
@@ -165,58 +181,154 @@ FileIntent? detectFileIntent(
   if (!_verbRe.hasMatch(t)) return null;
 
   final explicit = _explicitFormat(t);
-  if (explicit != null) return FileIntent(explicit);
+  final presentation = _presentationRe.hasMatch(t);
+  final table = _tableRe.hasMatch(t);
+  if (explicit != null) {
+    // Тип словами важнее формата сохранения: «таблицу в PDF» —
+    // таблица, «презентацию в PDF» — презентация слайдами.
+    if (presentation &&
+        const <String>{'pdf', 'pptx'}.contains(explicit)) {
+      return FileIntent(explicit, contentType: 'presentation');
+    }
+    if (table &&
+        const <String>{'pdf', 'xlsx', 'csv'}.contains(explicit)) {
+      return FileIntent(explicit, contentType: 'table');
+    }
+    return FileIntent(
+      explicit,
+      contentType: switch (explicit) {
+        'html' => 'html',
+        'xlsx' || 'csv' => 'table',
+        'pptx' => 'presentation',
+        _ => 'document',
+      },
+    );
+  }
+  if (presentation) {
+    return const FileIntent('pdf', contentType: 'presentation');
+  }
+  if (table && !_reviewRe.hasMatch(t)) {
+    return const FileIntent('file', contentType: 'table');
+  }
   if (_genericFileRe.hasMatch(t) && !_reviewRe.hasMatch(t)) {
     return const FileIntent('file');
   }
   return null;
 }
 
-/// Форматы, которые приложение честно собирает из документа этого
-/// типа, в порядке показа в листе выбора. L42: HTML в PDF теперь
-/// собирается настоящей печатью страницы WebView локально (решение
-/// Tedd: HTML модели не вырезать, дать перевод в PDF одним кликом),
-/// а не выдачей исходника за PDF.
-List<String> availableGeneratedFormats(CanvasDocType type, String language) {
-  switch (type) {
-    case CanvasDocType.markdown:
-      return const <String>['pdf', 'md', 'txt'];
-    case CanvasDocType.html:
-      return const <String>['html', 'pdf', 'txt'];
-    case CanvasDocType.code:
-      final native = canvasExportExtension(type, language);
-      return <String>[
-        'pdf',
-        native,
-        if (native != 'txt') 'txt',
-      ];
+/// Форматы, которые приложение честно собирает, в порядке показа
+/// в листе выбора. L60: тип содержимого при создании задаёт
+/// таблицу форматов — документ PDF/Markdown/TXT, HTML HTML/PDF,
+/// презентация PDF, таблица CSV/PDF (XLSX экспортёра нет, честно
+/// недоступен), код расширение/TXT/PDF. DOCX/PPTX не собираются
+/// ни из какого типа и не фейкаются. Без типа (старый/обычный
+/// документ) — прежние форматы по фактическому типу Canvas.
+/// Модель могла вернуть не тот вид, что просили (HTML вместо
+/// документа): тогда форматы честно пересекаются с фактическим
+/// содержимым, PDF остаётся всегда, смена формата не ломается.
+List<String> availableGeneratedFormats(
+  CanvasDocType type,
+  String language, {
+  String contentType = '',
+}) {
+  final typed = DocumentContentType.fromId(contentType);
+  if (typed == null) {
+    switch (type) {
+      case CanvasDocType.markdown:
+        return const <String>['pdf', 'md', 'txt'];
+      case CanvasDocType.html:
+        return const <String>['html', 'pdf', 'txt'];
+      case CanvasDocType.code:
+        final native = canvasExportExtension(type, language);
+        return <String>[
+          'pdf',
+          native,
+          if (native != 'txt') 'txt',
+        ];
+    }
+  }
+  switch (typed) {
+    case DocumentContentType.document:
+      return switch (type) {
+        CanvasDocType.markdown => const <String>['pdf', 'md', 'txt'],
+        CanvasDocType.html => const <String>['pdf'],
+        CanvasDocType.code => const <String>['pdf', 'txt'],
+      };
+    case DocumentContentType.html:
+      return switch (type) {
+        CanvasDocType.html => const <String>['html', 'pdf'],
+        CanvasDocType.markdown => const <String>['pdf', 'md', 'txt'],
+        CanvasDocType.code => const <String>['pdf', 'txt'],
+      };
+    case DocumentContentType.presentation:
+      return switch (type) {
+        CanvasDocType.markdown ||
+        CanvasDocType.html =>
+          const <String>['pdf'],
+        CanvasDocType.code => const <String>['pdf', 'txt'],
+      };
+    case DocumentContentType.table:
+      return switch (type) {
+        CanvasDocType.markdown => const <String>['csv', 'pdf'],
+        CanvasDocType.html => const <String>['pdf'],
+        CanvasDocType.code => const <String>['pdf', 'txt'],
+      };
+    case DocumentContentType.code:
+      if (type == CanvasDocType.code) {
+        final native = canvasExportExtension(type, language);
+        return <String>[
+          'pdf',
+          native,
+          if (native != 'txt') 'txt',
+        ];
+      }
+      return const <String>['pdf', 'txt'];
   }
 }
 
 /// Собирается ли запрошенный формат из документа этого типа.
 /// 'file' (формат не назван) собирается всегда — формат выберет
-/// [resolveGeneratedFormat]. DOCX/XLSX/PPTX в этом срезе не
-/// собираются ни из какого типа.
+/// [resolveGeneratedFormat]. DOCX/XLSX/PPTX не собираются ни из
+/// какого типа.
 bool isSupportedGeneratedFormat(
   String format,
   CanvasDocType type,
-  String language,
-) {
+  String language, {
+  String contentType = '',
+}) {
   final f = format.trim().toLowerCase();
   if (f == 'file') return true;
   final normalized = f == 'markdown' ? 'md' : f;
-  return availableGeneratedFormats(type, language).contains(normalized);
+  return availableGeneratedFormats(type, language,
+          contentType: contentType)
+      .contains(normalized);
 }
 
-/// Конкретный формат файла по запросу и типу документа.
+/// Конкретный формат файла по запросу, типу содержимого и
+/// фактическому типу документа.
 String resolveGeneratedFormat(
   String requested,
   CanvasDocType type,
-  String language,
-) {
+  String language, {
+  String contentType = '',
+}) {
   final f = requested.trim().toLowerCase();
   if (f == 'markdown') return 'md';
   if (f != 'file') return f;
+  final typed = DocumentContentType.fromId(contentType);
+  if (typed != null) {
+    return switch (typed) {
+      DocumentContentType.document => 'pdf',
+      DocumentContentType.html =>
+        type == CanvasDocType.html ? 'html' : 'pdf',
+      DocumentContentType.presentation => 'pdf',
+      DocumentContentType.table =>
+        type == CanvasDocType.markdown ? 'csv' : 'pdf',
+      DocumentContentType.code => type == CanvasDocType.code
+          ? canvasExportExtension(type, language)
+          : 'txt',
+    };
+  }
   switch (type) {
     case CanvasDocType.markdown:
       return 'pdf';
@@ -227,10 +339,22 @@ String resolveGeneratedFormat(
   }
 }
 
+String _formatLabel(String format) => switch (format) {
+      'pdf' => 'PDF',
+      'md' => 'Markdown',
+      'txt' => 'TXT',
+      'html' => 'HTML',
+      'csv' => 'CSV',
+      _ => format.toUpperCase(),
+    };
+
 /// Добавка к скрипту «Создание документа», когда запрос файла
 /// распознан: файл собирает приложение, модель не изображает
 /// готовый файл и не обещает формат, которого приложение не умеет.
-String fileIntentInstructionNote(String format) {
+String fileIntentInstructionNote(
+  String format, {
+  String contentType = '',
+}) {
   final f = format.trim().toLowerCase();
   // L59-1: поиск и источники держатся темы документа, а не
   // формата файла: модель нахватала источников про автономные
@@ -246,21 +370,44 @@ String fileIntentInstructionNote(String format) {
       'как собран файл, в документ не пиши.';
   if (f == 'docx' || f == 'xlsx' || f == 'pptx') {
     final label = f.toUpperCase();
+    final typed = DocumentContentType.fromId(contentType) ??
+        switch (f) {
+          'xlsx' => DocumentContentType.table,
+          'pptx' => DocumentContentType.presentation,
+          _ => DocumentContentType.document,
+        };
+    // Честный список именно этого типа, а не общий для всех.
+    final available = switch (typed) {
+      DocumentContentType.document => 'PDF, Markdown, TXT',
+      DocumentContentType.html => 'HTML, PDF',
+      DocumentContentType.presentation => 'PDF слайдами',
+      DocumentContentType.table => 'CSV, PDF',
+      DocumentContentType.code => 'файл с расширением языка, TXT, PDF',
+    };
     return '\n\nПользователь просил формат $label, но приложение '
         'пока не собирает такие файлы: верни обычный документ по '
         'правилам выше, приложение честно предложит доступные '
-        'форматы (PDF, Markdown, TXT). Не обещай готовый $label, '
+        'форматы ($available). Не обещай готовый $label, '
         'не пиши ссылок на скачивание и не изображай вложенный файл.'
         '$topicNote';
   }
   if (f == 'pdf') {
-    return '\n\nПриложение само соберёт готовый PDF-файл из твоего '
+    final typed = DocumentContentType.fromId(contentType);
+    final what = typed == DocumentContentType.presentation
+        ? 'PDF слайдами, слайд на страницу,'
+        : 'готовый PDF-файл';
+    return '\n\nПриложение само соберёт $what из твоего '
         'документа и покажет карточку файла в чате. Не пиши ссылок '
         'на скачивание, не изображай вложенный файл и не упоминай '
         'base64.$topicNote';
   }
+  if (f == 'csv') {
+    return '\n\nПриложение само соберёт CSV из твоей таблицы и '
+        'покажет карточку файла в чате. Не пиши ссылок на '
+        'скачивание и не изображай вложенный файл.$topicNote';
+  }
   return '\n\nПриложение само упакует твой документ в готовый файл '
-      'и покажет карточку файла в чате. Не пиши ссылок на '
-      'скачивание, не изображай вложенный файл и не упоминай base64.'
-      '$topicNote';
+      '(${_formatLabel(f)}) и покажет карточку файла в чате. '
+      'Не пиши ссылок на скачивание, не изображай вложенный файл '
+      'и не упоминай base64.$topicNote';
 }

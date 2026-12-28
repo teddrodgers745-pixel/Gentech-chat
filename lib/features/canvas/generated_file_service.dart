@@ -28,6 +28,7 @@ import '../../models/generated_file.dart';
 import 'canvas_document.dart';
 import 'canvas_export_save.dart';
 import 'canvas_pdf.dart';
+import 'document_types.dart';
 import 'file_intent.dart';
 import 'html_pdf_print.dart';
 
@@ -46,12 +47,18 @@ class GeneratedFileSource {
   /// очереди, а не ждёт за ними полную перепечатку.
   final String? id;
 
+  /// L60: тип содержимого при создании ('' — обычный документ).
+  /// Задаёт честные форматы и сборку: презентация — PDF слайдами,
+  /// таблица — CSV/PDF.
+  final String contentType;
+
   const GeneratedFileSource({
     required this.title,
     required this.text,
     required this.type,
     required this.language,
     this.id,
+    this.contentType = '',
   });
 }
 
@@ -66,6 +73,7 @@ GeneratedFileSource? resolveGeneratedFileSource({
       type: document.type,
       language: document.language,
       id: document.id,
+      contentType: document.contentType,
     );
   }
   if (candidate != null && candidate.text.trim().isNotEmpty) {
@@ -74,6 +82,7 @@ GeneratedFileSource? resolveGeneratedFileSource({
       text: candidate.text,
       type: candidate.type,
       language: candidate.language,
+      contentType: candidate.contentType,
     );
   }
   return null;
@@ -206,20 +215,46 @@ Future<GeneratedFileData> buildGeneratedFileData({
   HtmlPdfPrinter? htmlPdfPrinter,
 }) async {
   if (!isSupportedGeneratedFormat(
-      requestedFormat, source.type, source.language)) {
+      requestedFormat, source.type, source.language,
+      contentType: source.contentType)) {
     throw ArgumentError(
         'Формат $requestedFormat не собирается из документа '
         '${source.type.name}');
   }
-  final format =
-      resolveGeneratedFormat(requestedFormat, source.type, source.language);
+  final format = resolveGeneratedFormat(
+      requestedFormat, source.type, source.language,
+      contentType: source.contentType);
+  // L60: локальная проверка перед сборкой файла. УТОЧНЕНИЕ и
+  // пустой документ в файл не оформляются; таблица без таблицы
+  // CSV не даст. Остальное (битые строки таблицы, незакрытый
+  // блок, списки одной строкой, голые домены) чинит нормализация
+  // в печатном шаблоне/CSV, платного повтора нет.
+  final typed = DocumentContentType.fromId(source.contentType);
+  if (source.type == CanvasDocType.markdown) {
+    final issues = validateDocumentMarkdown(
+      source.text,
+      contentType: typed,
+    );
+    if (issues.contains('clarification') ||
+        issues.contains('empty')) {
+      throw StateError('Документ не собран: вместо документа '
+          'уточняющий вопрос или пустой текст');
+    }
+    if (format == 'csv' && issues.contains('no_table')) {
+      throw StateError('В документе нет таблицы для CSV');
+    }
+  }
   final fileName =
       _fileNameFor(source.title, source.type, source.language, format);
   if (format == 'pdf') {
     final printHtml = switch (source.type) {
       CanvasDocType.html => prepareHtmlForPdfPrint(source.text),
       CanvasDocType.markdown =>
-        markdownToPrintHtml(title: source.title, text: source.text),
+        typed == DocumentContentType.presentation
+            ? presentationToPrintHtml(
+                title: source.title, text: source.text)
+            : markdownToPrintHtml(
+                title: source.title, text: source.text),
       CanvasDocType.code =>
         codeToPrintHtml(title: source.title, text: source.text),
     };
@@ -262,6 +297,21 @@ Future<GeneratedFileData> buildGeneratedFileData({
       mimeType: 'application/pdf',
       bytes: printed.bytes,
       pageCount: printed.pageCount ?? pdfPageCount(printed.bytes),
+    );
+  }
+  if (format == 'csv') {
+    // L60: CSV из markdown-таблицы локально, числа числами,
+    // неизвестное пустой ячейкой, защита от CSV-инъекции внутри
+    // markdownTablesToCsv. Таблицы нет — честная ошибка выше.
+    final csv = markdownTablesToCsv(source.text);
+    if (csv == null) {
+      throw StateError('В документе нет таблицы для CSV');
+    }
+    return GeneratedFileData(
+      fileName: fileName,
+      format: format,
+      mimeType: 'text/csv',
+      bytes: Uint8List.fromList(utf8.encode(csv)),
     );
   }
   // Текстовые форматы: исходный текст документа как есть. Markdown
@@ -309,7 +359,7 @@ class PdfExportService {
         htmlPdfPrinter == null && requestedFormat.toLowerCase() == 'pdf';
     final key = cacheable
         ? '${generatedFileSourceHash(source.text)}|${source.type.name}|'
-            '${source.language}|${source.title}'
+            '${source.language}|${source.title}|${source.contentType}'
         : null;
     if (key != null) {
       final hit = _pdfCache.remove(key);

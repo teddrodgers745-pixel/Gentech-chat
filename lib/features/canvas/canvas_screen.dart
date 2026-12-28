@@ -29,6 +29,7 @@ import 'canvas_pdf.dart';
 import 'canvas_edit.dart';
 import 'canvas_store.dart';
 import 'export_menu.dart';
+import 'file_intent.dart' show availableGeneratedFormats;
 import 'file_viewer_screen.dart'
     show ChannelPdfPageRenderer, PdfPageRenderer, PdfPagesView;
 import 'html_blocks.dart';
@@ -60,16 +61,42 @@ import 'pdf_link_annotations.dart'
 /// Действия работают с выбранным форматом. L42: для HTML в меню
 /// есть PDF — настоящая печать страницы WebView локально одним
 /// кликом, HTML при этом не вырезается и остаётся выбором рядом.
-List<String> canvasExportFormats(CanvasDocType type, String language) {
-  return switch (type) {
-    CanvasDocType.markdown => const <String>['md', 'pdf', 'txt'],
-    CanvasDocType.html => const <String>['html', 'pdf', 'txt'],
-    CanvasDocType.code => <String>[
+List<String> canvasExportFormats(
+  CanvasDocType type,
+  String language, {
+  String contentType = '',
+}) {
+  // L60: честные форматы по типу содержимого при создании;
+  // порядок в меню — привычный для Canvas (исходный формат типа
+  // первым), набор тот же, что у карточки файла.
+  final formats = availableGeneratedFormats(type, language,
+      contentType: contentType);
+  final preferred = switch (contentType) {
+    'document' => const <String>['md', 'pdf', 'txt'],
+    'html' => const <String>['html', 'pdf'],
+    'presentation' => const <String>['pdf'],
+    'table' => const <String>['csv', 'pdf'],
+    'code' => <String>[
         canvasExportExtension(type, language),
         'pdf',
         'txt',
-      ].toSet().toList(),
+      ],
+    _ => switch (type) {
+        CanvasDocType.markdown => const <String>['md', 'pdf', 'txt'],
+        CanvasDocType.html => const <String>['html', 'pdf', 'txt'],
+        CanvasDocType.code => <String>[
+            canvasExportExtension(type, language),
+            'pdf',
+            'txt',
+          ],
+      },
   };
+  return <String>[
+    for (final f in preferred)
+      if (formats.contains(f)) f,
+    for (final f in formats)
+      if (!preferred.contains(f)) f,
+  ];
 }
 
 /// Название формата в строке «Формат» меню экспорта.
@@ -83,6 +110,7 @@ String canvasExportFormatLabel(
     'pdf' => 'PDF',
     'txt' => 'Текст',
     'html' => 'HTML',
+    'csv' => 'CSV',
     _ => '.$format',
   };
 }
@@ -93,9 +121,11 @@ String canvasExportFormatLabel(
 String canvasInitialExportFormat(
   CanvasDocType type,
   String language,
-  String? initial,
-) {
-  final formats = canvasExportFormats(type, language);
+  String? initial, {
+  String contentType = '',
+}) {
+  final formats =
+      canvasExportFormats(type, language, contentType: contentType);
   final wanted = (initial ?? '').trim().toLowerCase();
   return formats.contains(wanted) ? wanted : formats.first;
 }
@@ -301,6 +331,7 @@ Future<({String name, Uint8List bytes, String mime})>
   required CanvasDocType type,
   required String language,
   required String format,
+  String contentType = '',
   Future<CanvasPdfFonts> Function()? fontsLoader,
   HtmlPdfPrinter? htmlPdfPrinter,
 }) async {
@@ -310,6 +341,7 @@ Future<({String name, Uint8List bytes, String mime})>
       text: text,
       type: type,
       language: language,
+      contentType: contentType,
     ),
     requestedFormat: format,
     fontsLoader: fontsLoader,
@@ -457,6 +489,7 @@ class _CanvasScreenState extends State<CanvasScreen> {
       _doc.type,
       _doc.language,
       widget.initialExportFormat ?? widget.generatedFile?.format,
+      contentType: _doc.contentType,
     );
     if (widget.generatedFile != null) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -474,7 +507,8 @@ class _CanvasScreenState extends State<CanvasScreen> {
   Future<void> _initFromGeneratedFile() async {
     final meta = widget.generatedFile;
     if (meta == null) return;
-    final formats = canvasExportFormats(_doc.type, _doc.language);
+    final formats = canvasExportFormats(_doc.type, _doc.language,
+          contentType: _doc.contentType);
     if (!formats.contains(meta.format)) return;
     final stale =
         meta.sourceHash != generatedFileSourceHash(_controller.text);
@@ -600,7 +634,9 @@ class _CanvasScreenState extends State<CanvasScreen> {
     // файл тем же движком, чтобы просмотр и подпись были про
     // выбранный формат, а не про исходник.
     if (mode == _CanvasMode.preview &&
-        (_exportFormat == 'pdf' || _exportFormat == 'txt') &&
+        (_exportFormat == 'pdf' ||
+            _exportFormat == 'txt' ||
+            _exportFormat == 'csv') &&
         (_converted == null ||
             _convertedHash !=
                 generatedFileSourceHash(_controller.text))) {
@@ -626,7 +662,8 @@ class _CanvasScreenState extends State<CanvasScreen> {
         _convertedHash == generatedFileSourceHash(_controller.text);
     if (!actual) {
       final isDefault = _exportFormat ==
-          canvasExportFormats(_doc.type, _doc.language).first;
+          canvasExportFormats(_doc.type, _doc.language,
+          contentType: _doc.contentType).first;
       final label = isDefault
           ? _typeLabel
           : canvasExportFormatLabel(
@@ -655,7 +692,8 @@ class _CanvasScreenState extends State<CanvasScreen> {
     final action = await showExportDropdownMenu(
       context,
       anchorKey: _exportAnchorKey,
-      formats: canvasExportFormats(_doc.type, _doc.language),
+      formats: canvasExportFormats(_doc.type, _doc.language,
+          contentType: _doc.contentType),
       selectedFormat: _exportFormat,
       labelFor: (format) =>
           canvasExportFormatLabel(format, _doc.type, _doc.language),
@@ -717,6 +755,7 @@ class _CanvasScreenState extends State<CanvasScreen> {
         type: _doc.type,
         language: _doc.language,
         id: _doc.id,
+        contentType: _doc.contentType,
       );
       final data = await PdfExportService.buildSnapshot(
         source: source,
@@ -1554,6 +1593,7 @@ class _CanvasScreenState extends State<CanvasScreen> {
       instruction: instruction,
       type: _doc.type,
       language: _doc.language,
+      contentType: _doc.contentType,
       title: _doc.title,
       documentText: baseText,
       fragment: singleBlock?.text ??
@@ -2048,7 +2088,8 @@ class _CanvasScreenState extends State<CanvasScreen> {
                                     // пересобирается сам, без
                                     // выхода и ручной пересборки.
                                     if (_exportFormat == 'pdf' ||
-                                        _exportFormat == 'txt') {
+                                        _exportFormat == 'txt' ||
+                                        _exportFormat == 'csv') {
                                       _changeExportFormat(
                                         _exportFormat,
                                         keepEdit:
@@ -2162,6 +2203,7 @@ class _CanvasScreenState extends State<CanvasScreen> {
       type: _doc.type,
       language: _doc.language,
       format: _exportFormat,
+      contentType: _doc.contentType,
       fontsLoader: _pdfFonts,
       htmlPdfPrinter: widget.htmlPdfPrinter,
     );

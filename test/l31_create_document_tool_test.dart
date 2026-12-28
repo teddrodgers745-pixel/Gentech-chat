@@ -11,6 +11,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:gentech_chat/core/models/active_model_capabilities.dart';
 import 'package:gentech_chat/features/canvas/canvas_document.dart';
+import 'package:gentech_chat/features/canvas/document_types.dart';
 import 'package:gentech_chat/features/composer/chat_tools.dart';
 import 'package:gentech_chat/models/chat_message.dart';
 import 'package:gentech_chat/widgets/inputs/text_chat_input.dart';
@@ -44,17 +45,24 @@ void main() {
     });
 
     test('скрипт: один документ, HTML без CDN, маркер уточнения', () {
+      // L60: скрипт собирается по типу и длине; дефолт инструмента —
+      // документ+обычно, HTML/код — свои скрипты типов.
       final instruction = _tool('create_document').instruction;
       expect(instruction, contains('один цельный готовый документ'));
       expect(instruction, contains('только его'));
       expect(instruction, contains('без вступлений'));
-      expect(instruction, contains('самодостаточный HTML'));
-      expect(instruction, contains('без внешних CDN'));
-      expect(instruction, contains('превью документа работает'));
-      expect(instruction, contains('без сети'));
-      expect(instruction, contains('один файл в блоке с указанием языка'));
+      expect(instruction, contains('800–1500 слов'));
       expect(instruction, contains('«УТОЧНЕНИЕ:»'));
       expect(instruction, contains('один главный вопрос'));
+      final html = buildDocumentInstruction(
+          DocumentContentType.html, DocumentLength.normal);
+      expect(html, contains('самодостаточный HTML'));
+      expect(html, contains('без CDN'));
+      expect(html, contains('JavaScript не пиши'));
+      final code = buildDocumentInstruction(
+          DocumentContentType.code, DocumentLength.normal);
+      expect(code, contains('один файл'));
+      expect(code, contains('указанием языка'));
     });
 
     testWidgets('шторка на маленьком экране: выбор, чип, placeholder',

@@ -15,6 +15,11 @@ class CanvasEditRequest {
 
   final CanvasDocType type;
   final String language;
+
+  /// L60: тип содержимого при создании ('' — обычный документ):
+  /// правка сохраняет структуру типа (слайды, таблица, статичный
+  /// HTML без скриптов).
+  final String contentType;
   final String title;
 
   /// Весь текущий текст документа (для правки целиком и контекста).
@@ -33,6 +38,7 @@ class CanvasEditRequest {
     required this.instruction,
     required this.type,
     required this.language,
+    this.contentType = '',
     required this.title,
     required this.documentText,
     this.fragment,
@@ -172,11 +178,22 @@ typedef CanvasEditRunner = Future<CanvasEditOutcome> Function(
 /// лишнее. Граница v1 честная: далёкий контекст документа модель
 /// при фрагментной правке не видит.
 List<Map<String, dynamic>> buildCanvasEditMessages(CanvasEditRequest req) {
-  final kind = switch (req.type) {
+  final kind = switch (req.contentType) {
+    'presentation' => 'презентацию слайдами (## Слайд N, тезисы списком, '
+        'заметки докладчика строкой «Заметка:»)',
+    'table' => 'таблицу данных (markdown-таблица, числа числами, '
+        'неизвестное пустой ячейкой, а не нулём)',
+    'html' => 'статичную HTML-страницу без JavaScript и внешних '
+        'ресурсов',
+    'code' => 'один файл кода',
+    'document' => 'текстовый документ (структура по назначению, '
+        'списки пунктами, таблицы с пустыми строками вокруг)',
+    _ => switch (req.type) {
     CanvasDocType.html => 'HTML-документ',
     CanvasDocType.code =>
       req.language.isEmpty ? 'код' : 'код на языке ${req.language}',
-    CanvasDocType.markdown => 'markdown-документ',
+      CanvasDocType.markdown => 'markdown-документ',
+    },
   };
   if (req.isMultiFragment) {
     final system = 'Ты редактируешь $kind «${req.title}» в Canvas. '

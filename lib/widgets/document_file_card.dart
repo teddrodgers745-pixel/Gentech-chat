@@ -69,7 +69,8 @@ Future<void> openGeneratedFileViewer(
   final unavailable = meta == null &&
           requested.isNotEmpty &&
           !isSupportedGeneratedFormat(
-              requested, candidate.type, candidate.language)
+              requested, candidate.type, candidate.language,
+              contentType: candidate.contentType)
       ? requested
       : null;
   await Navigator.of(context).push(

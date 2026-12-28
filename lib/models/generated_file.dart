@@ -126,6 +126,8 @@ String generatedFileFormatLabel(String format) {
       return 'XLSX';
     case 'pptx':
       return 'PPTX';
+    case 'csv':
+      return 'CSV';
     default:
       return format.trim().toUpperCase();
   }

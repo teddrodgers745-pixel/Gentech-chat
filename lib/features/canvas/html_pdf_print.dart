@@ -16,6 +16,7 @@
 import 'package:markdown/markdown.dart' as md;
 
 import 'canvas_document.dart' show stripFilePrepNote, stripModelFilePreamble;
+import 'document_types.dart' show normalizeDocumentMarkdown;
 
 String _escapeHtml(String s) => s
     .replaceAll('&', '&amp;')
@@ -219,7 +220,9 @@ String prepareHtmlForPdfPrint(String rawHtml) {
       'img, svg, table, pre { max-width: 100% !important; }'
       'table { border-collapse: collapse; }'
       'thead { display: table-header-group; }'
+      'table { break-inside: auto; }'
       'tr { break-inside: avoid; }'
+      'h1, h2, h3, h4 { break-after: avoid; }'
       'a { overflow-wrap: anywhere; }'
       '* { -webkit-print-color-adjust: exact !important;'
       ' print-color-adjust: exact !important; }'
@@ -326,12 +329,13 @@ pre { background: #f2ede4; padding: 8pt 10pt; margin: 0 0 10pt 0;
 pre code { background: transparent; padding: 0; font-size: 8.5pt; }
 table { border-collapse: collapse; width: 100%;
   margin: 0 0 12pt 0; font-size: 9.5pt; line-height: 1.4;
-  table-layout: auto; }
-table.wide-table { font-size: 9pt; line-height: 1.35; }
+  table-layout: auto; break-inside: auto; }
+table.wide-table { font-size: 9pt; line-height: 1.35;
+  table-layout: fixed; }
 thead { display: table-header-group; }
 th, td { border: 0.5pt solid #b8afa3; padding: 4pt 6pt;
   vertical-align: top; text-align: left;
-  overflow-wrap: anywhere; }
+  overflow-wrap: break-word; word-break: normal; }
 th { background: #e8ded2; font-weight: bold; }
 tr { break-inside: avoid; }
 hr { border: none; border-top: 0.7pt solid #b8afa3;
@@ -350,7 +354,7 @@ String markdownToPrintHtml({
   required String title,
   required String text,
 }) {
-  final clean = stripModelFilePreamble(text);
+  final clean = normalizeDocumentMarkdown(stripModelFilePreamble(text));
   // L47-аудит: markdown — тоже недоверенный вход. Ссылки
   // javascript:/file: и внешние картинки из него не должны
   // попадать в экспортируемый PDF; CSP второй рубеж.
@@ -381,4 +385,66 @@ String codeToPrintHtml({
       '<style>$_printCss</style></head><body>'
       '<pre><code>${_escapeHtml(text)}</code></pre>'
       '</body></html>';
+}
+
+
+/// L60: презентация слайдами текстом → печатный HTML, слайд на
+/// страницу. Слайды режутся по заголовкам ## (титульный # перед
+/// первым слайдом — свой слайд), заметки докладчика печатаются
+/// мелко под тезисами, а не теряются. Шаблонов типов слайдов нет:
+/// один спокойный вид, заголовок + тезисы списком.
+String presentationToPrintHtml({
+  required String title,
+  required String text,
+}) {
+  final clean = normalizeDocumentMarkdown(stripModelFilePreamble(text));
+  final lines = clean.split('\n');
+  final slides = <String>[];
+  var current = <String>[];
+  void flush() {
+    final slide = current.join('\n').trim();
+    if (slide.isNotEmpty) slides.add(slide);
+    current = <String>[];
+  }
+
+  for (final line in lines) {
+    if (RegExp(r'^##\s+\S').hasMatch(line.trim()) &&
+        current.any((l) => l.trim().isNotEmpty)) {
+      flush();
+    }
+    current.add(line);
+  }
+  flush();
+  if (slides.isEmpty) slides.add(clean);
+  final body = slides.map((slide) {
+    final html = sanitizeHtmlForPdfPrint(
+        _shortenLongLinkText(_markWideTables(md.markdownToHtml(
+      slide,
+      extensionSet: md.ExtensionSet.gitHubFlavored,
+      encodeHtml: true,
+    ))));
+    final withNotes = html.replaceAllMapped(
+      RegExp(r'<p>Заметка:\s*(.*?)</p>', dotAll: true),
+      (m) => '<p class="slide-note">Заметка: ${m.group(1)}</p>',
+    );
+    return '<section class="slide">$withNotes</section>';
+  }).join('\n');
+  const slideCss = '.slide { break-after: page; break-inside: avoid;'
+      ' padding-top: 18mm; }'
+      '.slide:last-child { break-after: auto; }'
+      '.slide h1 { font-size: 28pt; }'
+      '.slide h2 { font-size: 22pt; margin-top: 0; }'
+      '.slide li { font-size: 14pt; line-height: 1.45;'
+      ' margin-bottom: 8pt; }'
+      '.slide p { font-size: 13pt; }'
+      '.slide-note { font-size: 10pt !important; color: #6b655d;'
+      ' border-top: 0.5pt solid #b8afa3; padding-top: 6pt; }';
+  return '<!doctype html><html lang="ru"><head><meta charset="utf-8">'
+      '<meta http-equiv="Content-Security-Policy" content="'
+      "default-src 'none'; style-src 'unsafe-inline'; "
+      "img-src data: blob:; font-src data:; script-src 'none'; "
+      "connect-src 'none'; frame-src 'none'; base-uri 'none'"
+      '">'
+      '<title>${_escapeHtml(title)}</title>'
+      '<style>$_printCss$slideCss</style></head><body>$body</body></html>';
 }

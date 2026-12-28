@@ -73,6 +73,7 @@ import '../features/canvas/canvas_document.dart';
 import '../features/canvas/canvas_edit.dart';
 import '../features/canvas/canvas_screen.dart';
 import '../features/canvas/canvas_store.dart';
+import '../features/canvas/document_types.dart';
 import '../features/canvas/file_intent.dart';
 import '../features/canvas/generated_file_service.dart';
 import '../features/composer/adaptive_chat_input_bar.dart';
@@ -2459,11 +2460,39 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         (explicitTool?.id == 'create_document'
             ? detectRequestedFileFormat(txt, explicitOnly: true)
             : null);
-    var apiTxt = tool == null ? txt : tool.applyTo(txt);
+    // L60: тип содержимого и длина. Явный инструмент — запомненные
+    // чипы; обычный запрос файла («сделай пдф про…») — тип из
+    // запроса (по умолчанию документ) и длина «Обычно», без
+    // лишних нажатий. Тип отделён от формата сохранения.
+    final isDocumentTool = tool?.id == 'create_document';
+    final documentContentType = !isDocumentTool
+        ? ''
+        : explicitTool != null
+            ? (DocumentContentType.fromId(settings.documentContentType) ??
+                    DocumentContentType.document)
+                .id
+            : (fileIntent?.contentType ?? 'document');
+    final documentLength = !isDocumentTool
+        ? ''
+        : explicitTool != null
+            ? DocumentLength.fromId(settings.documentLength).id
+            : DocumentLength.normal.id;
+    var apiTxt = tool == null
+        ? txt
+        : isDocumentTool
+            ? '${buildDocumentInstruction(
+                DocumentContentType.fromId(documentContentType) ??
+                    DocumentContentType.document,
+                DocumentLength.fromId(documentLength),
+              )}\n\nЗадание пользователя: $txt'
+            : tool.applyTo(txt);
     if (requestedFileFormat != null && tool?.id == 'create_document') {
       // Модель пишет содержание, файл собирает приложение: никаких
-      // фейковых ссылок на скачивание и обещаний DOCX/XLSX.
-      apiTxt = '$apiTxt${fileIntentInstructionNote(requestedFileFormat)}';
+      // фейковых ссылок на скачивание и обещаний DOCX/XLSX/PPTX.
+      apiTxt = '$apiTxt${fileIntentInstructionNote(
+        requestedFileFormat,
+        contentType: documentContentType,
+      )}';
     }
     // L24-link-local-fetch: выжимка сначала читает страницу локально
     // с телефона (редиректы share.google провайдерский fetch не
@@ -2599,6 +2628,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     final requestContext = TextRequestContext(
       chatToolId: tool?.id ?? '',
       requestedFileFormat: requestedFileFormat ?? '',
+      documentContentType: documentContentType,
+      documentLength: documentLength,
       apiText: apiTxt,
       searchEnabled: searchEnabledAtSend,
       searchMode: searchModeAtSend,
@@ -2678,6 +2709,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       preliminaryUsage: preliminaryUsage,
       chatToolId: tool?.id ?? '',
       requestedFileFormat: requestedFileFormat ?? '',
+      documentContentType: documentContentType,
+      documentLength: documentLength,
       cfgSnapshot: cfg,
       capsSnapshot: caps,
       requestContext: requestContext,
@@ -2689,6 +2722,14 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     // карточки не дают (reply == null или маркер в тексте).
     if (reply != null && requestedFileFormat != null) {
       await _maybeGenerateRequestedFile(chat, reply, requestedFileFormat);
+    } else if (reply != null &&
+        explicitTool?.id == 'create_document' &&
+        documentContentType.isNotEmpty &&
+        documentContentType != 'document') {
+      // L60: тип-презентация/таблица/HTML/код сам по себе файловый:
+      // карточка в родном формате типа (PDF слайдами, CSV, HTML,
+      // расширение кода), даже если формат словами не назван.
+      await _maybeGenerateRequestedFile(chat, reply, 'file');
     }
     // «Создание документа»: готовый документ сам открывается в
     // Canvas по завершении именно этого запроса, даже короткий.
@@ -4141,23 +4182,38 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     if (txt.isEmpty) return null;
     var toolId = reply?.chatToolId.trim() ?? '';
     var format = reply?.requestedFileFormat.trim() ?? '';
+    var docType = reply?.documentContentType.trim() ?? '';
+    var docLength = reply?.documentLength.trim() ?? '';
     if (toolId.isEmpty && format.isEmpty) {
       final intent = detectFileIntent(txt);
       if (intent != null) {
         toolId = 'create_document';
         format = intent.format;
+        docType = intent.contentType;
+        docLength = DocumentLength.normal.id;
       }
     }
     final tool = _chatToolById(toolId);
-    var apiText = tool == null ? txt : tool.applyTo(txt);
+    var apiText = tool == null
+        ? txt
+        : toolId == 'create_document'
+            ? '${buildDocumentInstruction(
+                DocumentContentType.fromId(docType) ??
+                    DocumentContentType.document,
+                DocumentLength.fromId(docLength),
+              )}\n\nЗадание пользователя: $txt'
+            : tool.applyTo(txt);
     if (format.isNotEmpty && toolId == 'create_document') {
-      apiText = '$apiText${fileIntentInstructionNote(format)}';
+      apiText = '$apiText${fileIntentInstructionNote(format,
+          contentType: docType)}';
     }
     final cfg = effectiveConfig();
     final caps = _activeModel.current;
     return TextRequestContext(
       chatToolId: toolId,
       requestedFileFormat: format,
+      documentContentType: docType,
+      documentLength: docLength,
       apiText: apiText,
       searchEnabled: chatSearch.enabled,
       searchMode: settings.searchMode,
@@ -4194,6 +4250,10 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         reply,
         ctx.requestedFileFormat,
       );
+    } else if (ctx.chatToolId == 'create_document' &&
+        ctx.documentContentType.isNotEmpty &&
+        ctx.documentContentType != 'document') {
+      await _maybeGenerateRequestedFile(chat, reply, 'file');
     }
     final tool = _chatToolById(ctx.chatToolId);
     if (shouldAutoOpenCanvas(
@@ -4271,6 +4331,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       preliminaryUsage: context.preliminaryUsage,
       chatToolId: context.chatToolId,
       requestedFileFormat: context.requestedFileFormat,
+      documentContentType: context.documentContentType,
+      documentLength: context.documentLength,
       cfgSnapshot: cfg,
       capsSnapshot: caps,
       existingReply: existingReply,
@@ -4722,6 +4784,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     Map<String, dynamic>? preliminaryUsage,
     String chatToolId = '',
     String requestedFileFormat = '',
+    String documentContentType = '',
+    String documentLength = '',
     EffectiveConfig? cfgSnapshot,
     ActiveModelCapabilities? capsSnapshot,
     // L42: продолжение прерванного ответа дописывает то же
@@ -4736,6 +4800,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
           role: 'assistant',
           chatToolId: chatToolId,
           requestedFileFormat: requestedFileFormat,
+          documentContentType: documentContentType,
+          documentLength: documentLength,
           // L41: маркер живого стрима; снимается при завершении.
           errorCode: 'streaming',
         );
@@ -4743,6 +4809,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       reply
         ..chatToolId = chatToolId
         ..requestedFileFormat = requestedFileFormat
+        ..documentContentType = documentContentType
+        ..documentLength = documentLength
         ..errorCode = 'streaming'
         ..errorText = '';
       if (!chat.messages.contains(reply)) chat.messages.add(reply);
@@ -5436,10 +5504,12 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         isCanvasClarification(reply.content)) {
       return;
     }
-    final candidate = canvasCandidateFor(reply.content, force: true);
+    final candidate = canvasCandidateFor(reply.content,
+        force: true, contentType: reply.documentContentType);
     if (candidate == null) return;
     if (!isSupportedGeneratedFormat(
-        requestedFormat, candidate.type, candidate.language)) {
+        requestedFormat, candidate.type, candidate.language,
+        contentType: candidate.contentType)) {
       return;
     }
     try {
@@ -5475,6 +5545,14 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     bool rebuild = false,
   }) async {
     if (isCanvasClarification(message.content)) return;
+    // L60: оборванная генерация в файл не оформляется и платного
+    // повтора не запускает: сначала «Продолжить» в чате.
+    if (message.errorCode.trim() == 'interrupted' ||
+        message.errorCode.trim() == 'streaming') {
+      _snack('Ответ не закончен. Сначала продолжите его в чате, '
+          'потом файл соберётся из готового документа.');
+      return;
+    }
     CanvasDocument? doc;
     try {
       doc = await CanvasStore()
@@ -5485,6 +5563,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     final candidate = canvasCandidateFor(
       message.content,
       force: message.chatToolId == 'create_document',
+      contentType: message.documentContentType,
     );
     final source =
         resolveGeneratedFileSource(document: doc, candidate: candidate);
@@ -5492,7 +5571,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       _snack('Из этого ответа документ не собирается.');
       return;
     }
-    if (!isSupportedGeneratedFormat(format, source.type, source.language)) {
+    if (!isSupportedGeneratedFormat(format, source.type, source.language,
+        contentType: source.contentType)) {
       _snack('Формат ${format.toUpperCase()} из этого документа '
           'пока не собирается.');
       return;
@@ -5528,8 +5608,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     // документа в Canvas не открывается никогда.
     final toolDocument = message.chatToolId == 'create_document';
     if (toolDocument && isCanvasClarification(message.content)) return;
-    final candidate =
-        canvasCandidateFor(message.content, force: toolDocument);
+    final candidate = canvasCandidateFor(message.content,
+        force: toolDocument,
+        contentType: message.documentContentType);
     if (candidate == null) return;
     final canvasStore = CanvasStore();
     final doc = await canvasStore.openOrCreate(

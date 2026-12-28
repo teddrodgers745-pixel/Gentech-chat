@@ -249,7 +249,9 @@ class MessageView extends StatelessWidget {
           final canvasCandidate = message.content.trim().isEmpty ||
                   (toolDocument && isCanvasClarification(message.content))
               ? null
-              : canvasCandidateFor(message.content, force: toolDocument);
+              : canvasCandidateFor(message.content,
+                      force: toolDocument,
+                      contentType: message.documentContentType);
           final showUnavailableFormat = !liveStreaming &&
               message.generatedFile == null &&
               message.requestedFileFormat.isNotEmpty &&
@@ -258,6 +260,7 @@ class MessageView extends StatelessWidget {
                 message.requestedFileFormat,
                 canvasCandidate.type,
                 canvasCandidate.language,
+                contentType: canvasCandidate.contentType,
               );
 
           // L35-compact-document (живой тест Tedd 2026-12-25):
@@ -423,6 +426,7 @@ class MessageView extends StatelessWidget {
                               context,
                               type: canvasCandidate.type,
                               language: canvasCandidate.language,
+                              contentType: canvasCandidate.contentType,
                             );
                             if (format != null) {
                               await onMakeFile!(format);

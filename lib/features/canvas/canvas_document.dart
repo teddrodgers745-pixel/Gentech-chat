@@ -8,6 +8,8 @@
 /// по офсетам с проверкой совпадения. Всё покрывается юнит-тестами
 /// без виджетов и без живой модели.
 
+import 'document_types.dart';
+
 enum CanvasDocType { markdown, code, html }
 
 /// Пороги входа в Canvas: короткие ответы не тащим в документ.
@@ -36,11 +38,18 @@ class CanvasCandidate {
 
   final String title;
 
+  /// L60: тип содержимого при создании ('document', 'html',
+  /// 'presentation', 'table', 'code'; '' — обычный ответ без
+  /// выбранного типа). Тип задаёт структуру и честные форматы
+  /// сохранения, формат потом меняется в Canvas/просмотрщике.
+  final String contentType;
+
   const CanvasCandidate({
     required this.type,
     required this.language,
     required this.text,
     required this.title,
+    this.contentType = '',
   });
 }
 
@@ -454,9 +463,32 @@ String stripModelFilePreamble(String content) {
 /// - один кодовый блок, занимающий почти весь ответ, — код/HTML;
 /// - сырой HTML-документ — HTML;
 /// - длинный текст от [kCanvasMinChars] — markdown целиком.
-CanvasCandidate? canvasCandidateFor(String content, {bool force = false}) {
+CanvasCandidate? canvasCandidateFor(
+  String content, {
+  bool force = false,
+  String contentType = '',
+}) {
   final raw = content.trim();
   if (raw.isEmpty) return null;
+  final typed = DocumentContentType.fromId(contentType);
+  final typedId = typed?.id ?? '';
+
+  // L60: markdown-документ нормализуется при рождении (таблицы,
+  // списки пунктами, источники без голых доменов), статичный HTML
+  // типа «HTML» — без скриптов: интерактив этим типом не обещан и
+  // в документе не остаётся. Код не трогаем.
+  String cleanText(CanvasDocType type, String value) => switch (type) {
+        CanvasDocType.markdown =>
+          normalizeDocumentMarkdown(stripModelFilePreamble(value)),
+        CanvasDocType.html => typed == DocumentContentType.html
+            ? stripFilePrepNote(value).replaceAll(
+                RegExp(r'<script\b[^>]*>.*?</script\s*>',
+                    caseSensitive: false, dotAll: true),
+                '',
+              )
+            : stripFilePrepNote(value),
+        CanvasDocType.code => value,
+      };
 
   // Разбор ограждённых блоков построчно (тот же приём, что
   // splitFileBlocks в file_card, но здесь нужен и обычный код).
@@ -527,37 +559,67 @@ CanvasCandidate? canvasCandidateFor(String content, {bool force = false}) {
       // L59-1: документ в ограждении чистится так же, как обычный
       // markdown: преамбула и примечание о подготовке файла внутрь
       // документа, карточки и PDF не попадают. Код не трогаем.
-      final text = switch (type) {
-        CanvasDocType.markdown => stripModelFilePreamble(b.code),
-        CanvasDocType.html => stripFilePrepNote(b.code),
-        CanvasDocType.code => b.code,
+      // L60: выбранный тип направляет интерпретацию: презентация/
+      // таблица/документ в ограждении markdown — markdown, код без
+      // языка в блоке — код. Явный HTML/код модели не перебиваем:
+      // форматы потом честно пересекутся с фактическим типом.
+      final effectiveType = switch (typed) {
+        DocumentContentType.document ||
+        DocumentContentType.presentation ||
+        DocumentContentType.table =>
+          type == CanvasDocType.code && b.lang.isEmpty
+              ? CanvasDocType.markdown
+              : type,
+        DocumentContentType.code =>
+          type == CanvasDocType.markdown ? CanvasDocType.code : type,
+        _ => type,
       };
+      final effectiveLanguage = effectiveType == CanvasDocType.markdown
+          ? ''
+          : language;
+      final text = cleanText(effectiveType, b.code);
       return CanvasCandidate(
-        type: type,
-        language: language,
+        type: effectiveType,
+        language: effectiveLanguage,
         text: text,
-        title: canvasTitleFor(type, language, text, fileName: b.name),
+        title: canvasTitleFor(effectiveType, effectiveLanguage, text,
+            fileName: b.name),
+        contentType: typedId,
       );
     }
   }
 
-  if (_looksLikeHtml(raw)) {
-    final text = stripFilePrepNote(raw);
+  if (_looksLikeHtml(raw) &&
+      typed != DocumentContentType.code) {
+    final text = cleanText(CanvasDocType.html, raw);
     return CanvasCandidate(
       type: CanvasDocType.html,
       language: 'html',
       text: text,
       title: canvasTitleFor(CanvasDocType.html, 'html', text),
+      contentType: typedId,
     );
   }
 
-  if (force || raw.length >= kCanvasMinChars) {
-    final text = stripModelFilePreamble(raw);
+  if (force || typed != null || raw.length >= kCanvasMinChars) {
+    // L60: тип «Код» без ограждения — весь ответ кодом, а не
+    // markdown: расширение/TXT/PDF потом честные для кода.
+    if (typed == DocumentContentType.code) {
+      return CanvasCandidate(
+        type: CanvasDocType.code,
+        language: '',
+        text: raw,
+        title: canvasTitleFor(CanvasDocType.code, '', raw),
+        contentType: typedId,
+      );
+    }
+    final text = cleanText(CanvasDocType.markdown, raw);
     return CanvasCandidate(
       type: CanvasDocType.markdown,
       language: '',
       text: text,
       title: canvasTitleFor(CanvasDocType.markdown, '', text),
+      contentType: typedId,
     );
   }
   return null;
@@ -734,6 +796,11 @@ class CanvasDocument {
   final CanvasDocType type;
   final String language;
 
+  /// L60: тип содержимого при создании ('' — старый/обычный
+  /// документ). Переживает перезапуск и задаёт честные форматы
+  /// экспорта в Canvas; сам формат меняется свободно внутри них.
+  String contentType;
+
   /// Исходный ответ был длиннее [kCanvasMaxChars] и обрезан при
   /// открытии. Показывается честно в интерфейсе.
   final bool truncated;
@@ -749,6 +816,7 @@ class CanvasDocument {
     required this.language,
     required this.versions,
     this.truncated = false,
+    this.contentType = '',
   });
 
   String get text => versions.isEmpty ? '' : versions.last.text;
@@ -779,6 +847,7 @@ class CanvasDocument {
       type: candidate.type,
       language: candidate.language,
       truncated: truncated,
+      contentType: candidate.contentType,
       versions: <CanvasVersion>[
         CanvasVersion(
           text: text,
@@ -796,6 +865,7 @@ class CanvasDocument {
         'title': title,
         'type': type.name,
         'language': language,
+        if (contentType.isNotEmpty) 'contentType': contentType,
         'truncated': truncated,
         'versions': versions.map((v) => v.toJson()).toList(),
       };
@@ -812,6 +882,7 @@ class CanvasDocument {
         orElse: () => CanvasDocType.markdown,
       ),
       language: (j['language'] as String?) ?? '',
+      contentType: (j['contentType'] as String?) ?? '',
       truncated: (j['truncated'] as bool?) ?? false,
       versions: rawVersions
           .whereType<Map>()

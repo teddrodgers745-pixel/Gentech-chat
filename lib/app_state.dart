@@ -632,6 +632,12 @@ class AppSettings extends ChangeNotifier {
   /// запросов (чат + медиа).
   String providerSort = 'price';
 
+  /// L60: запомненные тип содержимого и длина «Создания документа»
+  /// (чипы под плюсиком, как медиа-пресеты). Тип отделён от формата
+  /// сохранения, длина — словами/тезисами, а не страницами.
+  String documentContentType = 'document';
+  String documentLength = 'normal';
+
   /// Режим для профи (Advanced): полные настройки вместо быстрой настройки.
   bool advancedMode = true;
 
@@ -753,6 +759,19 @@ class AppSettings extends ChangeNotifier {
         const <String>{'price', 'latency', 'throughput'}.contains(rawSort)
             ? rawSort
             : 'price';
+    final rawDocType =
+        (p.getString('documentContentType') ?? 'document').trim();
+    documentContentType = const <String>{
+      'document', 'html', 'presentation', 'table', 'code',
+    }.contains(rawDocType)
+        ? rawDocType
+        : 'document';
+    final rawDocLength =
+        (p.getString('documentLength') ?? 'normal').trim();
+    documentLength = const <String>{'brief', 'normal', 'detailed'}
+            .contains(rawDocLength)
+        ? rawDocLength
+        : 'normal';
     advancedMode = p.getBool('advancedMode') ?? true;
     mcpEnabled = p.getBool('mcpEnabled') ?? true;
   }
@@ -819,6 +838,8 @@ class AppSettings extends ChangeNotifier {
     await p.setString(
         'learnedReasoningLevels', jsonEncode(learnedReasoningLevels));
     await p.setString('providerSort', providerSort);
+    await p.setString('documentContentType', documentContentType);
+    await p.setString('documentLength', documentLength);
     await p.setBool('advancedMode', advancedMode);
     await p.setBool('mcpEnabled', mcpEnabled);
   }
@@ -894,6 +915,32 @@ class AppSettings extends ChangeNotifier {
 
   void setAutoTts(bool v) {
     autoTts = v;
+    _persist();
+    notifyListeners();
+  }
+
+  /// L60: выбор чипов «Создания документа» запоминается для
+  /// следующего раза; незнакомые значения не сохраняются.
+  void setDocumentContentType(String v) {
+    final id = v.trim().toLowerCase();
+    if (!const <String>{
+      'document', 'html', 'presentation', 'table', 'code',
+    }.contains(id)) {
+      return;
+    }
+    if (documentContentType == id) return;
+    documentContentType = id;
+    _persist();
+    notifyListeners();
+  }
+
+  void setDocumentLength(String v) {
+    final id = v.trim().toLowerCase();
+    if (!const <String>{'brief', 'normal', 'detailed'}.contains(id)) {
+      return;
+    }
+    if (documentLength == id) return;
+    documentLength = id;
     _persist();
     notifyListeners();
   }

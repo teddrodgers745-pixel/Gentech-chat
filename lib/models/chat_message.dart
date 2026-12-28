@@ -123,6 +123,17 @@ class ChatMessage {
   /// предложение доступных форматов.
   String requestedFileFormat;
 
+  /// L60: тип содержимого документа при создании ('document',
+  /// 'html', 'presentation', 'table', 'code'; '' — обычный ответ).
+  /// Тип отделён от формата сохранения: форматы потом честно
+  /// предлагаются по типу в Canvas/просмотрщике.
+  String documentContentType;
+
+  /// L60: длина при создании ('brief', 'normal', 'detailed';
+  /// '' — не задавалась). Нужна продолжению/повтору того же
+  /// запроса, объём при этом словами, а не страницами.
+  String documentLength;
+
   /// Готовый файл, собранный приложением из документа этого ответа
   /// (карточка в чате). Байты — в приватной папке приложения, здесь
   /// метаданные и хэш исходника для проверки устаревания.
@@ -154,6 +165,8 @@ class ChatMessage {
     this.toolStatus = toolStatusDone,
     this.chatToolId = '',
     this.requestedFileFormat = '',
+    this.documentContentType = '',
+    this.documentLength = '',
     this.generatedFile,
     this.errorCode = '',
     this.errorText = '',
@@ -177,6 +190,9 @@ class ChatMessage {
         if (chatToolId.isNotEmpty) 'chatToolId': chatToolId,
         if (requestedFileFormat.isNotEmpty)
           'requestedFileFormat': requestedFileFormat,
+        if (documentContentType.isNotEmpty)
+          'documentContentType': documentContentType,
+        if (documentLength.isNotEmpty) 'documentLength': documentLength,
         if (generatedFile != null) 'generatedFile': generatedFile!.toJson(),
         'errorCode': errorCode,
         'errorText': errorText,
@@ -200,6 +216,9 @@ class ChatMessage {
         toolStatus: (j['toolStatus'] as String?) ?? toolStatusDone,
         chatToolId: (j['chatToolId'] as String?) ?? '',
         requestedFileFormat: (j['requestedFileFormat'] as String?) ?? '',
+        documentContentType:
+            (j['documentContentType'] as String?) ?? '',
+        documentLength: (j['documentLength'] as String?) ?? '',
         generatedFile: GeneratedFileMeta.fromJson(j['generatedFile']),
         errorCode: (j['errorCode'] as String?) ?? '',
         errorText: (j['errorText'] as String?) ?? '',
