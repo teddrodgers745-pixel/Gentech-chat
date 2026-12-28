@@ -46,7 +46,7 @@ import 'pdf_link_annotations.dart'
     show
         PdfLinkAnnotation,
         PdfTextLine,
-        loadPdfLinkAnnotations,
+        loadPdfLinksAndLines,
         matchPdfLineToBlock,
         pdfLineAtPoint,
         pdfTextLinesFromInspect;
