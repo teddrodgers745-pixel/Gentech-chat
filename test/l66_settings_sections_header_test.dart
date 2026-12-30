@@ -166,9 +166,14 @@ void main() {
       (tester) async {
     await pumpSettings(tester);
     await openSection(tester, 'expenses');
-    await tester.tap(find.text('Расходы и бюджеты').last);
+    final entry = find.byKey(
+      const ValueKey<String>('settings_expenses_entry'),
+    );
+    await tester.ensureVisible(entry);
     await tester.pump();
-    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(entry);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
     expect(find.byType(ExpensesScreen), findsOneWidget);
   });
 
@@ -322,10 +327,16 @@ void main() {
     await tester.pump();
 
     expect(
-      find.text('Очень Длинное Человеческое Имя Модели Для Шапки Чата'),
+      find.textContaining(
+        'Очень Длинное Человеческое Имя Модели Для Шапки Чата',
+        findRichText: true,
+      ),
       findsOneWidget,
     );
-    expect(find.text('Polza'), findsOneWidget);
+    expect(
+      find.textContaining('Polza', findRichText: true),
+      findsOneWidget,
+    );
     expect(find.textContaining('very-long-model-id'), findsNothing,
         reason: 'технический id в шапке не показывается');
     final nameText = tester.widget<Text>(

@@ -622,6 +622,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             onChanged: (v) => settings.setShowCost(v),
           ),
           ListTile(
+            key: const ValueKey<String>('settings_expenses_entry'),
             contentPadding: EdgeInsets.zero,
             leading: const Icon(Icons.receipt_long_outlined),
             title: const Text('Расходы и бюджеты'),

@@ -127,10 +127,25 @@ class ModelHeaderPill extends StatelessWidget {
               children: [
                 Icon(Icons.auto_awesome, size: 14, color: p.accent),
                 const SizedBox(width: 5),
+                // L66-heal1 (#1103): имя и провайдер — один rich-текст
+                // в одном Flexible: два Flexible с разделителем
+                // переполняли шапку на 320px на 9.5px. Ellipsis режет
+                // строку целиком, провайдер приглушён спаном.
                 Flexible(
-                  flex: 3,
-                  child: Text(
-                    label.name,
+                  child: Text.rich(
+                    TextSpan(
+                      children: [
+                        TextSpan(text: label.name),
+                        if (label.provider.isNotEmpty)
+                          TextSpan(
+                            text: ' \u00b7 ${label.provider}',
+                            style: TextStyle(
+                              fontWeight: FontWeight.w500,
+                              color: p.muted,
+                            ),
+                          ),
+                      ],
+                    ),
                     key: const ValueKey<String>('model_header_name'),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
@@ -144,32 +159,6 @@ class ModelHeaderPill extends StatelessWidget {
                     ),
                   ),
                 ),
-                if (label.provider.isNotEmpty) ...[
-                  Text(
-                    ' · ',
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      height: 1.2,
-                      color: p.muted,
-                    ),
-                  ),
-                  Flexible(
-                    flex: 2,
-                    child: Text(
-                      label.provider,
-                      key: const ValueKey<String>('model_header_provider'),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      softWrap: false,
-                      style: TextStyle(
-                        fontSize: 12.5,
-                        height: 1.2,
-                        fontWeight: FontWeight.w500,
-                        color: p.muted,
-                      ),
-                    ),
-                  ),
-                ],
                 const SizedBox(width: 4),
                 Icon(Icons.expand_more, size: 15, color: p.accent),
               ],
