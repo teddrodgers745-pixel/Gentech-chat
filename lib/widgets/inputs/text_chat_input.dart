@@ -119,8 +119,12 @@ class _TextChatInputState extends State<TextChatInput> {
       _reasoningLevelColors[id.trim().toLowerCase()] ??
       _reasoningLevelColors['medium']!;
 
-  static const Color _searchFill = Color(0xFF3B82F6);
-  static const Color _searchTextOn = Color(0xFFF3F7FF);
+  // L66-composer: поиск больше не синий — тёплый графит/медь в стиле
+  // приложения и капсулы размышлений (тёмная заливка + тёплый текст).
+  // Включён: тёмно-медная заливка, светло-медный текст; настроен, но
+  // выключен в чате: медный акцент палитры на прозрачной заливке.
+  static const Color _searchFillOn = Color(0xFF4A3220);
+  static const Color _searchTextOn = Color(0xFFF2C894);
 
   TextEditingController get _effectiveController =>
       widget.controller ?? (_internalController ??= TextEditingController());
@@ -247,7 +251,7 @@ class _TextChatInputState extends State<TextChatInput> {
   ///  - off — капсула серая, поиск НЕ включается: SnackBar с подсказкой
   ///    и кнопкой «Настроить» (переход в экран настроек);
   ///  - любой другой режим — переключение локального флага текущего
-  ///    чата (ярко-синяя капсула <-> бледно-синяя).
+  ///    чата (тёплая медная капсула <-> бледно-медная).
   void _handleToggleSearch() {
     HapticFeedback.lightImpact();
     final nativeSupported = widget.capabilities.supportsNativeSearch;
@@ -284,10 +288,15 @@ class _TextChatInputState extends State<TextChatInput> {
     widget.onToggleSearch?.call();
   }
 
-  /// Переход в настройки (секция «Поиск» находится на экране настроек).
+  /// Переход в настройки: сразу раздел «Инструменты и MCP», где живёт
+  /// секция «Поиск» (L66-settings-sections).
   void _openSearchSettings() {
     Navigator.of(context).push(
-      MaterialPageRoute<void>(builder: (_) => const SettingsScreen()),
+      MaterialPageRoute<void>(
+        builder: (_) => const SettingsScreen(
+          initialSection: SettingsSection.tools,
+        ),
+      ),
     );
   }
 
@@ -426,10 +435,15 @@ class _TextChatInputState extends State<TextChatInput> {
       constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
       style: IconButton.styleFrom(
         tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        // L66-composer: плюс и скрепка — мягкий медный круг, как
+        // отправка, только приглушённо; геометрия ряда прежняя.
+        backgroundColor: p.accent.withValues(alpha: 0.12),
+        foregroundColor: p.accent,
+        shape: const CircleBorder(),
       ),
       visualDensity: VisualDensity.compact,
       iconSize: 24,
-      icon: Icon(Icons.add_rounded, size: 24, color: p.muted),
+      icon: const Icon(Icons.add_rounded, size: 24),
       onPressed: widget.streaming ? null : _showToolsSheet,
     );
   }
@@ -930,10 +944,13 @@ class _TextChatInputState extends State<TextChatInput> {
       constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
       style: IconButton.styleFrom(
         tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        backgroundColor: p.accent.withValues(alpha: 0.12),
+        foregroundColor: p.accent,
+        shape: const CircleBorder(),
       ),
       visualDensity: VisualDensity.compact,
       iconSize: 24,
-      icon: Icon(Icons.attach_file, size: 24, color: p.muted),
+      icon: const Icon(Icons.attach_file, size: 24),
       onPressed: widget.streaming ? null : widget.onAttach,
     );
   }
@@ -1116,21 +1133,23 @@ class _TextChatInputState extends State<TextChatInput> {
     final Color content;
     final Color borderColor;
     if (!available) {
-      // Состояние 1: SearchMode.off — серая неактивная капсула.
+      // Состояние 1: SearchMode.off — приглушённая неактивная капсула.
       fill = const Color(0xFF3A3733).withValues(alpha: 0.25);
-      content = Colors.grey;
+      content = p.muted;
       borderColor = p.border;
     } else if (configuredMode == SearchMode.native ||
         (nativeSupported && on)) {
-      // Состояние 2: режим native либо поиск включён в чате — синяя активная.
-      fill = _searchFill;
+      // Состояние 2: режим native либо поиск включён в чате — тёплая
+      // медная активная капсула (L66: не синяя).
+      fill = _searchFillOn;
       content = _searchTextOn;
-      borderColor = _searchFill;
+      borderColor = _searchTextOn.withValues(alpha: 0.35);
     } else {
-      // Состояние 3: режим настроен, но временно отключён для чата.
-      fill = _searchFill.withValues(alpha: 0.14);
-      content = _searchFill;
-      borderColor = _searchFill.withValues(alpha: 0.45);
+      // Состояние 3: режим настроен, но временно отключён для чата —
+      // медный акцент палитры.
+      fill = p.accent.withValues(alpha: 0.14);
+      content = p.accent;
+      borderColor = p.accent.withValues(alpha: 0.45);
     }
     return InkWell(
       borderRadius: BorderRadius.circular(_radius),

@@ -340,6 +340,13 @@ void main() {
     await tester.pumpWidget(const MaterialApp(home: SettingsScreen()));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 50));
+    // L66-settings-sections: карточки подключений — в разделе
+    // «Подключения» хаба настроек.
+    await tester.tap(
+      find.byKey(const ValueKey<String>('settings_section_connections')),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
 
     for (final entry in const <String, String>{
       'polza_auth_card': 'Polza AI',

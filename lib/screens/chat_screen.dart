@@ -83,6 +83,7 @@ import '../features/chat/continuation_context.dart';
 import '../features/composer/chat_tools.dart';
 import '../widgets/attachment_strip.dart';
 import '../widgets/message_view.dart';
+import '../widgets/model_header_pill.dart';
 import '../widgets/theme_toggle_action.dart';
 import 'history_drawer.dart';
 import 'live_screen.dart';
@@ -6006,10 +6007,6 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       builder: (context, _) {
         final chat = store.current;
         final p = settings.palette;
-        final cfg = effectiveConfig();
-        final activeModel = cfg.model
-            .trim()
-            .replaceFirst(RegExp(r'^models/', caseSensitive: false), '');
         return Scaffold(
           appBar: AppBar(
             toolbarHeight: 76,
@@ -6041,50 +6038,10 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                   ),
                 ),
                 const SizedBox(height: 3),
-                InkWell(
-                  borderRadius: BorderRadius.circular(20),
-                  onTap: _openQuickAccess,
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 4,
-                    ),
-                    decoration: BoxDecoration(
-                      color: p.accent.withValues(alpha: 0.12),
-                      borderRadius: BorderRadius.circular(20),
-                      border:
-                          Border.all(color: p.accent.withValues(alpha: 0.4)),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(Icons.speed, size: 15, color: p.accent),
-                        const SizedBox(width: 5),
-                        Flexible(
-                          child: Text(
-                            activeModel.isEmpty
-                                ? 'Быстрый доступ'
-                                : activeModel,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            softWrap: false,
-                            style: fontStyle(
-                              activeModel.isEmpty
-                                  ? settings.bodyFont
-                                  : settings.codeFont,
-                              size: 12,
-                              height: 1.2,
-                              weight: FontWeight.w600,
-                              color: p.accent,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 4),
-                        Icon(Icons.expand_more, size: 15, color: p.accent),
-                      ],
-                    ),
-                  ),
-                ),
+                // L66-header: человеческое имя модели из каталога
+                // (#1094) и короткий провайдер вместо технического
+                // id; тап — быстрый выбор, как раньше.
+                ModelHeaderPill(onTap: _openQuickAccess),
               ],
             ),
             actions: [

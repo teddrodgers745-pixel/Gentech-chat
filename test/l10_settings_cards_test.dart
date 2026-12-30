@@ -95,6 +95,26 @@ void main() {
     await tester.pump(const Duration(milliseconds: 50));
   }
 
+  /// L66-settings-sections: открыть раздел хаба по ключу карточки.
+  Future<void> openSection(WidgetTester tester, String name) async {
+    final card = find.byKey(ValueKey<String>('settings_section_$name'));
+    await tester.scrollUntilVisible(
+      card,
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(card);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+  }
+
+  /// Вернуться из раздела на хаб кнопкой назад в шапке.
+  Future<void> backToHub(WidgetTester tester) async {
+    await tester.tap(find.byIcon(Icons.arrow_back));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+  }
+
   /// Прокрутка списка настроек до самого низа (ленивый ListView).
   Future<void> scrollToBottom(WidgetTester tester) async {
     final list = find.byType(ListView);
@@ -128,14 +148,25 @@ void main() {
   }
 
   /// Проверки карточек в конкретной палитре; возвращает оттенок карточки.
+  /// L66: каждая настройка проверяется в своём разделе хаба, в конце —
+  /// возврат на хаб.
   Future<Color> checkCards(WidgetTester tester, String themeName) async {
+    await openSection(tester, 'voice');
     expect(find.byType(SettingsSectionCard), findsWidgets,
         reason: 'разделы настроек должны быть карточками ($themeName)');
-
     await expectInSectionCard(tester, 'Автоозвучка ответов', themeName);
+    await backToHub(tester);
+
+    await openSection(tester, 'expenses');
     await expectInSectionCard(
         tester, 'Показывать стоимость ответов', themeName);
+    await backToHub(tester);
+
+    await openSection(tester, 'models');
     await expectInSectionCard(tester, 'Создать пресет', themeName);
+    await backToHub(tester);
+
+    await openSection(tester, 'appearance');
     await expectInSectionCard(tester, 'Шрифт текста', themeName);
 
     final anyCard = tester.firstWidget<SettingsSectionCard>(
@@ -150,6 +181,7 @@ void main() {
         reason: 'основной текст читаем на карточке ($themeName)');
     expect(contrastRatio(pal.card, pal.muted), greaterThan(3.0),
         reason: 'вторичный текст читаем на карточке ($themeName)');
+    await backToHub(tester);
     return pal.card;
   }
 
@@ -202,10 +234,13 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 50));
 
-    // L10-settings-cards-heal2: ленивый ListView строит только детей в
-    // окне + cacheExtent (250px) — на дне списка карточек в дереве нет
-    // (см. шапку, п.2). Карточку раздела проверяем у явно прокрученного
-    // раздела «ОЗВУЧКА», целиком лежащего внутри карточки.
+    // L66: хаб разделов на узком экране строится без overflow, затем
+    // карточка раздела проверяется в разделе «Озвучка».
+    expect(
+      find.byKey(const ValueKey<String>('settings_section_connections')),
+      findsOneWidget,
+    );
+    await openSection(tester, 'voice');
     await scrollToText(tester, 'Автоозвучка ответов');
     expect(
       find.ancestor(
@@ -216,8 +251,10 @@ void main() {
       reason: 'карточки разделов продолжают строиться на узком экране',
     );
 
-    // Прокрутить все разделы: любое RenderFlex-overflow в любом месте
-    // упадёт исключением и завалит тест.
+    await backToHub(tester);
+    await openSection(tester, 'appearance');
+    // Прокрутить раздел до низа: любое RenderFlex-overflow упадёт
+    // исключением и завалит тест.
     await scrollToBottom(tester);
 
     // Нижние элементы доступны прокруткой.
@@ -231,6 +268,7 @@ void main() {
   testWidgets('L10-CARDS-T-KEEP: переключатель сохраняется после '
       'переоткрытия экрана', (tester) async {
     await pumpSettings(tester);
+    await openSection(tester, 'voice');
 
     await scrollToText(tester, 'Автоозвучка ответов');
     final tile = find.ancestor(
@@ -252,6 +290,7 @@ void main() {
     await tester.pumpWidget(const MaterialApp(home: SettingsScreen()));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 50));
+    await openSection(tester, 'voice');
 
     final tileRe = find.ancestor(
       of: find.text('Автоозвучка ответов'),
