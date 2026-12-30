@@ -36,11 +36,14 @@ import 'reasoning_levels.dart';
 ///    AudioVoiceCapabilities через каталог → модель → композер →
 ///    GenerationRequest → исполнитель. Значения голосов не выдумываются:
 ///    только то, что сообщил каталог;
-///  - цены за миллион токенов (prompt_per_million,
-///    completion_per_million ...) либо объект pricing. Валюта каталога
-///    RouterAI — рубли (поля currency нет, дефолт 'RUB'); масштабирование
-///    цены за один токен x1 000 000 — только при единице 'token' из
-///    pricing_units (либо когда pricing_units не задан);
+///  - цены по контракту RouterAI (docs llms-full.txt): pricing[key] —
+///    рубли за единицу из pricing_units[key] ('token' — за токен,
+///    'image' — за изображение, 'megapixel' — за мегапиксель,
+///    'second' — за секунду, 'request' — за запрос). Каждый ключ
+///    разбирается по СВОЕЙ единице, масштаб по величине НЕ угадывается:
+///    'token' всегда x1 000 000 в цену за миллион (даже 0,01 и выше),
+///    не-токенная единица в priceIn/priceOut не попадает, отсутствующая
+///    единица — цена неизвестна. Явные *_per_million — как есть;
 ///  - image_pricing / video_pricing / pricing_units — сырые блоки
 ///    сохраняются в mediaParams, чтобы условия тиров и единицы не терялись.
 ///
@@ -190,7 +193,7 @@ abstract final class RouterAiParser {
           supportedParams.contains('function_calling');
     }
 
-    final (priceIn, priceOut, currency) = parsePrice(m);
+    final price = parsePrice(m);
 
     // Цены по вариантам изображения (image_pricing) — опциональное поле
     // mediaParams: если поля нет, карта пуста и поле не добавляется.
@@ -240,6 +243,13 @@ abstract final class RouterAiParser {
         mediaParams['chat_image_output'] = true;
       }
     }
+    if (price.pricingByUnit.isNotEmpty) {
+      mediaParams['pricing_by_unit'] = price.pricingByUnit;
+    }
+    final pricingVariantUnits = parseImagePricingUnits(m);
+    if (pricingVariantUnits.isNotEmpty) {
+      mediaParams['pricing_variant_units'] = pricingVariantUnits;
+    }
     final pricingRaw = m['pricing'];
     if (pricingRaw != null) mediaParams['pricing_raw'] = pricingRaw;
     final pricingUnitsRaw = m['pricing_units'];
@@ -274,11 +284,15 @@ abstract final class RouterAiParser {
       qualities: media.qualities,
       maxReferenceImages: maxImageRefs,
       mediaParams: mediaParams,
-      priceIn: priceIn,
-      priceOut: priceOut,
-      currency: currency,
+      priceIn: price.priceIn,
+      priceOut: price.priceOut,
+      currency: price.currency,
+      pricingUnit: price.pricingUnit,
+      mediaPrice: price.mediaPrice,
       capabilitiesSource: CatalogSources.connection,
-      priceSource: (priceIn != null || priceOut != null)
+      priceSource: (price.priceIn != null ||
+              price.priceOut != null ||
+              price.mediaPrice != null)
           ? CatalogSources.connection
           : null,
     );
@@ -447,65 +461,160 @@ abstract final class RouterAiParser {
     return out;
   }
 
-  /// Цены ТОЛЬКО в известных формах. Возвращает (in, out, currency).
+  /// Цены по контракту источника, каждая единица независимо.
   ///
-  /// R-CAT-1-catalog: в каталоге RouterAI поля currency нет — все цены
-  /// в рублях, поэтому дефолт валюты 'RUB'. Масштабирование цены за один
-  /// токен x1 000 000 — только когда единица цены 'token' по
-  /// pricing_units (либо pricing_units не задан вовсе); иначе
-  /// ('image_output': 'image', 'seconds': 'second' ...) цена уже за
-  /// единицу медиа и не масштабируется.
-  static (double?, double?, String?) parsePrice(Map<String, dynamic> m) {
+  /// Контракт RouterAI (docs https://routerai.ru/llms-full.txt,
+  /// «Единицы цен»): `pricing[key]` — цена в рублях за единицу из
+  /// `pricing_units[key]`; один и тот же ключ у разных моделей может
+  /// означать разные единицы, сверяться надо с pricing_units, а не с
+  /// названием ключа и не с величиной числа. Живой каталог
+  /// 2026-12-30 (651 модель): pricing_units есть у всех записей,
+  /// prompt/completion — всегда 'token', image_output — 'image' либо
+  /// 'token', seconds — 'second', request — 'request', мегапиксель —
+  /// единица image_pricing у flux.2-*.
+  ///
+  /// Правила:
+  ///  - вход (prompt/input) и выход (completion/output) — каждый по
+  ///    своей единице: 'token' => x1 000 000 в цену за миллион при
+  ///    ЛЮБОЙ величине (0,01067053 у whisper-1 и 0,0230483448 у
+  ///    gpt-5.5-pro — тоже за токен; старая эвристика v < 0,01 их
+  ///    не масштабировала и занижала цену в миллион раз);
+  ///  - не-токенная единица входа/выхода в priceIn/priceOut (цена за
+  ///    миллион токенов) не кладётся — значение с единицей уходит в
+  ///    pricingByUnit как есть;
+  ///  - единицы нет — масштаб неизвестен, цена не угадывается (null);
+  ///  - явные *_per_million — уже за миллион, берутся как есть и
+  ///    дополняют недостающую сторону из pricing;
+  ///  - pricingByUnit: каждый ключ pricing с числом и единицей —
+  ///    {ключ: {'price': как в каталоге, 'unit': единица}}, без
+  ///    масштабирования: картинка/секунда/мегапиксель/запрос не
+  ///    теряются и не смешиваются;
+  ///  - mediaPrice/pricingUnit — только когда медиа-тариф однозначен:
+  ///    ровно один кандидат среди плоских ключей image_output /
+  ///    seconds / request / model_3d с единицей image/second/
+  ///    megapixel/request/megapixel_second/model_3d, либо базовый
+  ///    вариант image_pricing (variant == null) с такой единицей,
+  ///    если плоского кандидата нет. Несколько кандидатов — null,
+  ///    все они видны в pricingByUnit. Для seconds это по докам
+  ///    минимальная цена секунды.
+  static ({
+    double? priceIn,
+    double? priceOut,
+    String? currency,
+    double? mediaPrice,
+    String? pricingUnit,
+    Map<String, Map<String, dynamic>> pricingByUnit,
+  }) parsePrice(Map<String, dynamic> m) {
     final pricing = asMap(m['pricing']);
     final units = asMap(m['pricing_units']) ??
         (pricing == null ? null : asMap(pricing['units']));
-    final promptUnit = units == null ? null : asStr(units['prompt']);
-    double? scale(double? v) {
-      if (v == null) return null;
-      final isPerToken = units == null || promptUnit == 'token';
-      return (isPerToken && v < 0.01) ? v * 1000000 : v;
-    }
 
-    String? currencyOf() =>
-        asStr(pick(m, const <String>['currency'])) ??
-        (pricing == null ? null : asStr(pricing['currency'])) ??
-        // Каталог RouterAI не сообщает валюту: все цены в рублях.
-        'RUB';
+    String? unitOf(String key) =>
+        units == null ? null : asStr(units[key])?.toLowerCase();
 
-    // 1) Явные цены за миллион токенов.
-    final inM = asDouble(pick(m, const <String>[
-      'prompt_per_million', 'input_per_million',
-      'prompt_per_1m', 'input_per_1m',
-    ])) ??
-        (pricing == null
-            ? null
-            : asDouble(pick(pricing, const <String>[
-                'prompt_per_million', 'input_per_million',
-                'prompt_per_1m', 'input_per_1m',
-              ])));
-    final outM = asDouble(pick(m, const <String>[
-      'completion_per_million', 'output_per_million',
-      'completion_per_1m', 'output_per_1m',
-    ])) ??
-        (pricing == null
-            ? null
-            : asDouble(pick(pricing, const <String>[
-                'completion_per_million', 'output_per_million',
-                'completion_per_1m', 'output_per_1m',
-              ])));
-    if (inM != null || outM != null) {
-      return (inM, outM, currencyOf());
-    }
-    // 2) Цены за один токен — переводятся в цену за миллион ТОЛЬКО при
-    // единице 'token' (или когда pricing_units не задан).
+    // Все ключи с известной единицей — как в каталоге, без масштаба.
+    final pricingByUnit = <String, Map<String, dynamic>>{};
     if (pricing != null) {
-      final inTok = asDouble(pricing['prompt'] ?? pricing['input']);
-      final outTok = asDouble(pricing['completion'] ?? pricing['output']);
-      if (inTok != null || outTok != null) {
-        return (scale(inTok), scale(outTok), currencyOf());
+      for (final e in pricing.entries) {
+        final v = asDouble(e.value);
+        final unit = unitOf(e.key);
+        if (v == null || unit == null || unit.isEmpty) continue;
+        pricingByUnit[e.key] = <String, dynamic>{
+          'price': v,
+          'unit': unit,
+        };
       }
     }
-    return (null, null, null);
+
+    // Одна сторона (вход/выход) по своей единице.
+    double? tokenSide(List<String> keys) {
+      if (pricing == null) return null;
+      for (final key in keys) {
+        final v = asDouble(pricing[key]);
+        if (v == null) continue;
+        // Единица именно этого ключа: prompt и completion независимы.
+        if (unitOf(key) != 'token') return null;
+        return v * 1000000;
+      }
+      return null;
+    }
+
+    double? perMillion(List<String> keys) =>
+        asDouble(pick(m, keys)) ??
+        (pricing == null ? null : asDouble(pick(pricing, keys)));
+
+    final priceIn = perMillion(const <String>[
+          'prompt_per_million', 'input_per_million',
+          'prompt_per_1m', 'input_per_1m',
+        ]) ??
+        tokenSide(const <String>['prompt', 'input']);
+    final priceOut = perMillion(const <String>[
+          'completion_per_million', 'output_per_million',
+          'completion_per_1m', 'output_per_1m',
+        ]) ??
+        tokenSide(const <String>['completion', 'output']);
+
+    // Однозначный медиа-тариф.
+    const mediaKeys = <String>[
+      'image_output', 'seconds', 'request', 'model_3d',
+    ];
+    const mediaUnits = <String>{
+      'image', 'second', 'megapixel', 'request', 'megapixel_second',
+      'model_3d',
+    };
+    final candidates = <(double, String)>[
+      for (final key in mediaKeys)
+        if (pricingByUnit[key] != null &&
+            mediaUnits.contains(pricingByUnit[key]!['unit']))
+          (
+            pricingByUnit[key]!['price'] as double,
+            pricingByUnit[key]!['unit'] as String,
+          ),
+    ];
+    double? mediaPrice;
+    String? pricingUnit;
+    if (candidates.length == 1) {
+      mediaPrice = candidates.single.$1;
+      pricingUnit = candidates.single.$2;
+    } else if (candidates.isEmpty) {
+      // Базовый вариант image_pricing: у flux.2-* единица мегапиксель,
+      // плоский image_output при этом за токен — медиа-цена именно тут.
+      final raw = m['image_pricing'];
+      if (raw is List) {
+        final base = <(double, String)>[
+          for (final e in raw)
+            if (e is Map &&
+                (asStr(e['variant']) ?? '').isEmpty &&
+                asDouble(e['price']) != null &&
+                mediaUnits.contains(
+                    (asStr(e['unit']) ?? '').toLowerCase()))
+              (
+                asDouble(e['price'])!,
+                (asStr(e['unit']) ?? '').toLowerCase(),
+              ),
+        ];
+        if (base.length == 1) {
+          mediaPrice = base.single.$1;
+          pricingUnit = base.single.$2;
+        }
+      }
+    }
+
+    final hasPrice =
+        priceIn != null || priceOut != null || mediaPrice != null;
+    return (
+      priceIn: priceIn,
+      priceOut: priceOut,
+      currency: hasPrice
+          ? (asStr(pick(m, const <String>['currency'])) ??
+              (pricing == null ? null : asStr(pricing['currency'])) ??
+              // Каталог RouterAI не сообщает валюту: все цены в рублях.
+              'RUB')
+          : null,
+      mediaPrice: mediaPrice,
+      pricingUnit: pricingUnit,
+      pricingByUnit: pricingByUnit,
+    );
   }
 
   /// Цены по вариантам изображения из m['image_pricing']:
@@ -524,6 +633,29 @@ abstract final class RouterAiParser {
       final variant = (asStr(e['variant']) ?? '').trim();
       final key = variant.isEmpty ? 'default' : variant;
       if (!out.containsKey(key)) out[key] = price;
+    }
+    return out;
+  }
+
+  /// Единицы цен по вариантам изображения из m['image_pricing']:
+  /// {'default': 'megapixel'} у flux.2-*, {'default': 'image'} у
+  /// recraft. Без этого pricing_variants терял единицу и цена за
+  /// мегапиксель выглядела как цена за картинку. Вариант без единицы
+  /// в карту не попадает — единица не выдумывается.
+  static Map<String, String> parseImagePricingUnits(
+    Map<String, dynamic> m,
+  ) {
+    final out = <String, String>{};
+    final raw = m['image_pricing'];
+    if (raw is! List) return out;
+    for (final e in raw) {
+      if (e is! Map) continue;
+      if (asDouble(e['price']) == null) continue;
+      final unit = (asStr(e['unit']) ?? '').trim().toLowerCase();
+      if (unit.isEmpty) continue;
+      final variant = (asStr(e['variant']) ?? '').trim();
+      final key = variant.isEmpty ? 'default' : variant;
+      out.putIfAbsent(key, () => unit);
     }
     return out;
   }

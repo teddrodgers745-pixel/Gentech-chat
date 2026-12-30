@@ -2098,6 +2098,71 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     });
   }
 
+  /// P0: честный режим восстановления истории. Исходные данные не
+  /// перезаписываются, пока пользователь не выберет: вернуть читаемые
+  /// чаты или начать заново (резервная копия остаётся в любом случае).
+  Widget _historyRecoveryBanner(BuildContext context, Palette p) {
+    final salvaged = store.salvagedChats.length;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
+      decoration: BoxDecoration(
+        color: p.accent.withValues(alpha: 0.12),
+        border: Border(bottom: BorderSide(color: p.border)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            'История чатов повреждена и не загрузилась. '
+            'Исходные данные сохранены в резервной копии и не '
+            'перезаписываются; новые чаты пока не сохраняются.',
+            style: TextStyle(fontSize: 13, height: 1.35, color: p.text),
+          ),
+          Row(
+            children: [
+              if (salvaged > 0)
+                TextButton(
+                  onPressed: () =>
+                      unawaited(store.restoreSalvagedHistory()),
+                  child: Text('Восстановить читаемые ($salvaged)'),
+                ),
+              TextButton(
+                onPressed: () => unawaited(_confirmDiscardHistory(context)),
+                child: const Text('Начать заново'),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _confirmDiscardHistory(BuildContext context) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Начать с новой истории?'),
+        content: const Text(
+          'Повреждённая история не будет восстановлена. '
+          'Её резервная копия останется на устройстве.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Отмена'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Начать заново'),
+          ),
+        ],
+      ),
+    );
+    if (ok == true) await store.discardCorruptHistory();
+  }
+
   void _snack(String text) {
     final messenger = ScaffoldMessenger.maybeOf(context);
     if (messenger == null) return;
@@ -5457,6 +5522,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
           body: SafeArea(
             child: Column(
               children: [
+                if (store.historyRecoveryNeeded)
+                  _historyRecoveryBanner(context, p),
                 Expanded(child: _messages(chat, p)),
                 _attachmentActions(p),
                 ListenableBuilder(

@@ -986,6 +986,37 @@ class ProviderCatalogService extends ChangeNotifier {
       final inTok = _asDouble(pricing['prompt'] ?? pricing['input']);
       final outTok = _asDouble(pricing['completion'] ?? pricing['output']);
       if (inTok == null && outTok == null) continue;
+      // P0: запись с pricing_units — контракт RouterAI: цена за
+      // единицу из pricing_units[key], каждая сторона по своей
+      // единице, масштаб по величине не угадывается ('token' —
+      // всегда x1 000 000, иная/отсутствующая единица — не цена за
+      // миллион токенов). Без pricing_units прежняя эвристика для
+      // неизвестных провайдеров (OpenRouter: prompt за токен, USD).
+      final units = _asMap(spot['pricing_units']) ??
+          _asMap(pricing['units']);
+      if (units != null) {
+        double? side(double? v, List<String> keys) {
+          if (v == null) return null;
+          for (final key in keys) {
+            if (pricing[key] == null) continue;
+            final unit = _asString(units[key])?.toLowerCase();
+            return unit == 'token' ? v * 1000000 : null;
+          }
+          return null;
+        }
+
+        final priceIn = side(inTok, const <String>['prompt', 'input']);
+        final priceOut =
+            side(outTok, const <String>['completion', 'output']);
+        if (priceIn == null && priceOut == null) continue;
+        return (
+          priceIn,
+          priceOut,
+          _asString(pricing['currency']) ??
+              _asString(spot['currency']) ??
+              'RUB',
+        );
+      }
       double? s(double? v) =>
           v == null ? null : (v < 0.01 ? v * 1000000 : v);
       return (s(inTok), s(outTok), _asString(pricing['currency']) ?? 'USD');

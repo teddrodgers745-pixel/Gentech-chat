@@ -55,7 +55,13 @@ dependencies:
   web_socket_channel: ^3.0.0
   record: ^5.1.2
   just_audio: ^0.9.40
-  flutter_soloud: 3.0.1
+  # P0: 3.2.7 — 16 КБ выравнивание ELF на Android (changelog пакета:
+  # 3.2.3/3.2.7 fix 16KB page size; -Wl,-z,max-page-size=16384).
+  # API используемых методов (init/setBufferStream/play/stop/
+  # addAudioDataStream/getPause/setPause/getIsValidVoiceHandle/
+  # disposeSource) в 3.2.7 тот же, что в 3.0.1; sdk >=3.4, flutter
+  # >=3.3 — совместим с CI Flutter 3.35.x.
+  flutter_soloud: 3.2.7
   # L28-documents: локальное чтение документов. archive (MIT) — zip
   # для DOCX/XLSX/PPTX, XML парсится своим кодом в document_extractor.
   archive: ^4.0.0

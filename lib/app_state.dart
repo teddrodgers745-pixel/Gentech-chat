@@ -1125,28 +1125,90 @@ class ChatStore extends ChangeNotifier {
   final List<Chat> chats = [];
   Chat? current;
 
+  /// P0: история повреждена, ждём решения пользователя. Пока true,
+  /// [save] ничего не пишет: исходные данные в SharedPreferences и
+  /// их резервная копия (ChatHistoryGuard.backupKey) не затираются
+  /// пустым/частичным списком, а новые чаты живут только в памяти.
+  bool get historyRecoveryNeeded => ChatHistoryGuard.recoveryNeeded;
+
+  /// Читаемые чаты из повреждённой истории (частичный JSON).
+  List<Chat> get salvagedChats => ChatHistoryGuard.salvaged;
+
   Future<void> load() async {
     final p = await SharedPreferences.getInstance();
-    final raw = p.getString('chats');
-    if (raw != null) {
-      try {
-        final list = jsonDecode(raw) as List;
+    String? raw;
+    try {
+      raw = p.getString(ChatHistoryGuard.key);
+    } catch (_) {
+      // Значение не того типа — данные на месте, но не читаются:
+      // режим восстановления, запись заблокирована.
+      await ChatHistoryGuard.markCorrupt(
+        p,
+        '${p.get(ChatHistoryGuard.key)}',
+        const <Chat>[],
+      );
+      notifyListeners();
+      return;
+    }
+    if (raw == null) {
+      ChatHistoryGuard.markOk();
+    } else {
+      final result = ChatHistoryGuard.parse(raw);
+      if (result.ok) {
+        ChatHistoryGuard.markOk();
         chats
           ..clear()
-          ..addAll(list
-              .map((e) => Chat.fromJson(Map<String, dynamic>.from(e as Map))));
+          ..addAll(result.chats);
         chats.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
-      } catch (_) {}
+      } else {
+        // В память частичный список НЕ кладём и прежний не чистим:
+        // читаемые записи ждут решения в salvagedChats, исходная
+        // строка сохранена в резервный ключ.
+        await ChatHistoryGuard.markCorrupt(p, raw, result.salvaged);
+        notifyListeners();
+        return;
+      }
     }
     final cur = p.getString('currentChat');
     current = chats.where((c) => c.id == cur).firstOrNull;
   }
 
   Future<void> save() async {
+    if (ChatHistoryGuard.writeBlocked) {
+      // Режим восстановления: до решения пользователя исходная
+      // история и указатель текущего чата не перезаписываются.
+      return;
+    }
     final p = await SharedPreferences.getInstance();
-    await p.setString(
-        'chats', jsonEncode(chats.map((c) => c.toJson()).toList()));
+    await p.setString(ChatHistoryGuard.key,
+        jsonEncode(chats.map((c) => c.toJson()).toList()));
     await p.setString('currentChat', current?.id ?? '');
+  }
+
+  /// Решение пользователя: вернуть читаемые чаты из повреждённой
+  /// истории (новые чаты, созданные в режиме восстановления,
+  /// сохраняются), снять блокировку и записать историю.
+  /// Резервная копия исходной строки остаётся на месте.
+  Future<void> restoreSalvagedHistory() async {
+    if (!historyRecoveryNeeded) return;
+    final knownIds = <String>{for (final c in chats) c.id};
+    for (final c in ChatHistoryGuard.salvaged) {
+      if (knownIds.add(c.id)) chats.add(c);
+    }
+    chats.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+    ChatHistoryGuard.markOk();
+    notifyListeners();
+    await save();
+  }
+
+  /// Решение пользователя: начать с текущей (новой) истории,
+  /// повреждённую не восстанавливать. Резервная копия исходной
+  /// строки остаётся на месте — данные не уничтожаются молча.
+  Future<void> discardCorruptHistory() async {
+    if (!historyRecoveryNeeded) return;
+    ChatHistoryGuard.markOk();
+    notifyListeners();
+    await save();
   }
 
   Chat createChat() {
