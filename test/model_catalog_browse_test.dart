@@ -364,7 +364,11 @@ void main() {
     expect(find.text('Каталог моделей'), findsOneWidget);
     expect(find.text('MiniMax M4'), findsWidgets);
     expect(find.textContaining('Polza AI'), findsWidgets);
-    // Embeddings не в основном списке: раздел свёрнут.
+    // Embeddings не в основном списке: раздел свёрнут (ниже экрана
+    // ленивого списка — прокручиваем к нему).
+    expect(find.text('Text Embedding 3'), findsNothing);
+    await tester.drag(find.byType(ListView), const Offset(0, -500));
+    await tester.pumpAndSettle();
     expect(find.textContaining('Остальные модели'), findsOneWidget);
     expect(find.text('Text Embedding 3'), findsNothing);
 
