@@ -230,45 +230,10 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
   }
 
   Future<void> _manualKeyDialog(Palette p) async {
-    final controller = TextEditingController();
     final key = await showDialog<String>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: Text('Ключ ${_provider.label}'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              'Вставьте ключ из личного кабинета сервиса. '
-              'Он сохранится только на этом телефоне.',
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              key: const ValueKey<String>('onboarding_manual_key_field'),
-              controller: controller,
-              obscureText: true,
-              autocorrect: false,
-              enableSuggestions: false,
-              decoration: const InputDecoration(hintText: 'Ключ'),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext).pop(),
-            child: const Text('Отмена'),
-          ),
-          FilledButton(
-            key: const ValueKey<String>('onboarding_manual_key_submit'),
-            onPressed: () =>
-                Navigator.of(dialogContext).pop(controller.text.trim()),
-            child: const Text('Подключить'),
-          ),
-        ],
-      ),
+      builder: (_) => _ManualKeyDialog(provider: _provider),
     );
-    controller.dispose();
     if (key == null || key.isEmpty || !mounted) return;
     setState(() {
       _connecting = true;
@@ -677,7 +642,7 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        _title(p, 'Подключить ${_provider.label}'),
+        _title(p, 'Подключение ${_provider.label}'),
         const SizedBox(height: 10),
         _body(
           p,
@@ -855,6 +820,66 @@ class _OnboardingScreenState extends State<OnboardingScreen> {
               ),
             ],
           ),
+        ),
+      ],
+    );
+  }
+}
+
+/// Диалог ручного ключа: контроллер принадлежит состоянию диалога
+/// и диспоузится вместе с ним после анимации закрытия (heal1 #1105:
+/// dispose сразу после pop ронял дерево «used after being disposed»).
+class _ManualKeyDialog extends StatefulWidget {
+  final OnboardingProvider provider;
+
+  const _ManualKeyDialog({required this.provider});
+
+  @override
+  State<_ManualKeyDialog> createState() => _ManualKeyDialogState();
+}
+
+class _ManualKeyDialogState extends State<_ManualKeyDialog> {
+  final TextEditingController _controller = TextEditingController();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: Text('Ключ ${widget.provider.label}'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'Вставьте ключ из личного кабинета сервиса. '
+            'Он сохранится только на этом телефоне.',
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            key: const ValueKey<String>('onboarding_manual_key_field'),
+            controller: _controller,
+            obscureText: true,
+            autocorrect: false,
+            enableSuggestions: false,
+            decoration: const InputDecoration(hintText: 'Ключ'),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Отмена'),
+        ),
+        FilledButton(
+          key: const ValueKey<String>('onboarding_manual_key_submit'),
+          onPressed: () =>
+              Navigator.of(context).pop(_controller.text.trim()),
+          child: const Text('Подключить'),
         ),
       ],
     );

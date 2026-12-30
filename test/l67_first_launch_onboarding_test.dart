@@ -269,7 +269,7 @@ void main() {
     await tester.pump();
 
     // Шаг 3: подключение в браузере, ручной ключ тихим путём рядом.
-    expect(find.text('Подключить RouterAI'), findsOneWidget);
+    expect(find.text('Подключение RouterAI'), findsOneWidget);
     expect(find.text('У меня уже есть ключ'), findsOneWidget);
     await tester.tap(
       find.byKey(const ValueKey<String>('onboarding_primary')),
@@ -505,8 +505,9 @@ void main() {
     final main = File('lib/main.dart').readAsStringSync();
     final chat = File('lib/screens/chat_screen.dart').readAsStringSync();
     for (final src in <String>[onboarding, main, chat]) {
-      expect(src.contains('quick_setup'), isFalse);
-      expect(src.contains('QuickSetup'), isFalse);
+      // Упоминание в комментарии допустимо, импорт/использование — нет.
+      expect(src.contains("quick_setup_screen.dart';"), isFalse);
+      expect(src.contains('QuickSetupScreen('), isFalse);
     }
     // Подключение — существующий OAuth PKCE обоих агрегаторов и
     // существующий ручной ключ, а не параллельный механизм.
