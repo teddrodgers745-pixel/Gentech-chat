@@ -30,10 +30,8 @@ import 'package:gentech_chat/screens/onboarding_screen.dart';
 import 'package:gentech_chat/theme.dart';
 import 'package:gentech_chat/widgets/home_actions.dart';
 
-/// Фейковый Keystore (как в L49): без него очередь persist настроек
-/// ждёт платформенный канал и его таймауты в fake-async зоне, а
-/// следующий plain-тест с await markOnboardingDone висит до
-/// таймаута теста (heal2 #1106).
+/// Фейковый Keystore (как в L49): без него load/persist настроек
+/// ходят в платформенный канал Keystore, которого в тестах нет.
 class _FakeSecretBackend implements SecretBackend {
   final Map<String, String> values = <String, String>{};
 
@@ -192,6 +190,45 @@ void main() {
       ),
       '',
     );
+  });
+
+  // Heal3 (#1107): plain-тест существующего пользователя идёт ДО
+  // виджет-тестов чата. Он await-ит settings.load/markOnboardingDone,
+  // а очередь _persist — общий синглтон: fire-and-forget сохранения
+  // из fake-async зоны testWidgets (сеттеры настроек в ChatScreen)
+  // оставляют хвост очереди в мёртвой зоне, и plain-тест после них
+  // висит до 30-секундного таймаута, хотя прод-код исправен.
+  // Проверки не ослаблены: подключение есть -> онбординга нет,
+  // флаг пишется, настройки и ключ не сбрасываются.
+  test('L67-T-EXISTING-USER: подключение есть — ничего не теряется',
+      () async {
+    SharedPreferences.setMockInitialValues(<String, Object>{
+      'paletteId': 'dark',
+      'model': 'qwen/qwen3-max',
+      'baseUrl': 'https://polza.ai/api/v1',
+    });
+    await settings.load();
+    settings.apiKey = 'pza_existing';
+    expect(liveHasConnection(), isTrue);
+    expect(
+      shouldShowOnboarding(
+        hasConnection: liveHasConnection(),
+        onboardingDone: settings.onboardingDone,
+      ),
+      isFalse,
+    );
+    await settings.markOnboardingDone();
+    expect(settings.onboardingDone, isTrue);
+    expect(settings.paletteId, 'dark');
+    expect(settings.model, 'qwen/qwen3-max');
+    expect(settings.baseUrl, 'https://polza.ai/api/v1');
+    expect(settings.apiKey, 'pza_existing');
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getBool('onboardingDone'), isTrue);
+    expect(prefs.getString('model'), 'qwen/qwen3-max');
+    expect(prefs.getString('paletteId'), 'dark');
+    // Ключ в plain SharedPreferences не пишется (#1059).
+    expect(prefs.getString('apiKey'), isNull);
   });
 
   testWidgets('L67-T-FLOW: шаги онбординга, фейковый OAuth, готовность',
@@ -491,37 +528,6 @@ void main() {
       find.byType(EditableText).first,
     );
     expect(editable.controller.text, 'Привет, проверочный вопрос');
-  });
-
-  test('L67-T-EXISTING-USER: подключение есть — ничего не теряется',
-      () async {
-    SharedPreferences.setMockInitialValues(<String, Object>{
-      'paletteId': 'dark',
-      'model': 'qwen/qwen3-max',
-      'baseUrl': 'https://polza.ai/api/v1',
-    });
-    await settings.load();
-    settings.apiKey = 'pza_existing';
-    expect(liveHasConnection(), isTrue);
-    expect(
-      shouldShowOnboarding(
-        hasConnection: liveHasConnection(),
-        onboardingDone: settings.onboardingDone,
-      ),
-      isFalse,
-    );
-    await settings.markOnboardingDone();
-    expect(settings.onboardingDone, isTrue);
-    expect(settings.paletteId, 'dark');
-    expect(settings.model, 'qwen/qwen3-max');
-    expect(settings.baseUrl, 'https://polza.ai/api/v1');
-    expect(settings.apiKey, 'pza_existing');
-    final prefs = await SharedPreferences.getInstance();
-    expect(prefs.getBool('onboardingDone'), isTrue);
-    expect(prefs.getString('model'), 'qwen/qwen3-max');
-    expect(prefs.getString('paletteId'), 'dark');
-    // Ключ в plain SharedPreferences не пишется (#1059).
-    expect(prefs.getString('apiKey'), isNull);
   });
 
   test('L67-T-SOURCE: мёртвый quick_setup не оживлён, OAuth существующий',
