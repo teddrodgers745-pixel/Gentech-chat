@@ -183,6 +183,61 @@ class ProviderCatalogService extends ChangeNotifier {
     return at ?? _syncedAt[id];
   }
 
+  /// Подключения для экрана каталога моделей: пресеты, общие настройки
+  /// и OAuth-сессии, без дублей одной пары адрес/ключ. При дубле
+  /// побеждает OAuth-подключение ('polza'/'routerai'), затем 'global',
+  /// затем пресет: одна модель одного подключения не показывается
+  /// дважды из-за двух имён того же подключения.
+  List<CatalogConnection> knownConnections() {
+    int rank(String id) => switch (id) {
+          'polza' || 'routerai' => 0,
+          'global' => 1,
+          _ => 2,
+        };
+    final all = _collectConnections()
+      ..sort((a, b) => rank(a.id).compareTo(rank(b.id)));
+    final seen = <_ConnectionIdentity>{};
+    return <CatalogConnection>[
+      for (final c in all)
+        if (seen.add(_identityOf(c))) c,
+    ];
+  }
+
+  /// Записи подключения из кэша (память/диск после [loadCache]) без
+  /// сетевого запроса: экран каталога показывает их сразу, в том числе
+  /// офлайн, с датой [lastSyncedAt]. Отпечаток подключения проверяется
+  /// как в lookup: кэш чужого адреса/ключа не отдаётся.
+  List<CatalogEntry> cachedEntries(CatalogConnection connection) =>
+      _cachedFor(connection)?.values.toList() ?? const <CatalogEntry>[];
+
+  /// Id подключений, у которых есть дисковый/памятный кэш, — включая
+  /// подключения, сейчас не настроенные (сессия истекла, пресет удалён):
+  /// их модели видны офлайн с датой кэша, но не выбираются.
+  List<String> cachedConnectionIds() => <String>[
+        for (final e in _byConnection.entries)
+          if (e.value.isNotEmpty) e.key,
+      ];
+
+  /// Записи кэша по id подключения без проверки реквизитов (для
+  /// подключений только из кэша; выбор такой модели экран запрещает).
+  List<CatalogEntry> cachedEntriesForId(String connectionId) =>
+      _byConnection[connectionId.trim()]?.values.toList() ??
+      const <CatalogEntry>[];
+
+  /// Посев кэша для тестов офлайн-каталога (только тесты).
+  @visibleForTesting
+  void debugSeedCache(
+    String connectionId,
+    List<CatalogEntry> entries,
+    DateTime syncedAt,
+  ) {
+    _byConnection[connectionId] = <String, CatalogEntry>{
+      for (final e in entries)
+        if (e.id.trim().isNotEmpty) e.id.trim(): e,
+    };
+    _syncedAt[connectionId] = syncedAt;
+  }
+
   static String _baseOf(String raw) =>
       raw.trim().replaceAll(RegExp(r'/+$'), '');
 

@@ -3,6 +3,7 @@
 import 'package:flutter/material.dart';
 
 import '../app_state.dart';
+import '../core/catalog/model_catalog_store.dart';
 import '../core/generation/model_type_override_store.dart';
 import '../core/models/model_identity.dart';
 import '../theme.dart';
@@ -15,7 +16,11 @@ class QuickAccessSheet extends StatefulWidget {
   /// тип активной модели, не дожидаясь следующей пересборки.
   final void Function(String modelId)? onTypeChanged;
 
-  const QuickAccessSheet({super.key, this.onTypeChanged});
+  /// Открыть полный каталог моделей. Вызывается после закрытия шторки,
+  /// чтобы экран каталога не остался под ней.
+  final void Function()? onOpenCatalog;
+
+  const QuickAccessSheet({super.key, this.onTypeChanged, this.onOpenCatalog});
 
   @override
   State<QuickAccessSheet> createState() => _QuickAccessSheetState();
@@ -60,6 +65,8 @@ class _QuickAccessSheetState extends State<QuickAccessSheet> {
       }
       await presets.updateActivePresetModel(entry.identity.modelId);
     }
+    // Явный выбор — в недавние каталога, по полной идентичности.
+    await modelCatalogUserStore.recordRecent(entry.identity);
     if (!mounted) return;
     Navigator.pop(context);
   }
@@ -122,6 +129,35 @@ class _QuickAccessSheetState extends State<QuickAccessSheet> {
                     shrinkWrap: true,
                     padding: EdgeInsets.zero,
                     children: [
+                      // Вход в полный каталог моделей; быстрый выбор
+                      // ниже сохраняется как был.
+                      ListTile(
+                        dense: true,
+                        leading: Icon(Icons.menu_book_outlined,
+                            size: 20, color: p.accent),
+                        title: Text(
+                          'Каталог моделей',
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
+                            color: p.text,
+                          ),
+                        ),
+                        subtitle: Text(
+                          'Все модели провайдеров: поиск, фильтры, цены',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 12, color: p.muted),
+                        ),
+                        trailing: Icon(Icons.chevron_right,
+                            size: 20, color: p.muted),
+                        onTap: () {
+                          final open = widget.onOpenCatalog;
+                          Navigator.pop(context);
+                          open?.call();
+                        },
+                      ),
+                      const Divider(height: 1),
                       if (entries.isEmpty)
                         Padding(
                           padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),

@@ -84,6 +84,7 @@ import '../widgets/message_view.dart';
 import '../widgets/theme_toggle_action.dart';
 import 'history_drawer.dart';
 import 'live_screen.dart';
+import 'model_catalog_screen.dart';
 import 'quick_access_sheet.dart';
 import 'settings_screen.dart';
 
@@ -2239,6 +2240,18 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
           _resolveType(id, force: true);
           _syncActiveModel(id);
         },
+        onOpenCatalog: _openModelCatalog,
+      ),
+    );
+  }
+
+  /// Полный каталог моделей (вход из шторки быстрого доступа; быстрый
+  /// выбор из шапки сохраняется). Геометрия остальных экранов не меняется.
+  void _openModelCatalog() {
+    if (!mounted) return;
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => const ModelCatalogScreen(),
       ),
     );
   }
