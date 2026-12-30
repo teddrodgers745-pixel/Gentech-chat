@@ -22,12 +22,36 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:gentech_chat/app_state.dart';
 import 'package:gentech_chat/core/catalog/catalog_entry.dart';
+import 'package:gentech_chat/core/security/secure_secret_store.dart';
 import 'package:gentech_chat/features/composer/chat_tools.dart';
 import 'package:gentech_chat/features/onboarding/onboarding_state.dart';
 import 'package:gentech_chat/screens/chat_screen.dart';
 import 'package:gentech_chat/screens/onboarding_screen.dart';
 import 'package:gentech_chat/theme.dart';
 import 'package:gentech_chat/widgets/home_actions.dart';
+
+/// Фейковый Keystore (как в L49): без него очередь persist настроек
+/// ждёт платформенный канал и его таймауты в fake-async зоне, а
+/// следующий plain-тест с await markOnboardingDone висит до
+/// таймаута теста (heal2 #1106).
+class _FakeSecretBackend implements SecretBackend {
+  final Map<String, String> values = <String, String>{};
+
+  @override
+  Future<String?> read(String name) async => values[name];
+
+  @override
+  Future<bool> write(String name, String value) async {
+    values[name] = value;
+    return true;
+  }
+
+  @override
+  Future<bool> delete(String name) async {
+    values.remove(name);
+    return true;
+  }
+}
 
 void _resetGlobals() {
   store.chats.clear();
@@ -65,6 +89,8 @@ void main() {
 
   setUp(() {
     SharedPreferences.setMockInitialValues(<String, Object>{});
+    secureSecrets.debugSetBackend(_FakeSecretBackend());
+    secureSecrets.debugClearMemory();
     _resetGlobals();
   });
   tearDown(_resetGlobals);
