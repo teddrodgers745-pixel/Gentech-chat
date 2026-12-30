@@ -15,7 +15,6 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import '../lib/app_state.dart';
 import '../lib/core/history/history_db.dart';
 import '../lib/core/storage.dart';
-import '../lib/models/chat.dart';
 import '../lib/models/chat_message.dart';
 
 Map<String, dynamic> _message(
