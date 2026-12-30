@@ -11,6 +11,7 @@ import 'core/models/learned_reasoning.dart';
 import 'core/models/model_identity.dart';
 import 'core/auth/routerai_auth_service.dart';
 import 'core/catalog/provider_catalog_service.dart';
+import 'core/history/history_db.dart';
 import 'core/search/search_strategy.dart';
 import 'core/security/endpoint_policy.dart';
 import 'core/security/secure_secret_store.dart';
@@ -1121,9 +1122,46 @@ class AppSettings extends ChangeNotifier {
   }
 }
 
+/// Режим хранения истории чатов.
+enum HistoryMode {
+  /// load() ещё не вызывался: save() — no-op (прежнее поведение
+  /// «записать что есть» могло затереть историю до загрузки).
+  notLoaded,
+
+  /// SQLite: квитанция миграции есть, записи идут в базу диффом.
+  sqlite,
+
+  /// Исходный JSON в SharedPreferences: миграция ещё не удалась
+  /// (нет места, база недоступна и т.п.), исходник цел, приложение
+  /// работает как раньше и повторит миграцию при следующем старте.
+  legacyJson,
+
+  /// Повреждённый исходный JSON: режим восстановления P0, запись
+  /// заблокирована до решения пользователя, миграция не стартует
+  /// поверх битого исходника.
+  corrupt,
+
+  /// Миграция уже была (маркер в настройках), но база недоступна:
+  /// откатываться к устаревшему JSON нельзя, запись заблокирована
+  /// и ошибка показана честно.
+  sqliteUnavailable,
+}
+
 class ChatStore extends ChangeNotifier {
+  ChatStore({HistoryDb? historyDb})
+      : _historyDb = historyDb ?? HistoryDb.shared;
+
+  final HistoryDb _historyDb;
   final List<Chat> chats = [];
   Chat? current;
+
+  HistoryMode _mode = HistoryMode.notLoaded;
+  HistoryMode get historyMode => _mode;
+  bool get usingSqlite => _mode == HistoryMode.sqlite;
+
+  /// Честная ошибка миграции/сохранения для баннера (null — нет).
+  /// В legacy-режиме история продолжает жить в исходном JSON.
+  String? historyError;
 
   /// P0: история повреждена, ждём решения пользователя. Пока true,
   /// [save] ничего не пишет: исходные данные в SharedPreferences и
@@ -1134,61 +1172,323 @@ class ChatStore extends ChangeNotifier {
   /// Читаемые чаты из повреждённой истории (частичный JSON).
   List<Chat> get salvagedChats => ChatHistoryGuard.salvaged;
 
+  void dismissHistoryError() {
+    if (historyError == null) return;
+    historyError = null;
+    notifyListeners();
+  }
+
   Future<void> load() async {
     final p = await SharedPreferences.getInstance();
+    final migratedMarker =
+        p.getString(HistoryDb.migratedPrefsKey) == '1';
+
+    // 1) Квитанция в базе — источник правды: если миграция уже
+    // завершена, исходный JSON устарел и не читается вовсе
+    // (даже если он потом повредился).
+    MigrationReceipt? receipt;
+    Object? dbError;
+    try {
+      receipt = await _historyDb.receipt();
+    } catch (e) {
+      dbError = e;
+    }
+    if (receipt != null) {
+      try {
+        await _loadFromSqlite(p);
+        _mode = HistoryMode.sqlite;
+        historyError = null;
+        ChatHistoryGuard.markOk();
+        notifyListeners();
+        return;
+      } catch (e) {
+        _mode = HistoryMode.sqliteUnavailable;
+        historyError =
+            'История в базе данных не открылась: $e. '
+            'Запись истории заблокирована, чтобы не затереть данные.';
+        notifyListeners();
+        return;
+      }
+    }
+    if (migratedMarker) {
+      // Миграция была, а базы/квитанции нет или она не читается:
+      // JSON уже устарел, молча возвращаться к нему нельзя.
+      _mode = HistoryMode.sqliteUnavailable;
+      historyError =
+          'База истории недоступна${dbError == null ? '' : ': $dbError'}. '
+          'Запись истории заблокирована, чтобы не затереть данные.';
+      notifyListeners();
+      return;
+    }
+
+    // 2) Миграции ещё не было: читаем исходный JSON как раньше,
+    // с guard P0. Битый исходник — режим восстановления,
+    // миграция поверх него не стартует.
     String? raw;
     try {
       raw = p.getString(ChatHistoryGuard.key);
     } catch (_) {
-      // Значение не того типа — данные на месте, но не читаются:
-      // режим восстановления, запись заблокирована.
       await ChatHistoryGuard.markCorrupt(
         p,
         '${p.get(ChatHistoryGuard.key)}',
         const <Chat>[],
       );
+      _mode = HistoryMode.corrupt;
       notifyListeners();
       return;
     }
+    final List<dynamic> rawChats;
     if (raw == null) {
       ChatHistoryGuard.markOk();
+      rawChats = const <dynamic>[];
     } else {
       final result = ChatHistoryGuard.parse(raw);
-      if (result.ok) {
-        ChatHistoryGuard.markOk();
-        chats
-          ..clear()
-          ..addAll(result.chats);
-        chats.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
-      } else {
-        // В память частичный список НЕ кладём и прежний не чистим:
-        // читаемые записи ждут решения в salvagedChats, исходная
-        // строка сохранена в резервный ключ.
+      if (!result.ok) {
         await ChatHistoryGuard.markCorrupt(p, raw, result.salvaged);
+        _mode = HistoryMode.corrupt;
         notifyListeners();
         return;
       }
+      ChatHistoryGuard.markOk();
+      rawChats = jsonDecode(raw) as List<dynamic>;
     }
-    final cur = p.getString('currentChat');
-    current = chats.where((c) => c.id == cur).firstOrNull;
+
+    // 3) Миграция одной транзакцией (см. HistoryDb.migrate).
+    // На время переноса записи истории нет: load() идёт до
+    // первого экрана, save() в режиме notLoaded — no-op.
+    try {
+      await _historyDb.migrate(
+        rawChats: rawChats,
+        sourceRaw: raw ?? '[]',
+        sourceKind:
+            raw == null ? 'fresh' : 'shared_preferences_json',
+        currentChatId: p.getString('currentChat'),
+      );
+      await p.setString(HistoryDb.migratedPrefsKey, '1');
+      await _loadFromSqlite(p);
+      _mode = HistoryMode.sqlite;
+      historyError = null;
+    } catch (e) {
+      // Откат: исходный JSON цел и остаётся рабочим хранилищем,
+      // миграция повторится при следующем запуске.
+      _mode = HistoryMode.legacyJson;
+      historyError =
+          'Не удалось перенести историю в базу данных: $e. '
+          'История продолжает храниться как раньше, '
+          'перенос повторится при следующем запуске.';
+      chats
+        ..clear()
+        ..addAll(<Chat>[
+          for (final rawChat in rawChats)
+            Chat.fromJson(Map<String, dynamic>.from(rawChat as Map)),
+        ]);
+      chats.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+      final cur = p.getString('currentChat');
+      current = chats.where((c) => c.id == cur).firstOrNull;
+    }
+    _rememberPersistedShape();
+    notifyListeners();
   }
 
-  Future<void> save() async {
-    if (ChatHistoryGuard.writeBlocked) {
-      // Режим восстановления: до решения пользователя исходная
-      // история и указатель текущего чата не перезаписываются.
-      return;
+  /// Метаданные всех чатов + сообщения только открытого:
+  /// вся история при старте в память не загружается.
+  Future<void> _loadFromSqlite(SharedPreferences p) async {
+    final metas = await _historyDb.loadChatMetas();
+    chats
+      ..clear()
+      ..addAll(metas);
+    final curId =
+        await _historyDb.currentChatId() ?? p.getString('currentChat');
+    current = chats.where((c) => c.id == curId).firstOrNull;
+    final open = current;
+    if (open != null) {
+      await _loadMessagesInto(open);
     }
+    _rememberPersistedShape();
+  }
+
+  Future<void> _loadMessagesInto(Chat chat) async {
+    if (chat.messagesLoaded) return;
+    final messages = await _historyDb.loadMessages(chat.id);
+    chat.messages
+      ..clear()
+      ..addAll(messages);
+    chat.messagesLoaded = true;
+    chat.storedMessageCount = messages.length;
+  }
+
+  /// Догрузить сообщения чата (открытие чата, генерация в нём:
+  /// контекст модели строится по полному чату, экранная
+  /// подгрузка контекст не урезает).
+  Future<void> ensureChatLoaded(Chat chat) async {
+    if (!usingSqlite || chat.messagesLoaded) return;
+    await _loadMessagesInto(chat);
+    notifyListeners();
+  }
+
+  /// Догрузить сообщения всех чатов (галерея, операции по всей
+  /// истории).
+  Future<void> ensureAllChatsLoaded() async {
+    if (!usingSqlite) return;
+    var changed = false;
+    for (final chat in chats) {
+      if (!chat.messagesLoaded) {
+        await _loadMessagesInto(chat);
+        changed = true;
+      }
+    }
+    if (changed) notifyListeners();
+  }
+
+  /// Догрузить только чаты, где в payload встречается маркер
+  /// (jobId зависшей задачи, '"streaming"'): восстановление при
+  /// старте не тянет всю историю в память.
+  Future<void> ensureChatsWithMarkers(List<String> markers) async {
+    if (!usingSqlite) return;
+    final ids = await _historyDb.chatIdsWithPayloadMarkers(markers);
+    var changed = false;
+    for (final chat in chats) {
+      if (ids.contains(chat.id) && !chat.messagesLoaded) {
+        await _loadMessagesInto(chat);
+        changed = true;
+      }
+    }
+    if (changed) notifyListeners();
+  }
+
+  // --- Сохранение с коалесценцией ---
+  //
+  // Частые сохранения при стриминге сливаются в одно за ~500 мс;
+  // структурные изменения (новый/удалённый чат, новое сообщение,
+  // смена текущего) и явный flushSave() пишутся сразу, поэтому
+  // завершённый ответ не ждёт окно коалесценции дольше остатка
+  // уже идущего окна. В SQLite пишется только дифф по суммам:
+  // одно изменённое сообщение, а не вся история.
+  static const Duration _coalesceWindow = Duration(milliseconds: 500);
+  DateTime? _lastFlushAt;
+  Timer? _pendingTimer;
+  Completer<void>? _pendingCompleter;
+  Future<void> _saveChain = Future<void>.value();
+
+  Set<String> _persistedChatIds = <String>{};
+  Map<String, int> _persistedCounts = <String, int>{};
+  String? _persistedCurrentId;
+
+  void _rememberPersistedShape() {
+    _persistedChatIds = <String>{for (final c in chats) c.id};
+    _persistedCounts = <String, int>{
+      for (final c in chats) c.id: c.messageCount,
+    };
+    _persistedCurrentId = current?.id;
+  }
+
+  bool get _shapeChanged {
+    if (current?.id != _persistedCurrentId) return true;
+    if (chats.length != _persistedChatIds.length) return true;
+    for (final c in chats) {
+      if (!_persistedChatIds.contains(c.id)) return true;
+      if (_persistedCounts[c.id] != c.messageCount) return true;
+    }
+    return false;
+  }
+
+  Future<void> save() {
+    switch (_mode) {
+      case HistoryMode.notLoaded:
+      case HistoryMode.corrupt:
+      case HistoryMode.sqliteUnavailable:
+        // До решения пользователя / до загрузки / при недоступной
+        // базе исходные данные не перезаписываются.
+        return Future<void>.value();
+      case HistoryMode.legacyJson:
+        return _enqueueFlush(_flushLegacyJson);
+      case HistoryMode.sqlite:
+        if (_shapeChanged) return flushSave();
+        final last = _lastFlushAt;
+        final now = DateTime.now();
+        if (last == null || now.difference(last) >= _coalesceWindow) {
+          return flushSave();
+        }
+        final pending = _pendingCompleter;
+        if (pending != null) return pending.future;
+        final completer = Completer<void>();
+        _pendingCompleter = completer;
+        _pendingTimer = Timer(_coalesceWindow - now.difference(last),
+            () {
+          _pendingTimer = null;
+          _pendingCompleter = null;
+          unawaited(flushSave().then((_) {
+            if (!completer.isCompleted) completer.complete();
+          }));
+        });
+        return completer.future;
+    }
+  }
+
+  /// Немедленное сохранение (завершённый ответ, сворачивание
+  /// приложения, удаление).
+  Future<void> flushSave() {
+    _pendingTimer?.cancel();
+    _pendingTimer = null;
+    final pending = _pendingCompleter;
+    _pendingCompleter = null;
+    final future = switch (_mode) {
+      HistoryMode.sqlite => _enqueueFlush(_flushSqlite),
+      HistoryMode.legacyJson => _enqueueFlush(_flushLegacyJson),
+      _ => Future<void>.value(),
+    };
+    if (pending != null) {
+      unawaited(future.then((_) {
+        if (!pending.isCompleted) pending.complete();
+      }));
+    }
+    return future;
+  }
+
+  Future<void> _enqueueFlush(Future<void> Function() flush) {
+    final run = _saveChain.then((_) async {
+      _lastFlushAt = DateTime.now();
+      try {
+        await flush();
+        if (historyError != null && usingSqlite) {
+          historyError = null;
+          notifyListeners();
+        }
+      } catch (e) {
+        // Ошибка записи не роняет генерацию, но и не молчит.
+        historyError = 'Не удалось сохранить историю: $e';
+        notifyListeners();
+      }
+    });
+    _saveChain = run;
+    return run;
+  }
+
+  Future<void> _flushSqlite() async {
+    await _historyDb.syncChats(chats, currentChatId: current?.id);
+    _rememberPersistedShape();
+    // Указатель текущего чата в настройках — только как запасной
+    // для отката к JSON до первых записей в SQLite; сам JSON
+    // истории в этом срезе не удаляется и не переписывается.
+    final p = await SharedPreferences.getInstance();
+    await p.setString('currentChat', current?.id ?? '');
+  }
+
+  Future<void> _flushLegacyJson() async {
+    if (ChatHistoryGuard.writeBlocked) return;
     final p = await SharedPreferences.getInstance();
     await p.setString(ChatHistoryGuard.key,
         jsonEncode(chats.map((c) => c.toJson()).toList()));
     await p.setString('currentChat', current?.id ?? '');
+    _rememberPersistedShape();
   }
 
   /// Решение пользователя: вернуть читаемые чаты из повреждённой
   /// истории (новые чаты, созданные в режиме восстановления,
   /// сохраняются), снять блокировку и записать историю.
   /// Резервная копия исходной строки остаётся на месте.
+  /// После решения история мигрирует в SQLite из восстановленного
+  /// списка; если база недоступна — прежний JSON-путь.
   Future<void> restoreSalvagedHistory() async {
     if (!historyRecoveryNeeded) return;
     final knownIds = <String>{for (final c in chats) c.id};
@@ -1198,7 +1498,7 @@ class ChatStore extends ChangeNotifier {
     chats.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
     ChatHistoryGuard.markOk();
     notifyListeners();
-    await save();
+    await _migrateAfterRecovery('salvaged');
   }
 
   /// Решение пользователя: начать с текущей (новой) истории,
@@ -1208,7 +1508,33 @@ class ChatStore extends ChangeNotifier {
     if (!historyRecoveryNeeded) return;
     ChatHistoryGuard.markOk();
     notifyListeners();
-    await save();
+    await _migrateAfterRecovery('discarded');
+  }
+
+  Future<void> _migrateAfterRecovery(String sourceKind) async {
+    final p = await SharedPreferences.getInstance();
+    final rawChats = <dynamic>[
+      for (final c in chats) c.toJson(),
+    ];
+    try {
+      await _historyDb.migrate(
+        rawChats: rawChats,
+        sourceRaw: jsonEncode(rawChats),
+        sourceKind: sourceKind,
+        currentChatId: current?.id,
+      );
+      await p.setString(HistoryDb.migratedPrefsKey, '1');
+      _mode = HistoryMode.sqlite;
+      historyError = null;
+      _rememberPersistedShape();
+    } catch (e) {
+      _mode = HistoryMode.legacyJson;
+      historyError =
+          'Не удалось перенести историю в базу данных: $e. '
+          'История продолжает храниться как раньше.';
+      await flushSave();
+    }
+    notifyListeners();
   }
 
   Chat createChat() {
@@ -1222,13 +1548,16 @@ class ChatStore extends ChangeNotifier {
   void open(Chat c) {
     current = c;
     notifyListeners();
-    save();
+    // Сообщения догружаются до того, как чат понадобится
+    // генерации; _send дополнительно ждёт ensureChatLoaded.
+    unawaited(ensureChatLoaded(c));
+    unawaited(save());
   }
 
   void startNew() {
     current = null;
     notifyListeners();
-    save();
+    unawaited(save());
   }
 
   void touch(Chat c) {
@@ -1242,6 +1571,6 @@ class ChatStore extends ChangeNotifier {
     chats.remove(c);
     if (current == c) current = null;
     notifyListeners();
-    await save();
+    await flushSave();
   }
 }

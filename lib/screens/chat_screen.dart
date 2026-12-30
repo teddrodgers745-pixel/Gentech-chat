@@ -217,6 +217,9 @@ String _completedKindFor(
 /// затем по имени сохранённой PendingPart, иначе — видео
 /// (старое поведение).
 Future<String> _mediaKindForRepair(String jobId) async {
+  // SQLite-история: сообщения чатов ленивые — догрузить только
+  // чаты с этой задачей, а не всю историю.
+  await store.ensureChatsWithMarkers(<String>[jobId]);
   final fromStore =
       (await _mediaKindFromJobsStore(jobId)).trim().toLowerCase();
   if (fromStore == AsyncJobRecord.kindImage) return AsyncJobRecord.kindImage;
@@ -314,6 +317,9 @@ const String kInterruptedImagePendingName = 'Генерация прервана
 ///    новый POST /images возможен только по явному «Повторить»
 ///    ([retryInterruptedSyncImage]).
 Future<void> restoreInterruptedSyncImages() async {
+  // SQLite-история: догрузить чаты с прерванными карточками.
+  await store.ensureChatsWithMarkers(
+      const <String>['"type":"pending"', 'image_sync']);
   List<AsyncJobRecord> records;
   try {
     records = await ActiveJobsStore.instance.loadAll();
@@ -553,6 +559,7 @@ Future<void> resumePendingVideoJobsOnForeground() async {
 Future<bool> repairStalledVideoJob(String jobId) async {
   final id = jobId.trim();
   if (id.isEmpty) return false;
+  await store.ensureChatsWithMarkers(<String>[id]);
   // I2-image-restore-chat: зависшая картинка чинится так же, как
   // видео — имя карточки соответствует виду задачи.
   final kind = await _mediaKindForRepair(id);
@@ -855,6 +862,7 @@ Future<Chat?> _applyToJobParts(
 ) async {
   final id = jobId.trim();
   if (id.isEmpty) return null;
+  await store.ensureChatsWithMarkers(<String>[id]);
   for (final chat in store.chats) {
     for (final m in chat.messages) {
       for (int i = 0; i < m.parts.length; i++) {
@@ -885,6 +893,7 @@ Future<Chat?> _restorePendingForJob(
   String id,
   void Function(ChatMessage m, int idx, PendingPart part) apply,
 ) async {
+  await store.ensureChatsWithMarkers(<String>[id]);
   String model = '';
   String prompt = '';
   String kind = '';
@@ -1487,24 +1496,10 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       // записи (> 24 ч) выбрасываются. Холодный старт сам по себе НЕ
       // переотправляет ни одного запроса (L4-T-NO-SILENT-RESEND).
       unawaited(restoreInterruptedSyncImages());
+      unawaited(_repairInterruptedStreaming());
       // L41: текстовый стрим, убитый вместе с процессом в фоне,
       // остаётся с маркером 'streaming' на сообщении — честно
       // помечаем прерванным, частичный текст уже сохранён.
-      var repaired = false;
-      for (final chat in store.chats) {
-        for (final m in chat.messages) {
-          if (m.errorCode.trim() == 'streaming') {
-            m
-              ..errorCode = 'interrupted'
-              ..errorText = 'Ответ прервался, пока приложение было '
-                  'свёрнуто. Частичный текст сохранён; '
-                  '«Продолжить» допишет его с того же места новым '
-                  'платным запросом.';
-            repaired = true;
-          }
-        }
-      }
-      if (repaired) unawaited(store.save());
       startRestoreSubscription();
     });
     // Контроллер возможностей активной модели: параметры, vision, reasoning.
@@ -1520,6 +1515,28 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     presets.addListener(_onConfigChanged);
     providerCatalog.addListener(_onCatalogChangedForAudio);
     _onConfigChanged();
+  }
+
+  /// L41 + SQLite-история: ремонт прерванных стримов догружает
+  /// только чаты с маркером 'streaming', а не всю историю.
+  Future<void> _repairInterruptedStreaming() async {
+    await store.ensureChatsWithMarkers(
+        const <String>['"errorCode":"streaming"']);
+    var repaired = false;
+    for (final chat in store.chats) {
+      for (final m in chat.messages) {
+        if (m.errorCode.trim() == 'streaming') {
+          m
+            ..errorCode = 'interrupted'
+            ..errorText = 'Ответ прервался, пока приложение было '
+                'свёрнуто. Частичный текст сохранён; '
+                '«Продолжить» допишет его с того же места новым '
+                'платным запросом.';
+          repaired = true;
+        }
+      }
+    }
+    if (repaired) await store.flushSave();
   }
 
   void _onConfigChanged() {
@@ -1705,7 +1722,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         }
         // L55: частичный прогресс на диск сразу при сворачивании,
         // не дожидаясь периодического сохранения по чанку.
-        if (_generations.isNotEmpty) unawaited(store.save());
+        if (_generations.isNotEmpty) unawaited(store.flushSave());
       }
       _resetPinchState();
       // L35-keyboard-resume (живой баг Tedd 2026-12-25): свернули
@@ -2139,6 +2156,36 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     );
   }
 
+  /// SQLite-история: честная ошибка миграции/сохранения.
+  /// История при этом не потеряна: либо работает исходный JSON,
+  /// либо запись заблокирована до восстановления базы.
+  Widget _historyErrorBanner(BuildContext context, Palette p) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.fromLTRB(16, 10, 8, 10),
+      decoration: BoxDecoration(
+        color: p.accent.withValues(alpha: 0.12),
+        border: Border(bottom: BorderSide(color: p.border)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(
+            child: Text(
+              store.historyError ?? '',
+              style: TextStyle(fontSize: 13, height: 1.35, color: p.text),
+            ),
+          ),
+          IconButton(
+            icon: const Icon(Icons.close, size: 18),
+            tooltip: 'Скрыть',
+            onPressed: store.dismissHistoryError,
+          ),
+        ],
+      ),
+    );
+  }
+
   Future<void> _confirmDiscardHistory(BuildContext context) async {
     final ok = await showDialog<bool>(
       context: context,
@@ -2374,6 +2421,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       return;
     }
     final target = _chatForGeneration();
+    // Контекст модели — по полному чату: догрузить сообщения,
+    // если чат был открыт из ленивых метаданных.
+    await store.ensureChatLoaded(target);
     if (_visibleChatId.isEmpty) _visibleChatId = target.id;
     final gen = _beginGeneration(target, 'text', () {});
     try {
@@ -3084,6 +3134,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     // L6a: чат получает активную модель (Flux Klein и т.п.) — переход
     // в этот чат из истории восстановит её.
     final chat = _chatForGeneration(target);
+    await store.ensureChatLoaded(chat);
     final cfg = cfgSnapshot ?? effectiveConfig();
     final modelId = cfg.model.trim();
     final ratio = (aspectRatio ?? _aspectRatio).trim();
@@ -3367,6 +3418,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     // L6a: чат получает активную модель — переход в этот чат из истории
     // восстановит её.
     final chat = _chatForGeneration(target);
+    await store.ensureChatLoaded(chat);
     final cfg = cfgSnapshot ?? effectiveConfig();
     final modelId = cfg.model.trim();
     final ratio = (aspectRatio ?? _aspectRatio).trim();
@@ -3672,6 +3724,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     // L6a: чат получает активную модель — переход в этот чат из истории
     // восстановит её.
     final chat = _chatForGeneration(target);
+    await store.ensureChatLoaded(chat);
     final cfg = cfgSnapshot ?? effectiveConfig();
     final modelId = cfg.model.trim();
     final audioCaps = await _resolveAudioCaps(modelId);
@@ -3974,6 +4027,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     // L6a: чат получает активную модель — переход в этот чат из истории
     // восстановит её.
     final chat = _chatForGeneration(target);
+    await store.ensureChatLoaded(chat);
     final cfg = cfgSnapshot ?? effectiveConfig();
     final modelId = cfg.model.trim();
     final shown = txt.isEmpty
@@ -4201,6 +4255,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     // L41: ошибка уходит в чат запроса, даже если пользователь
     // уже перешёл в другой чат.
     final chat = _chatForGeneration(target);
+    await store.ensureChatLoaded(chat);
     chat.messages.add(ChatMessage(
       id: newId(),
       role: 'assistant',
@@ -5524,6 +5579,9 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
               children: [
                 if (store.historyRecoveryNeeded)
                   _historyRecoveryBanner(context, p),
+                if (!store.historyRecoveryNeeded &&
+                    store.historyError != null)
+                  _historyErrorBanner(context, p),
                 Expanded(child: _messages(chat, p)),
                 _attachmentActions(p),
                 ListenableBuilder(

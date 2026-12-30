@@ -9,6 +9,7 @@ import '../models/mcp_server.dart';
 import '../models/preset.dart';
 import '../models/provider.dart';
 import '../models/tool.dart';
+import 'history/history_db.dart';
 import 'security/secure_secret_store.dart';
 
 /// Plain-хранилище приложения (SharedPreferences).
@@ -417,11 +418,35 @@ class Storage {
 
   // Chat list methods
   //
-  // P0: тот же guard, что у ChatStore. Повреждённая история не
-  // превращается в пустой список, который потом запишут поверх:
-  // исходная строка уходит в резервный ключ, запись блокируется,
-  // вызывающему возвращаются только читаемые записи (salvaged).
+  // SQLite-история: после миграции (квитанция в базе) второй путь
+  // читает/пишет ту же базу, что и ChatStore, а исходный JSON в
+  // SharedPreferences остаётся нетронутым снимком до миграции.
+  // До миграции — прежний путь с guard P0: повреждённая история
+  // не превращается в пустой список, который потом запишут
+  // поверх: исходная строка уходит в резервный ключ, запись
+  // блокируется, вызывающему возвращаются только читаемые
+  // записи (salvaged).
+  Future<bool> _historyMigrated() async {
+    try {
+      if (await HistoryDb.shared.receipt() != null) return true;
+    } catch (_) {
+      // База недоступна: маркер в настройках решает, была ли
+      // миграция (тогда к устаревшему JSON не откатываемся).
+    }
+    return _prefs?.getString(HistoryDb.migratedPrefsKey) == '1';
+  }
+
   Future<List<Chat>> getChats() async {
+    if (await _historyMigrated()) {
+      try {
+        return await HistoryDb.shared.loadAllChats();
+      } catch (_) {
+        // Миграция была, база не читается: пустой список здесь —
+        // честный сигнал ошибки, а setChats в этом состоянии
+        // запись не разрешит (см. ниже).
+        return [];
+      }
+    }
     final prefs = _prefs;
     if (prefs == null) return [];
     String? s;
@@ -454,6 +479,17 @@ class Storage {
     // До решения пользователя по повреждённой истории запись
     // запрещена: пустой/частичный список не затирает исходные данные.
     if (ChatHistoryGuard.writeBlocked) return false;
+    if (await _historyMigrated()) {
+      try {
+        await HistoryDb.shared.syncChats(
+          chats,
+          currentChatId: await HistoryDb.shared.currentChatId(),
+        );
+        return true;
+      } catch (_) {
+        return false;
+      }
+    }
     try {
       return await _prefs?.setString(
             ChatHistoryGuard.key,

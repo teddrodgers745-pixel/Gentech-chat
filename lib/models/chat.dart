@@ -29,6 +29,31 @@ class Chat {
   /// завершении генерации ответа, сохраняется вместе с чатом.
   double totalCost;
 
+  /// SQLite-история: поля записи чата, неизвестные этой версии
+  /// приложения (будущие поля формата). Хранятся как есть и
+  /// возвращаются в [toJson]/payload_json без потерь при круге
+  /// запись-чтение; известные поля всегда выигрывают у одноимённых.
+  final Map<String, dynamic> unknownFields;
+
+  /// SQLite-история: сообщения этого чата уже загружены в память.
+  /// При старте загружаются метаданные всех чатов и сообщения
+  /// только открытого; остальные подгружаются при открытии
+  /// (ChatStore.ensureChatLoaded) и перед операциями, которым
+  /// нужна вся история. Пока false, [messages] пуст, а реальное
+  /// количество — в [storedMessageCount]; сохранять такой чат
+  /// «как есть» нельзя (ChatStore это учитывает и не трогает
+  /// сообщения незагруженных чатов).
+  bool messagesLoaded;
+
+  /// Количество сообщений в хранилище для незагруженного чата.
+  int storedMessageCount;
+
+  /// Вид чата для списка истории ('text'|'image'|'video'|'audio'),
+  /// вычисленный при сохранении по модели и частям сообщений.
+  /// Нужен drawer-у, пока сообщения чата не загружены; '' — не
+  /// вычислялся (старая запись), вид определяется по модели.
+  String storedKind;
+
   Chat({
     required this.id,
     this.title = 'Новый чат',
@@ -39,11 +64,34 @@ class Chat {
     this.modelConnectionId = '',
     this.modelProviderId = '',
     this.totalCost = 0,
+    Map<String, dynamic>? unknownFields,
+    this.messagesLoaded = true,
+    this.storedMessageCount = 0,
+    this.storedKind = '',
   })  : updatedAt = updatedAt ?? DateTime.now(),
         createdAt = createdAt ?? DateTime.now(),
-        messages = messages ?? [];
+        messages = messages ?? [],
+        unknownFields = unknownFields ?? <String, dynamic>{};
+
+  /// Количество сообщений для UI: загруженные — по списку,
+  /// незагруженные — по счётчику хранилища.
+  int get messageCount =>
+      messagesLoaded ? messages.length : storedMessageCount;
+
+  static const Set<String> knownJsonKeys = <String>{
+    'id',
+    'title',
+    'updatedAt',
+    'createdAt',
+    'modelId',
+    'modelConnectionId',
+    'modelProviderId',
+    'totalCost',
+    'messages',
+  };
 
   Map<String, dynamic> toJson() => {
+        ...unknownFields,
         'id': id,
         'title': title,
         'updatedAt': updatedAt.toIso8601String(),
@@ -53,6 +101,19 @@ class Chat {
         'modelProviderId': modelProviderId,
         'totalCost': totalCost,
         'messages': messages.map((m) => m.toJson()).toList(),
+      };
+
+  /// Метаданные чата без сообщений — payload строки таблицы chats.
+  Map<String, dynamic> metaToJson() => {
+        ...unknownFields,
+        'id': id,
+        'title': title,
+        'updatedAt': updatedAt.toIso8601String(),
+        'createdAt': createdAt.toIso8601String(),
+        'modelId': modelId,
+        'modelConnectionId': modelConnectionId,
+        'modelProviderId': modelProviderId,
+        'totalCost': totalCost,
       };
 
   factory Chat.fromJson(Map<String, dynamic> j) => Chat(
@@ -70,5 +131,9 @@ class Chat {
         messages: ((j['messages'] as List?) ?? [])
             .map((e) => ChatMessage.fromJson(Map<String, dynamic>.from(e as Map)))
             .toList(),
+        unknownFields: <String, dynamic>{
+          for (final e in j.entries)
+            if (!knownJsonKeys.contains(e.key)) e.key: e.value,
+        },
       );
 }

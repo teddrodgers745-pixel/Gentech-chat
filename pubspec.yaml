@@ -16,6 +16,13 @@ dependencies:
   # Обновления проверять вместе с lockfile (pub get / pub upgrade --lockfile-only).
   http: ^1.2.0
   shared_preferences: ^2.2.2
+  # SQLite-история: пин 2.4.2 — последняя линия, совместимая с CI
+  # Flutter 3.35.x (Dart 3.9): sqflite 2.4.2 требует Dart >=3.7,
+  # sqflite_android подберётся 2.4.2+2 (Dart 3.9, compileSdk 36);
+  # 2.4.2+1/2.4.3+ уже требуют Dart 3.10/3.12. На Android sqflite
+  # использует системный SQLite: нативной библиотеки в APK не
+  # добавляется (вес и 16 КБ выравнивание не страдают).
+  sqflite: 2.4.2
   google_fonts: ^6.2.0
   # Продолжение discontinued flutter_markdown (Foresight Mobile), ветка 1.0.x.
   # F4-markdown: не ниже 1.0.12 — в 1.0.8 починен жирный/курсив/ссылки
@@ -100,6 +107,11 @@ dev_dependencies:
   # пакета обязан опираться на явную зависимость
   # (lint depend_on_referenced_packages).
   path_provider_platform_interface: ^2.0.0
+  # SQLite-история: FFI-реализация sqflite_common для тестов на хосте
+  # CI (платформенного канала Android там нет). Ветка 2.3.x: 2.4.0+
+  # требует Dart 3.10, CI на Dart 3.9 подберёт 2.3.7+1. В APK не
+  # попадает (dev-зависимость).
+  sqflite_common_ffi: ^2.3.6
 
 flutter:
   uses-material-design: true

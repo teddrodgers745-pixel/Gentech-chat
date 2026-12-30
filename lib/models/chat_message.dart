@@ -40,6 +40,10 @@ class GenerationSnapshot {
   /// возобновлял существующую задачу, а не создавал новую.
   String jobId;
 
+  /// SQLite-история: неизвестные этой версии поля снимка — круг
+  /// запись-чтение их не теряет (известные поля выигрывают).
+  final Map<String, dynamic> unknownFields;
+
   GenerationSnapshot({
     required this.route,
     required this.modelId,
@@ -49,9 +53,23 @@ class GenerationSnapshot {
     this.typeOverride,
     Map<String, dynamic> parameters = const <String, dynamic>{},
     this.jobId = '',
-  }) : parameters = Map<String, dynamic>.unmodifiable(parameters);
+    Map<String, dynamic>? unknownFields,
+  })  : parameters = Map<String, dynamic>.unmodifiable(parameters),
+        unknownFields = unknownFields ?? <String, dynamic>{};
+
+  static const Set<String> knownJsonKeys = <String>{
+    'route',
+    'modelId',
+    'connectionId',
+    'connectionBaseUrl',
+    'prompt',
+    'typeOverride',
+    'parameters',
+    'jobId',
+  };
 
   Map<String, dynamic> toJson() => <String, dynamic>{
+        ...unknownFields,
         'route': route,
         'modelId': modelId,
         'connectionId': connectionId,
@@ -89,6 +107,11 @@ class GenerationSnapshot {
       typeOverride: rawOverride is String ? rawOverride : null,
       parameters: params,
       jobId: stringValue('jobId'),
+      unknownFields: <String, dynamic>{
+        for (final e in j.entries)
+          if (e.key is String && !knownJsonKeys.contains(e.key))
+            e.key as String: e.value,
+      },
     );
   }
 }
@@ -154,6 +177,13 @@ class ChatMessage {
 
   final DateTime createdAt;
 
+  /// SQLite-история: поля сообщения, неизвестные этой версии
+  /// приложения (будущие поля формата: новые части метаданных,
+  /// связи и т.п.). Возвращаются в [toJson] как есть, поэтому
+  /// payload_json переживает круг запись-чтение без потерь;
+  /// известные поля всегда выигрывают у одноимённых.
+  final Map<String, dynamic> unknownFields;
+
   ChatMessage({
     required this.id,
     required this.role,
@@ -173,12 +203,37 @@ class ChatMessage {
     List<MessagePart>? parts,
     this.generationSnapshot,
     DateTime? createdAt,
+    Map<String, dynamic>? unknownFields,
   })  : parts = parts ?? <MessagePart>[],
-        createdAt = createdAt ?? DateTime.now();
+        createdAt = createdAt ?? DateTime.now(),
+        unknownFields = unknownFields ?? <String, dynamic>{};
+
+  static const Set<String> knownJsonKeys = <String>{
+    'id',
+    'role',
+    'content',
+    'reasoning',
+    'toolName',
+    'toolArgs',
+    'toolResult',
+    'toolStatus',
+    'chatToolId',
+    'requestedFileFormat',
+    'documentContentType',
+    'documentLength',
+    'generatedFile',
+    'errorCode',
+    'errorText',
+    'partSchemaVersion',
+    'parts',
+    'generationSnapshot',
+    'createdAt',
+  };
 
   bool get isToolCall => role == 'tool_call';
 
   Map<String, dynamic> toJson() => {
+        ...unknownFields,
         'id': id,
         'role': role,
         'content': content,
@@ -229,6 +284,10 @@ class ChatMessage {
         createdAt:
             DateTime.tryParse((j['createdAt'] as String?) ?? '') ??
                 DateTime.now(),
+        unknownFields: <String, dynamic>{
+          for (final e in j.entries)
+            if (!knownJsonKeys.contains(e.key)) e.key: e.value,
+        },
       );
 }
 

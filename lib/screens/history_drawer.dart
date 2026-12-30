@@ -148,6 +148,17 @@ class HistoryChatList extends StatelessWidget {
   /// есть и опознаётся; иначе — по содержимому чата (части сообщений
   /// и маршрут исходной генерации).
   static ChatKind kindOf(Chat c) {
+    // SQLite-история: сообщения чата могут быть ещё не загружены —
+    // вид берётся из сохранённого при записи, а не из пустого
+    // списка (иначе медиа-чаты стали бы текстовыми до открытия).
+    if (!c.messagesLoaded && c.storedKind.isNotEmpty) {
+      return switch (c.storedKind) {
+        'video' => ChatKind.video,
+        'image' => ChatKind.image,
+        'audio' => ChatKind.audio,
+        _ => ChatKind.text,
+      };
+    }
     final m = c.modelId.toLowerCase();
     if (m.isNotEmpty) {
       if (_hasAny(m, const <String>[
@@ -256,9 +267,9 @@ class HistoryChatList extends StatelessWidget {
     final subtitle = generating
         ? 'Идёт генерация…'
         : showCost
-            ? '${c.messages.length} сообщ. · '
+            ? '${c.messageCount} сообщ. · '
                 '≈ ${CurrencyFormat.format(c.totalCost, currency)}'
-            : '${c.messages.length} сообщ.';
+            : '${c.messageCount} сообщ.';
     return Dismissible(
       key: ValueKey<String>('chat_row_${c.id}'),
       direction: DismissDirection.endToStart,

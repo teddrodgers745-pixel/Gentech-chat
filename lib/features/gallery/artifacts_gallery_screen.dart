@@ -1,5 +1,6 @@
 // Copyright (c) 2026 Minkail. All rights reserved.
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -39,6 +40,17 @@ class ArtifactsGalleryScreen extends StatefulWidget {
 class _ArtifactsGalleryScreenState extends State<ArtifactsGalleryScreen> {
   /// Выбранный раздел; по умолчанию «Все» (сохранять выбор не требуется).
   GallerySection _section = GallerySection.all;
+
+  @override
+  void initState() {
+    super.initState();
+    // SQLite-история: при старте загружены только метаданные и
+    // открытый чат; галерее нужны сообщения всех чатов —
+    // догружаем при открытии (ListenableBuilder перестроит сетку).
+    if (widget.chats == null) {
+      unawaited(store.ensureAllChatsLoaded());
+    }
+  }
 
   void _select(GallerySection s) {
     if (s == _section) return;

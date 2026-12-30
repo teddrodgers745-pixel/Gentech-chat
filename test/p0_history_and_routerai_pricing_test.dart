@@ -10,11 +10,14 @@
 // image, flux.2-pro image_pricing за megapixel, lyria request.
 
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sqflite_common_ffi/sqflite_common_ffi.dart';
 
 import '../lib/app_state.dart';
+import '../lib/core/history/history_db.dart';
 import '../lib/core/catalog/parsing/routerai_parser.dart';
 import '../lib/core/storage.dart';
 import '../lib/models/chat.dart';
@@ -36,6 +39,19 @@ Future<SharedPreferences> _prefs(Map<String, Object> values) async {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  // SQLite-история: ChatStore в тестах работает с временной базой
+  // через FFI-реализацию sqflite_common (платформенного канала нет).
+  sqfliteFfiInit();
+  databaseFactory = databaseFactoryFfi;
+  var dbSeq = 0;
+  ChatStore testStore() {
+    dbSeq++;
+    final dir =
+        Directory.systemTemp.createTempSync('gentech_p0_$dbSeq');
+    return ChatStore(
+      historyDb: HistoryDb(path: '${dir.path}/history.db'),
+    );
+  }
 
   group('P0-T-HISTORY: повреждённая история не перезаписывается', () {
     test('битый JSON: бэкап, блокировка записи, новые чаты не затирают',
@@ -45,7 +61,7 @@ void main() {
         'chats': broken,
         'currentChat': 'c1',
       });
-      final store = ChatStore();
+      final store = testStore();
       await store.load();
 
       expect(store.historyRecoveryNeeded, isTrue);
@@ -63,12 +79,14 @@ void main() {
       expect(p.getString('currentChat'), 'c1',
           reason: 'указатель текущего чата тоже не перезаписан');
 
-      // Решение «начать заново»: блокировка снята, новый чат записан,
-      // резервная копия исходной строки осталась.
+      // Решение «начать заново»: блокировка снята, новый чат записан
+      // в SQLite, исходная строка и резервная копия не тронуты.
       await store.discardCorruptHistory();
       expect(store.historyRecoveryNeeded, isFalse);
-      final saved = jsonDecode(p.getString('chats')!) as List;
-      expect(saved.length, 1);
+      expect(store.usingSqlite, isTrue);
+      expect(store.chats.length, 1);
+      expect(p.getString('chats'), broken,
+          reason: 'исходный JSON в этом срезе не удаляется');
       expect(p.getString(ChatHistoryGuard.backupKey), broken);
     });
 
@@ -81,7 +99,7 @@ void main() {
         'не объект',
       ]);
       final p = await _prefs(<String, Object>{'chats': raw});
-      final store = ChatStore();
+      final store = testStore();
       await store.load();
 
       expect(store.historyRecoveryNeeded, isTrue);
@@ -101,8 +119,9 @@ void main() {
         store.chats.map((c) => c.id).toSet(),
         <String>{'c1', 'c2', fresh.id},
       );
-      final saved = jsonDecode(p.getString('chats')!) as List;
-      expect(saved.length, 3);
+      expect(store.usingSqlite, isTrue);
+      expect(p.getString('chats'), raw,
+          reason: 'исходный JSON не переписывается после миграции');
       expect(p.getString(ChatHistoryGuard.backupKey), raw,
           reason: 'резервная копия не удаляется после восстановления');
     });
@@ -117,7 +136,7 @@ void main() {
         'chats': raw,
         'currentChat': 'c2',
       });
-      final store = ChatStore();
+      final store = testStore();
       await store.load();
 
       expect(store.historyRecoveryNeeded, isFalse);
@@ -125,22 +144,28 @@ void main() {
       expect(store.current?.id, 'c2');
       expect(p.getString(ChatHistoryGuard.backupKey), isNull);
 
+      expect(store.usingSqlite, isTrue,
+          reason: 'нормальная история мигрирует в SQLite');
       store.createChat();
       await store.save();
-      final saved = jsonDecode(p.getString('chats')!) as List;
-      expect(saved.length, 3);
+      expect(store.chats.length, 3);
+      expect(p.getString('chats'), raw,
+          reason: 'исходный JSON остаётся снимком до миграции');
     });
 
     test('первый запуск без ключа chats: пусто, запись разрешена',
         () async {
       final p = await _prefs(<String, Object>{});
-      final store = ChatStore();
+      final store = testStore();
       await store.load();
       expect(store.historyRecoveryNeeded, isFalse);
       expect(store.chats, isEmpty);
+      expect(store.usingSqlite, isTrue);
       store.createChat();
       await store.save();
-      expect(jsonDecode(p.getString('chats')!) as List, hasLength(1));
+      expect(store.chats, hasLength(1));
+      expect(p.getString('chats'), isNull,
+          reason: 'новая история пишется в SQLite, не в JSON');
     });
 
     test('Storage: второй путь чтения/записи под тем же guard', () async {
