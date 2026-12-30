@@ -65,9 +65,10 @@ void main() {
     expect(sections[2].chats.single.id, 'old');
 
     await pumpList(tester, chats);
-    expect(find.text('Сегодня'), findsOneWidget);
-    expect(find.text('Вчера'), findsOneWidget);
-    expect(find.text('Ранее'), findsOneWidget);
+    // Заголовки разделов показываются капсом (визуал меню).
+    expect(find.text('СЕГОДНЯ'), findsOneWidget);
+    expect(find.text('ВЧЕРА'), findsOneWidget);
+    expect(find.text('РАНЕЕ'), findsOneWidget);
   });
 
   testWidgets('L6b-T-NO-DATE: справа под строкой чата нет текста даты',
@@ -140,7 +141,8 @@ void main() {
     expect(deleted, <String>['a']);
   });
 
-  testWidgets('L6b-T-HIGHLIGHT: «Новый чат» и «Галерея» выделены, строки чатов — нет',
+  testWidgets(
+      'L6b-T-HIGHLIGHT: «Новый чат» медная кнопка, «Галерея» тихая внизу',
       (tester) async {
     await tester.pumpWidget(
       MaterialApp(
@@ -149,21 +151,25 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    // Ровно две выделенные плитки-действия.
-    expect(find.byType(HistoryActionTile), findsNWidgets(2));
-    for (final k in const <String>[
-      'history_action_new',
-      'history_action_gallery',
-    ]) {
-      final Container box =
-          tester.widget<Container>(find.byKey(Key(k)));
-      final deco = box.decoration;
-      expect(deco, isA<BoxDecoration>());
-      final d = deco! as BoxDecoration;
-      // Выделение: и заливка, и рамка есть.
-      expect(d.color, isNotNull);
-      expect(d.border, isNotNull);
-    }
+    // Одна выделенная плитка-действие — медная кнопка нового чата.
+    expect(find.byType(HistoryActionTile), findsOneWidget);
+    final Container box =
+        tester.widget<Container>(find.byKey(const Key('history_action_new')));
+    final d = box.decoration! as BoxDecoration;
+    expect(d.color, isNotNull);
+    // Заливка сплошная (медь), а не прозрачный акцент.
+    expect(d.color!.toARGB32() >> 24, 255);
+
+    // Галерея — тихая строка внизу, не плитка.
+    expect(find.byKey(const Key('history_action_gallery')), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byKey(const Key('history_action_gallery')),
+        matching: find.byType(HistoryActionTile),
+      ),
+      findsNothing,
+    );
+    expect(find.text('GenTech'), findsOneWidget);
 
     // Обычные строки чатов выделенным стилем не пользуются.
     await pumpList(tester, <Chat>[chatAt(DateTime.now(), 'plain')]);

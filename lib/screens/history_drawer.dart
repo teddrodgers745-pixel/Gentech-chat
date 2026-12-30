@@ -57,6 +57,9 @@ class HistoryActionTile extends StatelessWidget {
   final Color accent;
   final Color muted;
 
+  /// Медная заливка главной кнопки («Новый чат», вариант 1 макета).
+  final bool filled;
+
   const HistoryActionTile({
     required this.containerKey,
     required this.icon,
@@ -66,27 +69,34 @@ class HistoryActionTile extends StatelessWidget {
     required this.muted,
     this.subtitle,
     this.enabled = true,
+    this.filled = false,
   });
 
   @override
   Widget build(BuildContext context) {
+    // Тёмный текст на меди: белый на #D99A6C даёт контраст 2.39:1,
+    // графитовый — 7.27:1 (аудит Astra).
+    final fg = filled ? const Color(0xFF25180F) : accent;
     return Container(
       key: containerKey,
-      margin: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 3),
       decoration: BoxDecoration(
-        color: accent.withOpacity(0.08),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: accent.withOpacity(0.35)),
+        color: filled ? accent : accent.withOpacity(0.08),
+        borderRadius: BorderRadius.circular(14),
+        border: filled
+            ? null
+            : Border.all(color: accent.withOpacity(0.35)),
       ),
       child: ListTile(
         // Иконка того же размера, что у чатов в списке (typeIcon: 24),
         // и на той же оси: контейнер сдвинут margin-ом на 8, поэтому
-        // левый отступ плитки уменьшен на 8+1 (margin и рамка).
+        // левый отступ уменьшен так, чтобы иконка стояла на оси
+        // иконок чатов (margin 16 + отступ 7 + рамка 1 = 24).
         contentPadding: const EdgeInsets.only(left: 7, right: 16),
-        leading: Icon(icon, color: accent, size: 24),
+        leading: Icon(icon, color: fg, size: 24),
         title: Text(
           title,
-          style: TextStyle(fontWeight: FontWeight.w600, color: accent),
+          style: TextStyle(fontWeight: FontWeight.w700, color: fg),
         ),
         subtitle: subtitle == null
             ? null
@@ -119,6 +129,8 @@ class HistoryChatList extends StatelessWidget {
   final Color? selectedColor;
   final Color? subtitleColor;
   final Color? headerColor;
+  final Color? textColor;
+  final Color? accentColor;
 
   final ValueChanged<Chat> onOpen;
   final ValueChanged<Chat> onDelete;
@@ -136,6 +148,8 @@ class HistoryChatList extends StatelessWidget {
     this.selectedColor,
     this.subtitleColor,
     this.headerColor,
+    this.textColor,
+    this.accentColor,
   });
 
   static bool _hasAny(String value, List<String> keys) {
@@ -206,9 +220,10 @@ class HistoryChatList extends StatelessWidget {
 
   /// Иконка типа среднего размера (не мелкая и не огромная) с ключом,
   /// по которому тест находит её для конкретного чата.
-  static Widget typeIcon(Chat c) => Icon(
+  static Widget typeIcon(Chat c, {Color? color}) => Icon(
         iconOf(c),
         size: 24,
+        color: color,
         key: ValueKey<String>('chat_icon_${c.id}'),
       );
 
@@ -293,14 +308,28 @@ class HistoryChatList extends StatelessWidget {
       ),
       confirmDismiss: (_) => confirmDeleteChat(context, c.title),
       onDismissed: (_) => onDelete(c),
-      child: ListTile(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 1),
+        child: ListTile(
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
+        ),
         selected: c.id == currentChat?.id,
         selectedTileColor: selectedColor,
-        leading: typeIcon(c),
+        leading: typeIcon(
+          c,
+          color: c.id == currentChat?.id ? accentColor : subtitleColor,
+        ),
         title: Text(
           c.title,
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            color: textColor,
+            fontWeight: c.id == currentChat?.id
+                ? FontWeight.w600
+                : FontWeight.w400,
+          ),
         ),
         subtitle: Text(
           // Даты в подстроке больше нет (L6b): только счётчик и стоимость.
@@ -322,6 +351,7 @@ class HistoryChatList extends StatelessWidget {
             : null,
         onTap: enabled ? () => onOpen(c) : null,
         onLongPress: enabled ? () => _showRowMenu(context, c) : null,
+        ),
       ),
     );
   }
@@ -332,13 +362,13 @@ class HistoryChatList extends StatelessWidget {
     for (final s in groupChats(chats)) {
       children.add(
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+          padding: const EdgeInsets.fromLTRB(20, 16, 20, 6),
           child: Text(
-            s.label,
+            s.label.toUpperCase(),
             style: TextStyle(
-              fontSize: 12,
+              fontSize: 11,
               fontWeight: FontWeight.w700,
-              letterSpacing: 0.4,
+              letterSpacing: 1.1,
               color: headerColor,
             ),
           ),
@@ -385,7 +415,12 @@ class HistoryDrawer extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final p0 = settings.palette;
     return Drawer(
+      backgroundColor: p0.bg,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.horizontal(right: Radius.circular(24)),
+      ),
       child: SafeArea(
         child: ListenableBuilder(
           listenable: Listenable.merge(<Listenable>[store, settings]),
@@ -394,25 +429,37 @@ class HistoryDrawer extends StatelessWidget {
             return Column(
               children: [
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(20, 20, 20, 8),
+                  padding: const EdgeInsets.fromLTRB(20, 20, 20, 14),
                   child: Align(
                     alignment: Alignment.centerLeft,
-                    child: Text(
-                      'Чаты',
-                      style: TextStyle(
-                        fontSize: 22,
-                        fontWeight: FontWeight.w700,
-                        color: p.text,
-                      ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'GenTech',
+                          style: TextStyle(
+                            fontFamily: 'PT Serif',
+                            fontSize: 28,
+                            fontWeight: FontWeight.w700,
+                            color: p.text,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          'чат-бот · Polza + RouterAI',
+                          style: TextStyle(fontSize: 13, color: p.muted),
+                        ),
+                      ],
                     ),
                   ),
                 ),
                 HistoryActionTile(
                   containerKey: const Key('history_action_new'),
-                  icon: Icons.add_comment_outlined,
+                  icon: Icons.add,
                   title: 'Новый чат',
                   accent: p.accent,
                   muted: p.muted,
+                  filled: true,
                   enabled: enabled,
                   onTap: () {
                     onNewChat?.call();
@@ -425,24 +472,6 @@ class HistoryDrawer extends StatelessWidget {
                     onOpened();
                   },
                 ),
-                HistoryActionTile(
-                  containerKey: const Key('history_action_gallery'),
-                  icon: Icons.photo_library_outlined,
-                  title: 'Галерея',
-                  subtitle: 'Сгенерированные изображения и видео',
-                  accent: p.accent,
-                  muted: p.muted,
-                  onTap: () {
-                    final nav = Navigator.of(context);
-                    nav.pop();
-                    nav.push(
-                      MaterialPageRoute<void>(
-                        builder: (_) => const ArtifactsGalleryScreen(),
-                      ),
-                    );
-                  },
-                ),
-                const Divider(height: 1),
                 Expanded(
                   child: store.chats.isEmpty
                       ? Center(
@@ -460,7 +489,9 @@ class HistoryDrawer extends StatelessWidget {
                           currency: settings.currency,
                           selectedColor: p.userBg,
                           subtitleColor: p.muted,
-                          headerColor: p.muted,
+                          headerColor: p.accent.withOpacity(0.85),
+                          textColor: p.text,
+                          accentColor: p.accent,
                           onOpen: (c) {
                             // L6a: модель чата восстанавливается ДО
                             // активации — шапка быстрого доступа и
@@ -474,6 +505,34 @@ class HistoryDrawer extends StatelessWidget {
                           onDelete: (c) => store.delete(c),
                         ),
                 ),
+                Divider(height: 1, color: p.divider),
+                ListTile(
+                  key: const Key('history_action_gallery'),
+                  contentPadding: const EdgeInsets.only(left: 24, right: 16),
+                  leading: Icon(
+                    Icons.photo_library_outlined,
+                    color: p.muted,
+                    size: 24,
+                  ),
+                  title: Text(
+                    'Галерея',
+                    style: TextStyle(color: p.text),
+                  ),
+                  subtitle: Text(
+                    'Сгенерированные изображения и видео',
+                    style: TextStyle(color: p.muted, fontSize: 12),
+                  ),
+                  onTap: () {
+                    final nav = Navigator.of(context);
+                    nav.pop();
+                    nav.push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => const ArtifactsGalleryScreen(),
+                      ),
+                    );
+                  },
+                ),
+                const SizedBox(height: 8),
               ],
             );
           },
