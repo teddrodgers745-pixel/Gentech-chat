@@ -267,10 +267,10 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
           ),
         ],
       ),
-      body: _loading && summary == null
-          ? const Center(child: CircularProgressIndicator())
-          : _error != null && summary == null
-              ? Center(
+      body: summary == null
+          ? (_loading
+              ? const Center(child: CircularProgressIndicator())
+              : Center(
                   child: Padding(
                     padding: const EdgeInsets.all(24),
                     child: Text(
@@ -279,8 +279,8 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                       textAlign: TextAlign.center,
                     ),
                   ),
-                )
-              : ListView(
+                ))
+          : ListView(
                   padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
                   children: [
                     Text(
@@ -298,63 +298,63 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                         _amountRow(
                           p,
                           'Сегодня',
-                          Money.rubText(summary!.todayNano),
-                          subtitle: summary!.todayReservedNano > 0 ||
-                                  summary!.hasUnboundedReserve
+                          Money.rubText(summary.todayNano),
+                          subtitle: summary.todayReservedNano > 0 ||
+                                  summary.hasUnboundedReserve
                               ? 'В резерве: '
-                                  '${Money.rubText(summary!.todayReservedNano)}'
-                                  '${summary!.hasUnboundedReserve ? ' и резерв без максимума' : ''}'
+                                  '${Money.rubText(summary.todayReservedNano)}'
+                                  '${summary.hasUnboundedReserve ? ' и резерв без максимума' : ''}'
                               : '',
                           strong: true,
                         ),
                         _amountRow(
                           p,
                           'Этот месяц',
-                          Money.rubText(summary!.monthNano),
-                          subtitle: summary!.monthReservedNano > 0
+                          Money.rubText(summary.monthNano),
+                          subtitle: summary.monthReservedNano > 0
                               ? 'В резерве: '
-                                  '${Money.rubText(summary!.monthReservedNano)}'
+                                  '${Money.rubText(summary.monthReservedNano)}'
                               : '',
                           strong: true,
                         ),
-                        if (summary!.unknownCount > 0)
+                        if (summary.unknownCount > 0)
                           _amountRow(
                             p,
                             'Цена не уточнена',
-                            '${summary!.unknownCount} операц.',
+                            '${summary.unknownCount} операц.',
                             subtitle:
                                 'Провайдер сумму не сообщил — это не ноль, '
                                 'в итоги выше не входит',
                           ),
-                        if (summary!.preliminaryNano > 0)
+                        if (summary.preliminaryNano > 0)
                           _amountRow(
                             p,
                             'Предварительные оценки',
-                            '≈ ${Money.rubText(summary!.preliminaryNano)}',
+                            '≈ ${Money.rubText(summary.preliminaryNano)}',
                             subtitle:
                                 'Оценка каталога, не списание; в итоги '
                                 'выше не входит',
                           ),
-                        if (summary!.baselineTotalNano > 0 ||
-                            summary!.ledgerStartedAt != null)
+                        if (summary.baselineTotalNano > 0 ||
+                            summary.ledgerStartedAt != null)
                           _amountRow(
                             p,
                             'До журнала',
-                            Money.rubText(summary!.baselineTotalNano),
-                            subtitle: summary!.ledgerStartedAt == null
+                            Money.rubText(summary.baselineTotalNano),
+                            subtitle: summary.ledgerStartedAt == null
                                 ? 'Итог чатов до перехода на журнал'
                                 : 'Итог чатов до '
-                                    '${_dateText(summary!.ledgerStartedAt!)}; '
+                                    '${_dateText(summary.ledgerStartedAt!)}; '
                                     'по дням задним числом не раскладывается',
                           ),
                       ],
                     ),
-                    if (summary!.byProviderMonth.isNotEmpty) ...[
+                    if (summary.byProviderMonth.isNotEmpty) ...[
                       _section(p, 'МЕСЯЦ ПО ПРОВАЙДЕРАМ'),
                       SettingsSectionCard(
                         palette: p,
                         children: [
-                          for (final e in (summary!.byProviderMonth.entries
+                          for (final e in (summary.byProviderMonth.entries
                               .toList()
                             ..sort((a, b) => b.value.compareTo(a.value))))
                             _amountRow(
@@ -365,12 +365,12 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                         ],
                       ),
                     ],
-                    if (summary!.byModelMonth.isNotEmpty) ...[
+                    if (summary.byModelMonth.isNotEmpty) ...[
                       _section(p, 'МЕСЯЦ ПО МОДЕЛЯМ'),
                       SettingsSectionCard(
                         palette: p,
                         children: [
-                          for (final e in (summary!.byModelMonth.entries
+                          for (final e in (summary.byModelMonth.entries
                               .toList()
                             ..sort((a, b) => b.value.compareTo(a.value))))
                             _amountRow(
@@ -431,7 +431,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                         ),
                       ],
                     ),
-                    if (summary!.openReservations.isNotEmpty) ...[
+                    if (summary.openReservations.isNotEmpty) ...[
                       _section(p, 'ОТКРЫТЫЕ РЕЗЕРВЫ'),
                       SettingsSectionCard(
                         palette: p,
@@ -443,7 +443,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                             'уверены, что списания не было.',
                             style: TextStyle(color: p.muted, fontSize: 13),
                           ),
-                          for (final r in summary!.openReservations)
+                          for (final r in summary.openReservations)
                             ListTile(
                               contentPadding: EdgeInsets.zero,
                               title: Text(
@@ -469,13 +469,13 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                     SettingsSectionCard(
                       palette: p,
                       children: [
-                        if (summary!.entries.isEmpty)
+                        if (summary.entries.isEmpty)
                           Text(
                             'Операций пока нет. Первая платная операция '
                             'появится здесь отдельной записью.',
                             style: TextStyle(color: p.muted, fontSize: 13),
                           ),
-                        for (final e in summary!.entries)
+                        for (final e in summary.entries)
                           ListTile(
                             contentPadding: EdgeInsets.zero,
                             title: Text(

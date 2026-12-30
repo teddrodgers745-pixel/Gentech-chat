@@ -4070,8 +4070,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         fullyKnown: !cancelled &&
             genError == null &&
             financeCost != null &&
-            financeCost!.cost != null &&
-            !financeCost!.isEstimate,
+            financeCost.cost != null &&
+            !financeCost.isEstimate,
       );
     }
     if (!cancelled && genError == null && sources.isNotEmpty) {
@@ -4416,7 +4416,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       reservationId: '$financeActionId:reserve',
       fullyKnown: genError == null &&
           financeCost != null &&
-          financeCost!.cost != null,
+          financeCost.cost != null,
     );
     if (!mounted) {
       await store.save();
@@ -4645,7 +4645,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       reservationId: '$financeActionId:reserve',
       fullyKnown: genError == null &&
           transcriptionCost != null &&
-          transcriptionCost!.cost != null,
+          transcriptionCost.cost != null,
     );
     if (!mounted) {
       await store.save();
