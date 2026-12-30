@@ -507,15 +507,26 @@ void main() {
   testWidgets('экран расходов: итоги, граница журнала, бюджеты',
       (tester) async {
     final (_, ledger) = fresh();
-    await ledger.record(entry(
-      'e1',
-      amountNano: rub(12.5),
-      at: DateTime.now(),
-    ));
+    // Настоящий SQLite внутри FakeAsync виджет-теста не завершается:
+    // запись и загрузка экрана — через runAsync, не pumpAndSettle
+    // (спиннер загрузки к тому же анимируется бесконечно).
+    await tester.runAsync(() async {
+      await ledger.record(entry(
+        'e1',
+        amountNano: rub(12.5),
+        at: DateTime.now(),
+      ));
+    });
     await tester.pumpWidget(
       MaterialApp(home: ExpensesScreen(ledger: ledger)),
     );
-    await tester.pumpAndSettle();
+    for (var i = 0; i < 30; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 100)),
+      );
+      await tester.pump();
+      if (find.text('Сегодня').evaluate().isNotEmpty) break;
+    }
     expect(find.text('Расходы и бюджеты'), findsOneWidget);
     expect(
       find.textContaining('только этого приложения'),
@@ -523,7 +534,17 @@ void main() {
     );
     expect(find.text('Сегодня'), findsOneWidget);
     expect(find.text('12,50 ₽'), findsWidgets);
+    await tester.scrollUntilVisible(
+      find.text('БЮДЖЕТЫ GENTECH'),
+      300,
+      scrollable: find.byType(Scrollable).first,
+    );
     expect(find.text('БЮДЖЕТЫ GENTECH'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('ОПЕРАЦИИ'),
+      300,
+      scrollable: find.byType(Scrollable).first,
+    );
     expect(find.text('ОПЕРАЦИИ'), findsOneWidget);
   });
 }
