@@ -11,6 +11,7 @@ import 'core/models/learned_reasoning.dart';
 import 'core/models/model_identity.dart';
 import 'core/auth/routerai_auth_service.dart';
 import 'core/catalog/provider_catalog_service.dart';
+import 'core/finance/finance_ledger.dart';
 import 'core/history/history_db.dart';
 import 'core/search/search_strategy.dart';
 import 'core/security/endpoint_policy.dart';
@@ -1152,6 +1153,27 @@ class ChatStore extends ChangeNotifier {
       : _historyDb = historyDb ?? HistoryDb.shared;
 
   HistoryDb _historyDb;
+
+  /// Финансовый журнал в той же базе, что история.
+  FinanceLedger get financeLedger =>
+      FinanceLedger(historyDb: _historyDb);
+
+  /// Подгрузить итоги журнала в чаты (исторический снимок + сумма
+  /// операций). Ошибка журнала историю не ломает: итоги остаются
+  /// прежними, экран расходов покажет ошибку сам.
+  Future<void> refreshFinanceTotals() async {
+    if (!usingSqlite) return;
+    try {
+      final totals = await financeLedger.chatTotals();
+      for (final chat in chats) {
+        chat.financeBaselineNano = totals.baselineByChat[chat.id] ?? 0;
+        chat.financeLedgerNano = totals.ledgerByChat[chat.id] ?? 0;
+        chat.financeHasUnknown = totals.chatsWithUnknown.contains(chat.id);
+      }
+      notifyListeners();
+    } catch (_) {}
+  }
+
   final List<Chat> chats = [];
   Chat? current;
 
@@ -1214,6 +1236,7 @@ class ChatStore extends ChangeNotifier {
       try {
         await _loadFromSqlite(p);
         _mode = HistoryMode.sqlite;
+        unawaited(refreshFinanceTotals());
         historyError = null;
         ChatHistoryGuard.markOk();
         notifyListeners();
@@ -1284,6 +1307,7 @@ class ChatStore extends ChangeNotifier {
       await p.setString(HistoryDb.migratedPrefsKey, '1');
       await _loadFromSqlite(p);
       _mode = HistoryMode.sqlite;
+      unawaited(refreshFinanceTotals());
       historyError = null;
     } catch (e) {
       // Откат: исходный JSON цел и остаётся рабочим хранилищем,
@@ -1542,6 +1566,7 @@ class ChatStore extends ChangeNotifier {
       );
       await p.setString(HistoryDb.migratedPrefsKey, '1');
       _mode = HistoryMode.sqlite;
+      unawaited(refreshFinanceTotals());
       historyError = null;
       _rememberPersistedShape();
     } catch (e) {

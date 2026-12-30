@@ -20,6 +20,7 @@ import '../core/storage.dart';
 import '../core/utils/currency_format.dart';
 import '../models.dart';
 import '../services/tts_service.dart';
+import 'expenses_screen.dart';
 import 'preset_edit_screen.dart';
 import '../theme.dart';
 import '../widgets/global_connection_section.dart';
@@ -321,6 +322,23 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ),
                     value: settings.showCost,
                     onChanged: (v) => settings.setShowCost(v),
+                  ),
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.receipt_long_outlined),
+                    title: const Text('Расходы и бюджеты'),
+                    subtitle: Text(
+                      'Журнал трат этого приложения: сегодня, месяц, '
+                      'операции и лимиты. Баланс провайдера — в '
+                      'карточках подключений выше',
+                      style: TextStyle(color: p.muted, fontSize: 12),
+                    ),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => const ExpensesScreen(),
+                      ),
+                    ),
                   ),
                   Padding(
                     padding: const EdgeInsets.symmetric(vertical: 4),

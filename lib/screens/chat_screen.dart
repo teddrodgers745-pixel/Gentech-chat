@@ -13,6 +13,9 @@ import 'package:path_provider/path_provider.dart';
 
 import '../app_state.dart';
 import '../core/catalog/catalog_entry.dart';
+import '../core/finance/finance_ledger.dart';
+import '../core/finance/money.dart';
+import '../core/finance/usage_cost.dart';
 import '../core/security/endpoint_policy.dart';
 import '../core/catalog/provider_catalog_service.dart';
 import '../core/auth/polza_auth_service.dart';
@@ -668,7 +671,9 @@ Future<void> handleRestoredJobEvent(GenerationEvent ev) async {
     _clearJobIdInSnapshot(ev.jobId);
     final rawKind = ev.kind.trim().toLowerCase();
     if (rawKind == 'audio') {
+      var audioMessageId = '';
       final touched = await _applyToJobParts(ev.jobId, (m, idx, part) {
+        audioMessageId = m.id;
         final path = ev.localPath.trim();
         final genId = ev.jobId.trim();
         m.parts[idx] = path.isNotEmpty
@@ -683,6 +688,18 @@ Future<void> handleRestoredJobEvent(GenerationEvent ev) async {
                 generationId: genId,
               );
       });
+      // Журнал: та же запись по generation id, что и живой путь
+      // озвучки; цена ещё не пришла — «уточняется», поздняя цена
+      // обновит эту строку, второй charge не создастся.
+      _financeRecord(UsageCost.entryFromMessageCost(
+        id: 'gen:${ev.jobId.trim()}',
+        kind: FinanceKind.tts,
+        cost: ev.cost,
+        chatId: touched?.id ?? '',
+        messageId: audioMessageId,
+        generationId: ev.jobId.trim(),
+        pendingWhenUnknown: true,
+      ));
       if (touched != null) {
         store.touch(touched);
         await store.save();
@@ -691,8 +708,12 @@ Future<void> handleRestoredJobEvent(GenerationEvent ev) async {
     }
     final cost = ev.cost;
     final storeKind = await _mediaKindFromJobsStore(ev.jobId);
+    var mediaMessageId = '';
+    var mediaKind = '';
     final touched = await _applyToJobParts(ev.jobId, (m, idx, part) {
+      mediaMessageId = m.id;
       final kind = _completedKindFor(ev.kind, storeKind, part.name);
+      mediaKind = kind;
       final path = ev.localPath.trim();
       // J1-media-cost: фактическая стоимость генерации сохраняется
       // в медиа-части и показывается под изображением/видео.
@@ -712,6 +733,22 @@ Future<void> handleRestoredJobEvent(GenerationEvent ev) async {
         }
       }
     });
+    // Журнал: опрос/восстановление существующей задачи — не новый
+    // charge. Запись по jobId та же, что создал живой путь; повтор
+    // события сумму не задваивает.
+    if (ev.jobId.trim().isNotEmpty) {
+      _financeRecord(UsageCost.entryFromMessageCost(
+        id: 'job:${ev.jobId.trim()}',
+        kind: mediaKind == AsyncJobRecord.kindImage
+            ? FinanceKind.image
+            : FinanceKind.video,
+        cost: cost,
+        chatId: touched?.id ?? '',
+        messageId: mediaMessageId,
+        generationId: ev.jobId.trim(),
+        pendingWhenUnknown: true,
+      ));
+    }
     if (touched != null) {
       store.touch(touched);
       await store.save();
@@ -807,23 +844,75 @@ Future<void> handleRestoredJobEvent(GenerationEvent ev) async {
   }
 }
 
+/// Провайдер для журнала по адресу подключения: Polza/RouterAI по
+/// домену, остальные — хост как есть (не выдумываем бренд).
+String _financeProviderId(String baseUrl) {
+  if (EndpointPolicy.isPolzaUrl(baseUrl)) return 'polza';
+  if (EndpointPolicy.isRouterAiUrl(baseUrl)) return 'routerai';
+  final host = EndpointPolicy.hostOf(baseUrl);
+  return host.isEmpty ? '' : host;
+}
+
+/// Запись журнала без блокировки чата: сбой журнала не ломает
+/// генерацию, но и не прячется — экран расходов покажет отсутствие
+/// записи, а резерв останется открытым и видимым.
+void _financeRecord(FinanceEntry entry) {
+  unawaited(() async {
+    try {
+      await store.financeLedger.record(entry);
+      await store.refreshFinanceTotals();
+    } catch (_) {}
+  }());
+}
+
+/// Завершение действия в журнале: записи + судьба резерва.
+void _financeSettle({
+  required List<FinanceEntry> entries,
+  String reservationId = '',
+  required bool fullyKnown,
+}) {
+  unawaited(() async {
+    try {
+      await store.financeLedger.settle(
+        entries: entries,
+        reservationId: reservationId,
+        fullyKnown: fullyKnown,
+      );
+      await store.refreshFinanceTotals();
+    } catch (_) {}
+  }());
+}
+
 /// L10-audio-result-cost: применяет стоимость к AudioPart конкретного
-/// сообщения и, только при фактическом изменении, увеличивает итог чата
-/// на добавленную рублёвую сумму. Повторные вызовы ничего не меняют.
+/// сообщения. Итог чата больше не накапливается в Chat.totalCost:
+/// сумма пишется в финансовый журнал по generation id, повтор и
+/// поздняя цена обновляют ту же запись, а не задваивают итог.
 bool _applyAudioCostOnMessage(
   Chat chat,
   ChatMessage message,
   MessageCost cost, {
   String generationId = '',
+  String providerId = '',
+  String modelId = '',
 }) {
+  final genId = generationId.trim();
+  _financeRecord(UsageCost.entryFromMessageCost(
+    id: genId.isNotEmpty ? 'gen:$genId' : '${message.id}:audio',
+    kind: FinanceKind.tts,
+    cost: cost,
+    providerId: providerId,
+    modelId: modelId,
+    chatId: chat.id,
+    messageId: message.id,
+    generationId: genId,
+    pendingWhenUnknown: genId.isNotEmpty,
+  ));
   final res = applyAudioCostToMessage(
     message,
     cost,
     generationId: generationId,
   );
-  if (!res.changed) return false;
-  if (res.addedRub > 0) chat.totalCost += res.addedRub;
-  return true;
+  return res.changed;
 }
 
 /// V8-video-show-immediately: подменяет VideoPart по ссылке на
@@ -2211,6 +2300,94 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     if (ok == true) await store.discardCorruptHistory();
   }
 
+  /// Проверка бюджета и резерв перед платным действием.
+  ///
+  /// null — журнал недоступен: действие не блокируем молча, но и
+  /// резерв не поставлен (экран расходов покажет отсутствие).
+  /// Строгий режим при недоступном журнале и заданных лимитах
+  /// блокирует честно: гарантировать бюджет без журнала нельзя.
+  Future<BudgetGateResult?> _financeGate({
+    required String reservationId,
+    required String kind,
+    required String baseUrl,
+    required String modelId,
+    String chatId = '',
+    int? maxNano,
+    bool isAuxiliary = false,
+  }) async {
+    try {
+      final result = await store.financeLedger.reserve(
+        reservationId: reservationId,
+        kind: kind,
+        providerId: _financeProviderId(baseUrl),
+        modelId: modelId,
+        chatId: chatId,
+        maxNano: maxNano,
+        isAuxiliary: isAuxiliary,
+      );
+      if (result.allowed && result.warning.isNotEmpty && mounted) {
+        _snack('Бюджет GenTech: ${result.warning}');
+      }
+      return result;
+    } catch (e) {
+      try {
+        final budgets = await store.financeLedger.budgets();
+        if (budgets.strict && budgets.hasAnyLimit) {
+          return BudgetGateResult(
+            allowed: false,
+            blockedReason: 'Журнал расходов недоступен ($e), '
+                'строгий бюджет гарантировать нельзя',
+          );
+        }
+      } catch (_) {}
+      return null;
+    }
+  }
+
+  /// Разумный максимум текстового действия из каталога: контекст ×
+  /// цена входа + лимит выхода × цена выхода. Нет цен, контекста
+  /// или валюты RUB — максимум честно неизвестен (null), а не
+  /// выдуманная цифра. Поиск/инструменты добавляют платные раунды
+  /// с неизвестным числом — максимум тоже неизвестен.
+  int? _financeTextMaxNano(
+    CatalogEntry? entry, {
+    required String baseUrl,
+    required bool searchOrTools,
+  }) {
+    if (entry == null || searchOrTools) return null;
+    final priceIn = entry.priceIn;
+    final priceOut = entry.priceOut;
+    final context = entry.contextLength;
+    if (priceIn == null || priceOut == null || context == null) {
+      return null;
+    }
+    if (!priceIn.isFinite || !priceOut.isFinite || context <= 0) {
+      return null;
+    }
+    final currency = entry.currency.trim().toUpperCase();
+    final rubPrices = currency == 'RUB' ||
+        (currency.isEmpty &&
+            (EndpointPolicy.isPolzaUrl(baseUrl) ||
+                EndpointPolicy.isRouterAiUrl(baseUrl)));
+    if (!rubPrices) return null;
+    final maxOut = entry.maxCompletionTokens ?? context;
+    if (maxOut <= 0) return null;
+    final rub = (context * priceIn + maxOut * priceOut) / 1000000;
+    if (!rub.isFinite || rub < 0) return null;
+    return (rub * Money.nanoPerUnit).ceil();
+  }
+
+  /// Максимум медиа/аудио-действия — известная оценка каталога в
+  /// рублях; неизвестная оценка максимумом не притворяется.
+  int? _financeEstimateMaxNano(CostEstimate estimate) {
+    final amount = estimate.estimatedUsd;
+    if (!estimate.isKnown || amount == null || !amount.isFinite) {
+      return null;
+    }
+    if (estimate.currency.trim().toUpperCase() != 'RUB') return null;
+    return Money.nanoFromNum(amount);
+  }
+
   void _snack(String text) {
     final messenger = ScaffoldMessenger.maybeOf(context);
     if (messenger == null) return;
@@ -2709,7 +2886,42 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     // баз, usage роутера уходит в стоимость сообщения как в
     // исследовании. Обычный чат без инструмента документа и
     // глубокое исследование не меняются.
+    // Журнал: роутер — отдельная платная операция вспомогательной
+    // модели со своим резервом и лимитом. Строгий бюджет может
+    // запретить именно роутер: тогда базы пропускаются честно, а
+    // основной ответ не блокируется чужим лимитом.
+    final routerActionId = newId();
+    var routerAllowed = true;
     if ((tool?.id == 'deep_research' || isDocumentTool) &&
+        txt.trim().isNotEmpty) {
+      CatalogEntry? routerEntry;
+      try {
+        routerEntry = await providerCatalog.lookup(
+          _catalogConnectionIdFor(cfg.baseUrl),
+          cfg.model.trim(),
+        );
+      } catch (_) {}
+      final gate = await _financeGate(
+        reservationId: '$routerActionId:reserve',
+        kind: FinanceKind.router,
+        baseUrl: cfg.baseUrl,
+        modelId: cfg.model.trim(),
+        chatId: target.id,
+        maxNano: _financeTextMaxNano(
+          routerEntry,
+          baseUrl: cfg.baseUrl,
+          searchOrTools: false,
+        ),
+        isAuxiliary: true,
+      );
+      if (gate != null && !gate.allowed) {
+        routerAllowed = false;
+        _snack('Бюджет GenTech: роутер научных баз пропущен. '
+            '${gate.blockedReason}');
+      }
+    }
+    if (routerAllowed &&
+        (tool?.id == 'deep_research' || isDocumentTool) &&
         txt.trim().isNotEmpty) {
       if (store.current?.id == target.id) _snack('Выбираю источники…');
       try {
@@ -2776,8 +2988,52 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         );
         apiTxt = '$apiTxt${result.promptSuffix}';
         preliminaryUsage = result.translationUsage;
+        // Журнал: цена роутера отдельной записью сразу; в стоимость
+        // сообщения она по-прежнему входит через preliminaryUsage,
+        // а _runCompletion второй раз её не записывает.
+        final routerCost = MessageCost.fromUsage(
+          result.translationUsage,
+          providerCurrency:
+              cfg.baseUrl.toLowerCase().contains('routerai.ru')
+                  ? 'RUB'
+                  : null,
+        );
+        _financeSettle(
+          entries: <FinanceEntry>[
+            UsageCost.entryFromMessageCost(
+              id: '$routerActionId:router',
+              kind: FinanceKind.router,
+              cost: routerCost,
+              providerId: _financeProviderId(cfg.baseUrl),
+              modelId: cfg.model.trim(),
+              chatId: target.id,
+              isAuxiliary: true,
+              note: 'выбор научных баз',
+            ),
+          ],
+          reservationId: '$routerActionId:reserve',
+          fullyKnown: routerCost?.cost != null,
+        );
       } catch (_) {
-        // Базы — дополнение, а не условие отправки.
+        // Базы — дополнение, а не условие отправки. Резерв роутера
+        // при сбое после отправки не освобождается сам: провайдер
+        // мог списать, запись честно неизвестна.
+        _financeSettle(
+          entries: <FinanceEntry>[
+            UsageCost.entryFromMessageCost(
+              id: '$routerActionId:router',
+              kind: FinanceKind.router,
+              cost: null,
+              providerId: _financeProviderId(cfg.baseUrl),
+              modelId: cfg.model.trim(),
+              chatId: target.id,
+              isAuxiliary: true,
+              note: 'роутер не ответил, цена неизвестна',
+            ),
+          ],
+          reservationId: '$routerActionId:reserve',
+          fullyKnown: false,
+        );
       }
       if (!mounted) return;
     }
@@ -3262,6 +3518,32 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       baseUrl: conn.baseUrl,
     );
     final resumeJobId = snapshot?.jobId.trim() ?? '';
+    // Журнал: новая задача — резерв по оценке каталога; опрос уже
+    // существующей задачи (resume) нового charge не создаёт и
+    // резерв не ставит.
+    final financeActionId = newId();
+    var financeJobId = resumeJobId;
+    if (resumeJobId.isEmpty) {
+      final gate = await _financeGate(
+        reservationId: '$financeActionId:reserve',
+        kind: FinanceKind.image,
+        baseUrl: conn.baseUrl,
+        modelId: model,
+        chatId: chat.id,
+        maxNano: _financeEstimateMaxNano(estimate),
+      );
+      if (gate != null && !gate.allowed) {
+        reply.parts.removeWhere((p) => p is PendingPart);
+        reply
+          ..errorCode = 'budget'
+          ..errorText = 'Бюджет GenTech: картинка не отправлена. '
+              '${gate.blockedReason}';
+        _endGeneration(chat);
+        store.touch(chat);
+        await store.save();
+        return;
+      }
+    }
     final executor = ImagesApiExecutor(
       aspectRatio: aspectRatio,
       resumeJobId: resumeJobId.isEmpty ? null : resumeJobId,
@@ -3298,6 +3580,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         } else if (ev is SourcesReceived) {
           _mergeSources(sources, ev.sources);
         } else if (ev is GenProgress) {
+          if (ev.jobId.isNotEmpty) financeJobId = ev.jobId.trim();
           if (ev.jobId.isNotEmpty && snapshot != null) {
             if (snapshot.jobId.trim() != ev.jobId.trim()) {
               snapshot.jobId = ev.jobId;
@@ -3326,6 +3609,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         } else if (ev is GenCompleted) {
           // J1-media-cost: фактическая стоимость из usage задачи.
           mediaUsageCost = ev.cost;
+          if (ev.jobId.isNotEmpty) financeJobId = ev.jobId.trim();
         } else if (ev is GenerationFailure) {
           // F1-retry-resume: различаем две принципиально разные ошибки.
           // 1) Транзиентная сетевая ошибка ОПРОСА
@@ -3392,10 +3676,53 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       }
       if (lineCost != null) {
         reply.parts.add(TextPart('', cost: lineCost));
-        // Итог чата увеличивает только фактическое списание: оценка
-        // (isEstimate) в сумму не идёт ни при каком формате.
-        if (!lineCost.isEstimate) _addKnownRub(chat, lineCost);
       }
+      // Журнал: факт — подтверждённая запись, оценка каталога —
+      // предварительная (в фактический итог не входит, резерв
+      // остаётся уточняющимся: провайдер списал неизвестное).
+      _financeSettle(
+        entries: <FinanceEntry>[
+          UsageCost.entryFromMessageCost(
+            id: financeJobId.isNotEmpty
+                ? 'job:$financeJobId'
+                : '$financeActionId:image',
+            kind: FinanceKind.image,
+            cost: lineCost,
+            providerId: _financeProviderId(conn.baseUrl),
+            modelId: model,
+            chatId: chat.id,
+            messageId: reply.id,
+            generationId: financeJobId,
+          ),
+        ],
+        reservationId:
+            resumeJobId.isEmpty ? '$financeActionId:reserve' : '',
+        fullyKnown: lineCost != null &&
+            lineCost.cost != null &&
+            !lineCost.isEstimate,
+      );
+    }
+    if (genError != null && resumeJobId.isEmpty) {
+      // Ошибка/отмена после отправки: резерв не освобождается сам.
+      _financeSettle(
+        entries: <FinanceEntry>[
+          UsageCost.entryFromMessageCost(
+            id: financeJobId.isNotEmpty
+                ? 'job:$financeJobId'
+                : '$financeActionId:image',
+            kind: FinanceKind.image,
+            cost: mediaUsageCost,
+            providerId: _financeProviderId(conn.baseUrl),
+            modelId: model,
+            chatId: chat.id,
+            messageId: reply.id,
+            generationId: financeJobId,
+            note: 'генерация не завершилась, цена уточняется',
+          ),
+        ],
+        reservationId: '$financeActionId:reserve',
+        fullyKnown: false,
+      );
     }
     if (genError == null &&
         chat.messages.contains(reply) &&
@@ -3556,6 +3883,32 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       isVideo: true,
       baseUrl: conn.baseUrl,
     );
+    // Журнал: новая задача — резерв по оценке каталога; опрос уже
+    // существующей задачи нового charge не создаёт.
+    final financeActionId = newId();
+    var financeJobId = resumeJobId;
+    MessageCost? financeCost;
+    if (resumeJobId.isEmpty) {
+      final gate = await _financeGate(
+        reservationId: '$financeActionId:reserve',
+        kind: FinanceKind.video,
+        baseUrl: conn.baseUrl,
+        modelId: model,
+        chatId: chat.id,
+        maxNano: _financeEstimateMaxNano(estimate),
+      );
+      if (gate != null && !gate.allowed) {
+        reply.parts.clear();
+        reply
+          ..errorCode = 'budget'
+          ..errorText = 'Бюджет GenTech: видео не отправлено. '
+              '${gate.blockedReason}';
+        _endGeneration(chat);
+        store.touch(chat);
+        await store.save();
+        return;
+      }
+    }
     GenError? genError;
     var cancelled = false;
     final sources = <String>[];
@@ -3588,6 +3941,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
 
       await for (final ev in events) {
         if (ev is GenProgress) {
+          if (ev.jobId.isNotEmpty) financeJobId = ev.jobId.trim();
           if (snapshot != null && ev.jobId.isNotEmpty) {
             if (snapshot.jobId.trim() != ev.jobId.trim()) {
               snapshot.jobId = ev.jobId;
@@ -3620,9 +3974,10 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
           if (snapshot != null) snapshot.jobId = '';
           final path = ev.localPath.trim();
           final cost = ev.cost;
-          // J1-media-cost: фактическая стоимость генерации — в медиа-части
-          // (строка под видео) и в суммарной стоимости чата.
-          if (cost != null) _addKnownRub(chat, cost);
+          financeCost = cost;
+          if (ev.jobId.isNotEmpty) financeJobId = ev.jobId.trim();
+          // J1-media-cost: фактическая стоимость генерации — в
+          // медиа-части (строка под видео) и в журнале по jobId.
           reply.parts
             ..clear()
             ..add(
@@ -3689,6 +4044,35 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       reply
         ..errorCode = genError.code
         ..errorText = GenErrorMapper.detailsOf(genError);
+    }
+    // Журнал: завершённая задача — запись по jobId (та же, что при
+    // восстановлении/опросе); отмена и ошибка после отправки резерв
+    // не освобождают, цена честно уточняется.
+    if (resumeJobId.isEmpty || financeCost != null) {
+      _financeSettle(
+        entries: <FinanceEntry>[
+          UsageCost.entryFromMessageCost(
+            id: financeJobId.isNotEmpty
+                ? 'job:$financeJobId'
+                : '$financeActionId:video',
+            kind: FinanceKind.video,
+            cost: financeCost,
+            providerId: _financeProviderId(conn.baseUrl),
+            modelId: model,
+            chatId: chat.id,
+            messageId: reply.id,
+            generationId: financeJobId,
+            pendingWhenUnknown: financeJobId.isNotEmpty,
+          ),
+        ],
+        reservationId:
+            resumeJobId.isEmpty ? '$financeActionId:reserve' : '',
+        fullyKnown: !cancelled &&
+            genError == null &&
+            financeCost != null &&
+            financeCost!.cost != null &&
+            !financeCost!.isEstimate,
+      );
     }
     if (!cancelled && genError == null && sources.isNotEmpty) {
       _attachSourcesToReply(reply, sources);
@@ -3877,6 +4261,38 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     store.touch(chat);
     _toEnd();
 
+    // Журнал: резерв озвучки по оценке каталога за символы, если
+    // каталог её дал; токенная цена максимумом не притворяется.
+    final financeActionId = newId();
+    MessageCost? financeCost;
+    var financeGenId = '';
+    final ttsEstimate = await _estimateWithCatalog(
+      modelId: conn.model.trim(),
+      prompt: prompt,
+      parameters: parameters,
+      isVideo: false,
+      baseUrl: conn.baseUrl,
+    );
+    final gate = await _financeGate(
+      reservationId: '$financeActionId:reserve',
+      kind: FinanceKind.tts,
+      baseUrl: conn.baseUrl,
+      modelId: conn.model.trim(),
+      chatId: chat.id,
+      maxNano: _financeEstimateMaxNano(ttsEstimate),
+    );
+    if (gate != null && !gate.allowed) {
+      reply.parts.removeWhere((p) => p is PendingPart);
+      reply
+        ..errorCode = 'budget'
+        ..errorText = 'Бюджет GenTech: озвучка не отправлена. '
+            '${gate.blockedReason}';
+      _endGeneration(chat);
+      store.touch(chat);
+      await store.save();
+      return;
+    }
+
     final request = GenerationRequest(
       baseUrl: conn.baseUrl,
       apiKey: conn.apiKey,
@@ -3909,12 +4325,16 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                 : AudioPart.fromUrl(url, generationId: genId);
             _upsertAudioPart(reply, part);
             audioDelivered = true;
+            financeGenId = genId;
+            financeCost = ev.cost;
             if (ev.cost != null &&
                 _applyAudioCostOnMessage(
                   chat,
                   reply,
                   ev.cost!,
                   generationId: genId,
+                  providerId: _financeProviderId(conn.baseUrl),
+                  modelId: conn.model.trim(),
                 )) {
               store.touch(chat);
             }
@@ -3925,11 +4345,15 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
           // L10-audio-result-cost: поздняя стоимость уже показанного
           // аудио. Повтор безопасен: applyAudioCostToMessage не меняет
           // часть и не прибавляет итог второй раз.
+          financeGenId = ev.jobId.trim();
+          financeCost = ev.cost;
           if (_applyAudioCostOnMessage(
             chat,
             reply,
             ev.cost,
             generationId: ev.jobId.trim(),
+            providerId: _financeProviderId(conn.baseUrl),
+            modelId: conn.model.trim(),
           )) {
             store.touch(chat);
           }
@@ -3970,6 +4394,30 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     } else {
       reply.parts.removeWhere((p) => p is PendingPart);
     }
+    // Журнал: запись по generation id та же, что применил helper
+    // выше и что обновит поздняя цена; резерв закрывается только
+    // при известной цене, иначе остаётся «уточняется».
+    _financeSettle(
+      entries: <FinanceEntry>[
+        UsageCost.entryFromMessageCost(
+          id: financeGenId.isNotEmpty
+              ? 'gen:$financeGenId'
+              : '$financeActionId:tts',
+          kind: FinanceKind.tts,
+          cost: financeCost,
+          providerId: _financeProviderId(conn.baseUrl),
+          modelId: conn.model.trim(),
+          chatId: chat.id,
+          messageId: reply.id,
+          generationId: financeGenId,
+          pendingWhenUnknown: financeGenId.isNotEmpty,
+        ),
+      ],
+      reservationId: '$financeActionId:reserve',
+      fullyKnown: genError == null &&
+          financeCost != null &&
+          financeCost!.cost != null,
+    );
     if (!mounted) {
       await store.save();
       return;
@@ -4102,6 +4550,28 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     store.touch(chat);
     _toEnd();
 
+    // Журнал: максимум распознавания каталог честно не ограничивает
+    // (цена за длительность/токены) — резерв без максимума.
+    final financeActionId = newId();
+    final gate = await _financeGate(
+      reservationId: '$financeActionId:reserve',
+      kind: FinanceKind.stt,
+      baseUrl: conn.baseUrl,
+      modelId: conn.model.trim(),
+      chatId: chat.id,
+    );
+    if (gate != null && !gate.allowed) {
+      reply.parts.removeWhere((p) => p is PendingPart);
+      reply
+        ..errorCode = 'budget'
+        ..errorText = 'Бюджет GenTech: распознавание не отправлено. '
+            '${gate.blockedReason}';
+      _endGeneration(chat);
+      store.touch(chat);
+      await store.save();
+      return;
+    }
+
     final request = GenerationRequest(
       baseUrl: conn.baseUrl,
       apiKey: conn.apiKey,
@@ -4154,13 +4624,29 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       chat.messages.remove(reply);
     } else {
       reply.parts.removeWhere((p) => p is PendingPart);
-      // A2-6: стоимость распознавания — в строке стоимости под ответом
-      // и в суммарной стоимости чата. Неизвестная сумма не добавляется.
+      // A2-6: стоимость распознавания — в строке стоимости под
+      // ответом и в журнале. Неизвестная сумма не выдумывается.
       if (transcriptionCost != null) {
         reply.parts.add(TextPart('', cost: transcriptionCost));
-        _addKnownRub(chat, transcriptionCost);
       }
     }
+    _financeSettle(
+      entries: <FinanceEntry>[
+        UsageCost.entryFromMessageCost(
+          id: '$financeActionId:stt',
+          kind: FinanceKind.stt,
+          cost: transcriptionCost,
+          providerId: _financeProviderId(conn.baseUrl),
+          modelId: conn.model.trim(),
+          chatId: chat.id,
+          messageId: reply.id,
+        ),
+      ],
+      reservationId: '$financeActionId:reserve',
+      fullyKnown: genError == null &&
+          transcriptionCost != null &&
+          transcriptionCost!.cost != null,
+    );
     if (!mounted) {
       await store.save();
       return;
@@ -5025,11 +5511,13 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     // L59: лимит вывода каталога для документального запроса.
     int? catalogMaxCompletionTokens;
     var catalogSupportedParams = const <String>[];
+    CatalogEntry? catalogEntry;
     try {
       final entry = await providerCatalog.lookup(
         _catalogConnectionIdFor(cfg.baseUrl),
         cfg.model.trim(),
       );
+      catalogEntry = entry;
       modelAcceptsTools = entry.supportsTools != false;
       catalogMaxCompletionTokens = entry.maxCompletionTokens;
       catalogSupportedParams = entry.supportedParams;
@@ -5120,20 +5608,15 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     // L42: стоимость и источники уже полученных раундов прерванного
     // ответа не теряются и не дублируются: старые TextPart с
     // метаданными снимаются, итог пересобирается одной частью.
-    var previouslyCountedRub = 0.0;
     if (existingReply != null) {
       for (final part in List<MessagePart>.of(reply.parts)) {
         if (part is TextPart && part.text.isEmpty) {
           if (part.cost != null) {
+            // L51/журнал: эта сумма уже оплачена и записана при
+            // прерывании (или входит в исторический итог до
+            // журнала) — в показанный итог входит, в журнал второй
+            // раз не пишется.
             roundCosts.add(part.cost!);
-            // L51: эта сумма уже вошла в итог чата при прерывании —
-            // при пересборке после «Продолжить» не считать второй раз.
-            final prev = part.cost!;
-            if (prev.cost != null &&
-                prev.currency.trim().toUpperCase() == 'RUB' &&
-                !prev.isEstimate) {
-              previouslyCountedRub += prev.cost!;
-            }
           }
           _mergeSources(sources, part.sources);
           reply.parts.remove(part);
@@ -5157,6 +5640,41 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     // Теперь единственный источник reply.content — цикл await for ниже:
     // контент собирается строго последовательно из StreamChunk (порции
     // пейсера + flush-остаток), без гонки между Ticker и контроллером.
+
+    // Журнал и бюджеты: резерв перед отправкой одной транзакцией с
+    // проверкой лимитов. Раунды именно этого запуска записываются
+    // отдельными операциями; оплаченное до «Продолжить» и цена
+    // роутера уже в журнале и второй раз не записываются.
+    final financeActionId = newId();
+    final searchAtRun =
+        requestContext?.searchEnabled ?? chatSearch.enabled;
+    final gate = await _financeGate(
+      reservationId: '$financeActionId:reserve',
+      kind: FinanceKind.answer,
+      baseUrl: cfg.baseUrl,
+      modelId: cfg.model.trim(),
+      chatId: chat.id,
+      maxNano: _financeTextMaxNano(
+        catalogEntry,
+        baseUrl: cfg.baseUrl,
+        searchOrTools: searchAtRun ||
+            toolNeedsFetch ||
+            chatToolId == 'deep_research',
+      ),
+    );
+    if (gate != null && !gate.allowed) {
+      reply
+        ..errorCode = 'budget'
+        ..errorText = 'Бюджет GenTech: запрос не отправлен. '
+            '${gate.blockedReason}. Лимиты меняются в настройках: '
+            '«ЭКОНОМИКА» → «Расходы и бюджеты».';
+      _endGeneration(chat);
+      store.touch(chat);
+      await store.save();
+      return null;
+    }
+    final newRoundCosts = <MessageCost>[];
+    var sawToolCall = false;
 
     try {
       final tools = await _activeTools();
@@ -5188,6 +5706,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         ),
       )) {
         if (ch.toolName != null) {
+          sawToolCall = true;
           final jobId = (ch.toolJobId ?? '').trim();
           if (ch.toolStatus == toolStatusRunning) {
             if (jobId.isNotEmpty) {
@@ -5247,7 +5766,10 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                     ? 'RUB'
                     : null,
           );
-          if (roundCost != null) roundCosts.add(roundCost);
+          if (roundCost != null) {
+            roundCosts.add(roundCost);
+            newRoundCosts.add(roundCost);
+          }
         }
         _mergeSources(sources, ch.sources);
         _scheduleUi();
@@ -5341,7 +5863,54 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         cost: usageCost,
         sources: List<String>.of(sources),
       ));
-      _addKnownRub(chat, usageCost, subtractRub: previouslyCountedRub);
+    }
+    // Журнал: каждый раунд этого запуска — отдельная запись;
+    // родительский usage уже включает серверный поиск провайдера,
+    // отдельной суммой поиск не прибавляется. Прерывание/отмена/
+    // ошибка сохраняют уже оплаченные раунды, резерв при неполной
+    // цене остаётся «уточняется», а не освобождается.
+    {
+      final entries = <FinanceEntry>[
+        for (var i = 0; i < newRoundCosts.length; i++)
+          UsageCost.entryFromMessageCost(
+            id: '$financeActionId:round:$i',
+            kind: sawToolCall
+                ? FinanceKind.toolModel
+                : FinanceKind.answer,
+            cost: newRoundCosts[i],
+            providerId: _financeProviderId(cfg.baseUrl),
+            modelId: cfg.model.trim(),
+            chatId: chat.id,
+            messageId: reply.id,
+            note: searchAtRun
+                ? 'включая серверный поиск провайдера, если был'
+                : '',
+          ),
+      ];
+      if (entries.isEmpty) {
+        entries.add(UsageCost.entryFromMessageCost(
+          id: '$financeActionId:round:0',
+          kind: FinanceKind.answer,
+          cost: null,
+          providerId: _financeProviderId(cfg.baseUrl),
+          modelId: cfg.model.trim(),
+          chatId: chat.id,
+          messageId: reply.id,
+          note: 'usage отсутствует в ответе',
+        ));
+      }
+      final fullyKnown = err == null &&
+          !service.wasCancelled &&
+          incompleteKind.isEmpty &&
+          newRoundCosts.isNotEmpty &&
+          newRoundCosts.every(
+            (c) => c.cost != null && c.cost!.isFinite && !c.isPartial,
+          );
+      _financeSettle(
+        entries: entries,
+        reservationId: '$financeActionId:reserve',
+        fullyKnown: fullyKnown,
+      );
     }
     if (err == null &&
         chat.messages.contains(reply) &&
@@ -5368,20 +5937,11 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     return success ? reply : null;
   }
 
-  /// Прибавляет к суммарной стоимости чата только известную рублёвую
-  /// сумму: неизвестная сумма (cost == null), нечисловое значение или
-  /// сумма в чужой валюте не прибавляется и не переводится наугад
-  /// фиксированным курсом. «Нет суммы» — это null cost, а не ноль.
-  ///
-  /// L10-money-format: суммы с признаком оценки (isEstimate == true)
-  /// сюда не доходят — факт и прогноз раздельны (см. _generateImage).
-  static void _addKnownRub(Chat chat, MessageCost cost,
-      {double subtractRub = 0}) {
-    final amount = cost.cost;
-    if (amount == null || !amount.isFinite) return;
-    if (cost.currency.trim().toUpperCase() != 'RUB') return;
-    chat.totalCost += amount - subtractRub;
-  }
+  // Итог чата больше не накапливается в Chat.totalCost: каждая
+  // платная операция пишется в финансовый журнал (finance_* в той
+  // же SQLite-базе), totalCost заморожен как исторический итог до
+  // журнала. Оценка (isEstimate) в фактический итог не входит —
+  // в журнале она предварительная запись.
 
   /// Итоговая стоимость раундов одного ответа: счётчики токенов
   /// складываются всегда; суммы — только когда все раунды с суммой
@@ -5861,14 +6421,62 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
             savedLevel: settings.reasoningLevel,
             defaultEffort: caps.reasoningDefault,
           );
-    final result = await ChatService().sendMessageResult(
+    // Журнал: правка документа — отдельная платная операция со
+    // своим резервом; строгий бюджет блокирует до отправки.
+    final financeActionId = newId();
+    CatalogEntry? canvasEntry;
+    try {
+      canvasEntry = await providerCatalog.lookup(
+        _catalogConnectionIdFor(cfg.baseUrl),
+        cfg.model.trim(),
+      );
+    } catch (_) {}
+    final gate = await _financeGate(
+      reservationId: '$financeActionId:reserve',
+      kind: FinanceKind.canvasEdit,
       baseUrl: cfg.baseUrl,
-      apiKey: cfg.apiKey,
-      model: cfg.model,
-      messages: buildCanvasEditMessages(request),
-      temperature: cfg.temperature,
-      reasoningEffort: reasoningEffort,
+      modelId: cfg.model.trim(),
+      chatId: store.current?.id ?? '',
+      maxNano: _financeTextMaxNano(
+        canvasEntry,
+        baseUrl: cfg.baseUrl,
+        searchOrTools: false,
+      ),
     );
+    if (gate != null && !gate.allowed) {
+      throw Exception(
+          'Бюджет GenTech: правка не отправлена. ${gate.blockedReason}');
+    }
+    final ChatResult result;
+    try {
+      result = await ChatService().sendMessageResult(
+        baseUrl: cfg.baseUrl,
+        apiKey: cfg.apiKey,
+        model: cfg.model,
+        messages: buildCanvasEditMessages(request),
+        temperature: cfg.temperature,
+        reasoningEffort: reasoningEffort,
+      );
+    } catch (e) {
+      // Отключение/ошибка после отправки: резерв не освобождается,
+      // цена честно неизвестна.
+      _financeSettle(
+        entries: <FinanceEntry>[
+          UsageCost.entryFromMessageCost(
+            id: '$financeActionId:canvas',
+            kind: FinanceKind.canvasEdit,
+            cost: null,
+            providerId: _financeProviderId(cfg.baseUrl),
+            modelId: cfg.model.trim(),
+            chatId: store.current?.id ?? '',
+            note: 'правка не завершилась: ${request.title}',
+          ),
+        ],
+        reservationId: '$financeActionId:reserve',
+        fullyKnown: false,
+      );
+      rethrow;
+    }
     final text = normalizeCanvasEditResult(request, result.text);
     if (text.trim().isEmpty) {
       throw Exception('Модель вернула пустой текст.');
@@ -5877,6 +6485,21 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       result.usage,
       providerCurrency:
           cfg.baseUrl.toLowerCase().contains('routerai.ru') ? 'RUB' : null,
+    );
+    _financeSettle(
+      entries: <FinanceEntry>[
+        UsageCost.entryFromMessageCost(
+          id: '$financeActionId:canvas',
+          kind: FinanceKind.canvasEdit,
+          cost: cost,
+          providerId: _financeProviderId(cfg.baseUrl),
+          modelId: cfg.model.trim(),
+          chatId: store.current?.id ?? '',
+          note: request.title,
+        ),
+      ],
+      reservationId: '$financeActionId:reserve',
+      fullyKnown: cost?.cost != null,
     );
     var costLabel = settings.showCost ? 'Стоимость неизвестна' : '';
     if (cost != null) {

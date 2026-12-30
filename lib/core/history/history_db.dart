@@ -176,7 +176,72 @@ class HistoryDb {
         migrated_at TEXT NOT NULL,
         schema_version INTEGER NOT NULL
       )''');
+    // Финансовый журнал и бюджеты живут в той же базе, что история:
+    // одна транзакция на проверку бюджета и резерв, один файл для
+    // бэкапа. Таблицы добавляются IF NOT EXISTS при открытии —
+    // существующая история и её квитанция не трогаются.
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS finance_entries (
+        id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL,
+        provider_id TEXT NOT NULL DEFAULT '',
+        connection_id TEXT NOT NULL DEFAULT '',
+        model_id TEXT NOT NULL DEFAULT '',
+        chat_id TEXT NOT NULL DEFAULT '',
+        message_id TEXT NOT NULL DEFAULT '',
+        generation_id TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL,
+        amount_nano INTEGER,
+        currency TEXT NOT NULL DEFAULT 'RUB',
+        raw_amount TEXT NOT NULL DEFAULT '',
+        is_auxiliary INTEGER NOT NULL DEFAULT 0,
+        prompt_tokens INTEGER NOT NULL DEFAULT 0,
+        completion_tokens INTEGER NOT NULL DEFAULT 0,
+        note TEXT NOT NULL DEFAULT '',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        day_key TEXT NOT NULL,
+        month_key TEXT NOT NULL
+      )''');
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_finance_entries_day '
+      'ON finance_entries(day_key, status)',
+    );
+    await db.execute(
+      'CREATE INDEX IF NOT EXISTS idx_finance_entries_chat '
+      'ON finance_entries(chat_id)',
+    );
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS finance_reservations (
+        id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL,
+        provider_id TEXT NOT NULL DEFAULT '',
+        model_id TEXT NOT NULL DEFAULT '',
+        chat_id TEXT NOT NULL DEFAULT '',
+        max_nano INTEGER,
+        is_auxiliary INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        day_key TEXT NOT NULL,
+        month_key TEXT NOT NULL,
+        note TEXT NOT NULL DEFAULT ''
+      )''');
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS finance_state (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      )''');
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS finance_baseline (
+        chat_id TEXT PRIMARY KEY,
+        amount_nano INTEGER NOT NULL,
+        captured_at INTEGER NOT NULL
+      )''');
   }
+
+  /// Открытая база для финансового журнала (та же, что история).
+  Future<Database> database() => _open();
 
   Future<void> close() async {
     final db = _db;

@@ -29,6 +29,24 @@ class Chat {
   /// завершении генерации ответа, сохраняется вместе с чатом.
   double totalCost;
 
+  /// Финансовый журнал: исторический итог чата до перехода на
+  /// журнал (нано-рубли, снимок totalCost на дату перехода) и сумма
+  /// операций журнала по этому чату. Не сериализуются: источник —
+  /// таблицы finance_baseline/finance_entries, сюда подгружаются
+  /// ChatStore.refreshFinanceTotals. null baseline — журнал ещё не
+  /// инициализировался, интерфейс показывает прежний totalCost.
+  /// После перехода totalCost больше не растёт: новые списания
+  /// живут только в журнале, параллельного накопления нет.
+  int? financeBaselineNano;
+  int financeLedgerNano = 0;
+  bool financeHasUnknown = false;
+
+  /// Итог чата для интерфейса в нано-рублях: исторический снимок +
+  /// журнал. null — журнал не готов, показывать totalCost.
+  int? get financeTotalNano => financeBaselineNano == null
+      ? null
+      : financeBaselineNano! + financeLedgerNano;
+
   /// SQLite-история: поля записи чата, неизвестные этой версии
   /// приложения (будущие поля формата). Хранятся как есть и
   /// возвращаются в [toJson]/payload_json без потерь при круге

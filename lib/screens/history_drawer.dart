@@ -3,6 +3,7 @@
 import 'package:flutter/material.dart';
 
 import '../app_state.dart';
+import '../core/finance/money.dart';
 import '../core/models/message_part.dart';
 import '../core/utils/currency_format.dart';
 import '../features/gallery/artifacts_gallery_screen.dart';
@@ -264,11 +265,22 @@ class HistoryChatList extends StatelessWidget {
 
   Widget _chatRow(BuildContext context, Chat c) {
     final generating = generatingChatIds.contains(c.id);
+    // Итог чата сходится с журналом: исторический снимок до журнала
+    // + операции журнала. totalCost после перехода не растёт и
+    // показывается только пока журнал не инициализировался.
+    final financeNano = c.financeTotalNano;
+    final costText = financeNano == null
+        ? CurrencyFormat.format(c.totalCost, currency)
+        : currency.trim().toUpperCase() == 'RUB'
+            ? Money.rubText(financeNano)
+            : CurrencyFormat.format(
+                financeNano / Money.nanoPerUnit,
+                currency,
+              );
     final subtitle = generating
         ? 'Идёт генерация…'
         : showCost
-            ? '${c.messageCount} сообщ. · '
-                '≈ ${CurrencyFormat.format(c.totalCost, currency)}'
+            ? '${c.messageCount} сообщ. · ≈ $costText'
             : '${c.messageCount} сообщ.';
     return Dismissible(
       key: ValueKey<String>('chat_row_${c.id}'),
