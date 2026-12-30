@@ -1151,7 +1151,7 @@ class ChatStore extends ChangeNotifier {
   ChatStore({HistoryDb? historyDb})
       : _historyDb = historyDb ?? HistoryDb.shared;
 
-  final HistoryDb _historyDb;
+  HistoryDb _historyDb;
   final List<Chat> chats = [];
   Chat? current;
 
@@ -1171,6 +1171,23 @@ class ChatStore extends ChangeNotifier {
 
   /// Читаемые чаты из повреждённой истории (частичный JSON).
   List<Chat> get salvagedChats => ChatHistoryGuard.salvaged;
+
+  /// Тестовый крючок: переключить store на временную базу и
+  /// сбросить состояние загрузки (глобальный store в тестах
+  /// восстановления генераций).
+  @visibleForTesting
+  void debugResetWithHistoryDb(HistoryDb db) {
+    _historyDb = db;
+    _mode = HistoryMode.notLoaded;
+    chats.clear();
+    current = null;
+    historyError = null;
+    _pendingTimer?.cancel();
+    _pendingTimer = null;
+    _pendingCompleter = null;
+    _lastFlushAt = null;
+    _rememberPersistedShape();
+  }
 
   void dismissHistoryError() {
     if (historyError == null) return;

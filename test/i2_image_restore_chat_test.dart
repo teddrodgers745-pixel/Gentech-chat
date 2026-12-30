@@ -50,8 +50,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import '../lib/app_state.dart';
+import '../lib/core/history/history_db.dart';
 import '../lib/core/generation/active_jobs_store.dart';
 import '../lib/core/generation/generation_event.dart';
 import '../lib/core/models/message_part.dart';
@@ -357,6 +359,16 @@ void main() {
       'I2-T-PROGRESS-PERSISTED: прогресс опроса персистится (не застывшие '
       '10%)', () async {
     _resetPrefs();
+    // SQLite-история: прогресс теперь персистится в базу, а не в
+    // JSON SharedPreferences. Глобальный store переключается на
+    // временную базу через FFI-реализацию sqflite_common.
+    sqfliteFfiInit();
+    databaseFactory = databaseFactoryFfi;
+    final dir = Directory.systemTemp.createTempSync('gentech_i2_');
+    final dbPath = '${dir.path}/history.db';
+    store.debugResetWithHistoryDb(HistoryDb(path: dbPath));
+    await store.load();
+    expect(store.usingSqlite, isTrue);
     await _settleStorage();
 
     await _seedPendingChat(
@@ -368,39 +380,22 @@ void main() {
 
     await handleRestoredJobEvent(GenProgress(jobId: 'i2-prg-job', percent: 10));
     await handleRestoredJobEvent(GenProgress(jobId: 'i2-prg-job', percent: 24));
+    await store.flushSave();
 
-    // «Перезапуск»: читаем сырые сохранённые данные из SharedPreferences.
-    final prefs = await SharedPreferences.getInstance();
+    // «Перезапуск»: читаем сохранённую историю из базы заново.
+    final reloaded = await HistoryDb(path: dbPath).loadAllChats();
     double? maxProgress;
-    for (final key in prefs.getKeys()) {
-      final raw = prefs.getString(key);
-      if (raw == null || !raw.contains('i2-prg-job')) continue;
-      Object? decoded;
-      try {
-        decoded = jsonDecode(raw);
-      } catch (_) {
-        continue;
-      }
-      void walk(Object? node) {
-        if (node is Map) {
-          for (final k in const <String>['progress', 'percent']) {
-            final pr = node[k];
-            if (pr is num) {
-              final v = pr.toDouble();
-              if (maxProgress == null || v > maxProgress!) maxProgress = v;
+    for (final chat in reloaded) {
+      for (final message in chat.messages) {
+        for (final part in message.parts) {
+          if (part is PendingPart && part.jobId == 'i2-prg-job') {
+            final v = part.progress;
+            if (maxProgress == null || v > maxProgress) {
+              maxProgress = v;
             }
-          }
-          for (final value in node.values) {
-            walk(value);
-          }
-        } else if (node is List) {
-          for (final e in node) {
-            walk(e);
           }
         }
       }
-
-      walk(decoded);
     }
 
     expect(maxProgress, isNotNull,
