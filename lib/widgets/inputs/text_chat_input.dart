@@ -396,7 +396,7 @@ class _TextChatInputState extends State<TextChatInput> {
                   // не двигает), ширина поиска — по его подписи, а
                   // свободное место забирает Spacer МЕЖДУ группами.
                   // На узком экране обе капсулы ужимаются
-                  // пропорционально (ellipsis), отправка внутри поля.
+                  // поровну (ellipsis), отправка внутри поля.
                   LayoutBuilder(
                     builder: (context, constraints) {
                       final widths =
@@ -871,7 +871,7 @@ class _TextChatInputState extends State<TextChatInput> {
   /// ширину и переключение не двигает поиск, скрепку и отправку.
   /// Капсула поиска — по её подписи (вкл/выкл подпись не меняет).
   /// Если обе не влезают рядом с плюсом, скрепкой и отправкой,
-  /// ужимаются пропорционально: текст уходит в ellipsis, ряд
+  /// ужимаются поровну: текст уходит в ellipsis, ряд
   /// целиком остаётся внутри поля (фикс L62 не ломается).
   (double, double) _capsuleWidths(BuildContext context, double maxWidth) {
     double textWidth(String label) {
@@ -920,8 +920,26 @@ class _TextChatInputState extends State<TextChatInput> {
     if (available <= 0) return (0, 0);
     final total = reasoning + search;
     if (total > available) {
-      reasoning = available * reasoning / total;
-      search = available - reasoning;
+      // Ужимаемся поровну (water-filling), а не пропорционально:
+      // пропорционально длинное «По умолчанию» съедало поиск до
+      // невидимости и его внутренний ряд переполнялся на 320
+      // (сборка #1099, overflow 2.7px). Каждая капсула получает
+      // не больше половины, остаток уходит той, которой не хватило.
+      final half = available / 2;
+      var r = reasoning < half ? reasoning : half;
+      var q = search < half ? search : half;
+      var leftover = available - r - q;
+      if (reasoning > r && leftover > 0) {
+        final add = leftover < reasoning - r ? leftover : reasoning - r;
+        r += add;
+        leftover -= add;
+      }
+      if (search > q && leftover > 0) {
+        final add = leftover < search - q ? leftover : search - q;
+        q += add;
+      }
+      reasoning = r;
+      search = q;
     }
     return (reasoning, search);
   }
