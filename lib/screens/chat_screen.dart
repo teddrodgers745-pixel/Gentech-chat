@@ -58,7 +58,6 @@ import '../core/search/search_controller.dart';
 import '../core/search/search_strategy.dart';
 import '../features/composer/modes/image_gen_mode.dart';
 import '../core/utils/reasoning_mapper.dart';
-import '../core/models/reasoning_capability.dart';
 // F4-markdown-root: StreamPacer больше не используется в этом файле —
 // пейсинг целиком живёт внутри ChatService._pacedStream, а слушатель
 // onPaced (перезапись reply.content из pacer.displayed) удалён как корень
