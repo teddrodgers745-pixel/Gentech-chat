@@ -3,7 +3,6 @@
 import 'package:flutter/material.dart';
 
 import '../../../app_state.dart';
-import '../../../core/models/reasoning_capability.dart';
 import '../../../core/utils/reasoning_mapper.dart';
 
 /// Открывает нижнюю шторку выбора уровня размышлений (Reasoning Effort).
@@ -64,8 +63,6 @@ class _ReasoningSheetState extends State<_ReasoningSheet> {
         return 'Off';
       case 'none':
         return 'None';
-      case 'default':
-        return 'По умолчанию';
       case 'min':
         return 'Min';
       case 'minimal':
@@ -95,9 +92,8 @@ class _ReasoningSheetState extends State<_ReasoningSheet> {
         return 'Размышления выключены';
       case 'none':
         return 'Размышления выключены (none)';
-      case 'default':
-        return 'Уровень не отправляется, модель работает на своём '
-            'умолчании (выключение провайдер не поддерживает)';
+      case 'minimal':
+        return 'Минимальное размышление перед ответом';
       case 'low':
         return 'Небольшое размышление перед ответом';
       case 'medium':
@@ -206,103 +202,6 @@ class _ReasoningSheetState extends State<_ReasoningSheet> {
           ),
         );
       }
-    );
-  }
-}
-
-/// L12-routerai-reasoning-toggle: шторка тумблера мышления RouterAI.
-///
-/// RouterAI не сообщает уровни мышления модели — только факт
-/// поддержки в supported_parameters, поэтому здесь не слайдер
-/// уровней, а один переключатель вкл/выкл. Выбор сохраняется
-/// по модели (settings.setReasoningLevel: 'medium'/'none').
-Future<void> showReasoningToggleSheet(
-  BuildContext context, {
-  required bool currentOn,
-}) {
-  return showModalBottomSheet<void>(
-    context: context,
-    showDragHandle: true,
-    builder: (_) => _ReasoningToggleSheet(currentOn: currentOn),
-  );
-}
-
-class _ReasoningToggleSheet extends StatefulWidget {
-  final bool currentOn;
-
-  const _ReasoningToggleSheet({required this.currentOn});
-
-  @override
-  State<_ReasoningToggleSheet> createState() => _ReasoningToggleSheetState();
-}
-
-class _ReasoningToggleSheetState extends State<_ReasoningToggleSheet> {
-  late bool _on;
-
-  @override
-  void initState() {
-    super.initState();
-    _on = widget.currentOn;
-  }
-
-  void _set(bool on) {
-    setState(() => _on = on);
-    settings.setReasoningLevel(ReasoningToggle.effortFor(on));
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return ListenableBuilder(
-      listenable: settings,
-      builder: (context, _) {
-        final p = settings.palette;
-        return SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text(
-                  'МЫШЛЕНИЕ',
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w700,
-                    letterSpacing: 0.6,
-                    color: p.accent,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: Text(
-                    _on ? 'Включено (Medium)' : 'Выключено',
-                    style: TextStyle(
-                      fontSize: 18,
-                      fontWeight: FontWeight.w700,
-                      color: p.text,
-                    ),
-                  ),
-                  subtitle: Text(
-                    'RouterAI не сообщает уровни мышления этой модели — '
-                    'только включено или выключено. Включено — в запрос '
-                    'уходит effort medium, выключено — none. Если модель '
-                    'думает обязательно, блок мышления появится и при '
-                    'выключенном тумблере.',
-                    style: TextStyle(
-                      color: p.muted,
-                      fontSize: 13,
-                      height: 1.35,
-                    ),
-                  ),
-                  value: _on,
-                  onChanged: _set,
-                ),
-              ],
-            ),
-          ),
-        );
-      },
     );
   }
 }

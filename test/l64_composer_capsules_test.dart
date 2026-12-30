@@ -1,12 +1,9 @@
 // Copyright (c) 2026 Minkail. All rights reserved.
 
-// L64 (Tedd, 2026-12-30): капсулы размышлений/поиска в поле ввода.
-// 1) Подпись Medium — только там, где medium реально уходит в
-//    запрос: включённый тумблер RouterAI (on=medium) и уровень
-//    medium из каталога. Learned-уровень 'default' (none провайдер
-//    не поддерживает, параметр в запрос не отправляется) честно
-//    подписан «По умолчанию», а не Medium. Значения, порядок и
-//    отправка уровней не меняются — только подпись и геометрия.
+// L64 + L65: капсулы размышлений/поиска в поле ввода.
+// 1) Капсула всегда конкретный уровень: единый список RouterAI
+//    (none..max, default medium), точный список каталога Polza
+//    или learned-уровни модели. «Выкл»/«По умолчанию» нет.
 // 2) Геометрия: правая группа (скрепка + отправка) закреплена у
 //    правого края при любой подписи размышлений; ширина капсулы
 //    размышлений одна для всех уровней модели и не двигает поиск,
@@ -48,13 +45,20 @@ ActiveModelCapabilities _caps({
   bool toggle = false,
   bool nativeSearch = false,
 }) {
+  // toggle=true в старых сценариях = RouterAI без learned:
+  // единый список целиком, default medium (L65).
+  final effective = toggle
+      ? const <String>[
+          'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max',
+        ]
+      : levels;
   return ActiveModelCapabilities(
     kind: ActiveModelKind.text,
     modelId: 'test/model',
     normalizedId: 'test/model',
-    reasoning: levels.isNotEmpty || toggle,
-    reasoningLevels: levels,
-    reasoningToggle: toggle,
+    reasoning: effective.isNotEmpty,
+    reasoningLevels: effective,
+    reasoningDefault: toggle ? 'medium' : '',
     supportsNativeSearch: nativeSearch,
   );
 }
@@ -116,9 +120,9 @@ void main() {
     chatSearch.setEnabled(true);
   });
 
-  group('L64-1: подпись Medium только где medium в запросе', () {
-    testWidgets('тумблер RouterAI: Medium/Выкл, геометрия одна',
-        (tester) async {
+  group('L64-1/L65: капсула всегда конкретный уровень', () {
+    testWidgets('единый список RouterAI: Medium→High→XHigh, '
+        'геометрия одна', (tester) async {
       settings.reasoningLevel = 'medium';
       await _pump(tester, _caps(toggle: true));
       expect(find.text('Medium'), findsOneWidget);
@@ -131,35 +135,34 @@ void main() {
 
       await tester.tap(find.byKey(_reasoningKey));
       await tester.pumpAndSettle();
-      expect(settings.reasoningLevel, 'none');
-      expect(find.text('Выкл'), findsOneWidget);
-      expect(find.text('Medium'), findsNothing);
+      expect(settings.reasoningLevel, 'high');
+      expect(find.text('High'), findsOneWidget);
+      expect(find.text('Выкл'), findsNothing);
       _expectSameRow(on, _rects(tester));
 
       await tester.tap(find.byKey(_reasoningKey));
       await tester.pumpAndSettle();
-      expect(settings.reasoningLevel, 'medium');
-      expect(find.text('Medium'), findsOneWidget);
+      expect(settings.reasoningLevel, 'xhigh');
+      expect(find.text('XHigh'), findsOneWidget);
       _expectSameRow(on, _rects(tester));
       expect(tester.takeException(), isNull);
     });
 
     testWidgets(
-        'learned default: честно «По умолчанию», не Medium; '
+        'learned [low,high,max]: none и По умолчанию нет; '
         'Low/High/Max не двигают соседей', (tester) async {
-      settings.reasoningLevel = 'default';
-      await _pump(
-          tester, _caps(levels: const ['default', 'low', 'high', 'max']));
-      expect(find.text('По умолчанию'), findsOneWidget);
-      expect(find.text('Medium'), findsNothing);
+      settings.reasoningLevel = 'low';
+      await _pump(tester, _caps(levels: const ['low', 'high', 'max']));
+      expect(find.text('Low'), findsOneWidget);
+      expect(find.text('По умолчанию'), findsNothing);
+      expect(find.text('None'), findsNothing);
       final first = _rects(tester);
       expect(first.send.right, greaterThan(412 - 40));
 
       for (final (value, label) in const [
-        ('low', 'Low'),
         ('high', 'High'),
         ('max', 'Max'),
-        ('default', 'По умолчанию'),
+        ('low', 'Low'),
       ]) {
         await tester.tap(find.byKey(_reasoningKey));
         await tester.pumpAndSettle();
@@ -245,12 +248,12 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('320: «По умолчанию» не выталкивает отправку за край',
+    testWidgets('320: единый список не выталкивает отправку за край',
         (tester) async {
-      settings.reasoningLevel = 'default';
-      await _pump(tester, _caps(levels: const ['default', 'low', 'high']),
-          width: 320);
-      expect(find.text('По умолчанию'), findsOneWidget);
+      settings.reasoningLevel = 'minimal';
+      await _pump(tester, _caps(toggle: true), width: 320);
+      expect(find.text('Minimal'), findsOneWidget);
+      expect(find.text('По умолчанию'), findsNothing);
       final r = _rects(tester);
       expect(r.send.right, lessThanOrEqualTo(320));
       expect(r.send.left, greaterThan(0));
@@ -258,7 +261,7 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('320: тумблер Medium, отправка внутри поля',
+    testWidgets('320: единый список Medium, отправка внутри поля',
         (tester) async {
       settings.reasoningLevel = 'medium';
       await _pump(tester, _caps(toggle: true), width: 320);

@@ -1448,9 +1448,10 @@ class ChatService {
     // исполняется, и `rethrow` отдаёт ошибку потребителю только ПОСЛЕ
     // завершения `await logout()` — пользователь видит карточку AuthError
     // (401) при уже закрытой сессии.
-    // L43: запомненные уровни RouterAI применяются сразу, без
+    // L43/L65: запомненные уровни RouterAI применяются сразу, без
     // заведомо падающего запроса: medium при low/high/max уходит
-    // как high, none без поддержки — параметр не шлётся.
+    // как high, none без поддержки — самый низкий (low), старый
+    // 'default' — ближайший к medium.
     var effectiveEffort = reasoningEffort;
     // L49-B8: выученные уровни — тройки этого маршрута.
     final learnedIdentity = modelIdentityForRoute(
@@ -1495,10 +1496,14 @@ class ChatService {
         yield chunk;
       }
     } on ChatServiceException catch (e) {
-      // L43: ошибка reasoning_effort RouterAI (ответ 200 с error
-      // или HTTP-ошибка с тем же текстом) учит приложение уровням
-      // модели и повторяет запрос один раз ближайшим уровнем.
-      // Пользователь ошибки не видит при успешном повторе.
+      // L43/L65: ошибка reasoning_effort RouterAI (ответ 200 с
+      // error или HTTP-ошибка с тем же текстом) учит приложение
+      // уровням модели (rememberReasoningLevels перезаписывает
+      // прежний список) и повторяет запрос один раз ближайшим
+      // уровнем (none отклонён -> low). Ошибка бесплатна: usage
+      // первого запроса не yielded, журнал пишет одну запись по
+      // usage повтора под тем же резервом действия. Пользователь
+      // ошибки не видит при успешном повторе, сырой текст — никогда.
       final raw = e.providerMessage.isNotEmpty
           ? e.providerMessage
           : '${e.message} ${e.diagnostic}';

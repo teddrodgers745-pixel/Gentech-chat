@@ -6,7 +6,6 @@ import 'package:flutter_svg/flutter_svg.dart';
 
 import '../../app_state.dart';
 import '../../core/models/active_model_capabilities.dart';
-import '../../core/models/reasoning_capability.dart';
 import '../../core/search/search_controller.dart';
 import '../../core/search/search_strategy.dart';
 import '../../core/utils/reasoning_mapper.dart';
@@ -162,13 +161,6 @@ class _TextChatInputState extends State<TextChatInput> {
   /// запросам.
   void _cycleLevel() {
     HapticFeedback.lightImpact();
-    // L12-routerai-reasoning-toggle: у RouterAI-модели без уровней
-    // каталога тап переключает тумблер мышления вкл/выкл.
-    if (widget.capabilities.reasoningToggle) {
-      final on = ReasoningToggle.isOn(settings.reasoningLevel);
-      settings.setReasoningLevel(ReasoningToggle.effortFor(!on));
-      return;
-    }
     final allowed = widget.capabilities.reasoningLevels;
     if (allowed.isEmpty) {
       _showNoReasoningNotice();
@@ -203,20 +195,16 @@ class _TextChatInputState extends State<TextChatInput> {
   /// 'xhigh' -> 'XHigh', 'max' -> 'Max'; неизвестные значения —
   /// с заглавной первой буквой.
   ///
-  /// 'default' -> «По умолчанию», НЕ «Medium» (Tedd, 2026-12-30):
-  /// это learned-уровни RouterAI, где none провайдер не поддерживает
-  /// и параметр в запрос НЕ отправляется — уровень выбирает сам
-  /// провайдер, называть его Medium было бы враньём. «Medium» —
-  /// только там, где medium реально уходит в запрос: тумблер
-  /// RouterAI (on=medium) и уровень medium из каталога.
+  /// L65: капсула всегда конкретный уровень единого списка /
+  /// каталога / learned; «По умолчанию» и «Выкл» в UI нет.
   static String formatReasoningLabel(String id) {
     switch (id.trim().toLowerCase()) {
       case 'off':
         return 'Off';
       case 'none':
         return 'None';
-      case 'default':
-        return 'По умолчанию';
+      case 'minimal':
+        return 'Minimal';
       case 'low':
         return 'Low';
       case 'medium':
@@ -242,13 +230,6 @@ class _TextChatInputState extends State<TextChatInput> {
   /// уведомление.
   void _openReasoningSheet() {
     HapticFeedback.lightImpact();
-    if (widget.capabilities.reasoningToggle) {
-      showReasoningToggleSheet(
-        context,
-        currentOn: ReasoningToggle.isOn(settings.reasoningLevel),
-      );
-      return;
-    }
     final levels = widget.capabilities.reasoningLevels;
     if (levels.isEmpty) {
       _showNoReasoningNotice();
@@ -381,7 +362,7 @@ class _TextChatInputState extends State<TextChatInput> {
                   ),
                   const SizedBox(height: 13.3),
                   // L62: ряд целиком внутри поля при любом тексте
-                  // кнопки размышлений («По умолчанию» у Mistral
+                  // кнопки размышлений (длинная подпись у Mistral
                   // выталкивала отправку за правый край — живой
                   // тест #1082).
                   //
@@ -866,8 +847,8 @@ class _TextChatInputState extends State<TextChatInput> {
   /// L64: ширины капсул размышлений и поиска для ряда ввода.
   ///
   /// Капсула размышлений — по самой длинной подписи среди уровней
-  /// ЭТОЙ модели (тумблер: Medium/Выкл; нет уровней: «Мышление»),
-  /// поэтому Medium/High/Low/«По умолчанию» одной модели имеют одну
+  /// ЭТОЙ модели (единый список: Minimal/Medium; нет уровней:
+  /// «Мышление»), поэтому все уровни одной модели имеют одну
   /// ширину и переключение не двигает поиск, скрепку и отправку.
   /// Капсула поиска — по её подписи (вкл/выкл подпись не меняет).
   /// Если обе не влезают рядом с плюсом, скрепкой и отправкой,
@@ -892,9 +873,7 @@ class _TextChatInputState extends State<TextChatInput> {
     }
 
     final List<String> reasoningLabels;
-    if (widget.capabilities.reasoningToggle) {
-      reasoningLabels = const <String>['Medium', 'Выкл'];
-    } else if (widget.capabilities.reasoningLevels.isEmpty) {
+    if (widget.capabilities.reasoningLevels.isEmpty) {
       reasoningLabels = const <String>['Мышление'];
     } else {
       reasoningLabels = <String>[
@@ -921,7 +900,7 @@ class _TextChatInputState extends State<TextChatInput> {
     final total = reasoning + search;
     if (total > available) {
       // Ужимаемся поровну (water-filling), а не пропорционально:
-      // пропорционально длинное «По умолчанию» съедало поиск до
+      // пропорционально длинная подпись съедала поиск до
       // невидимости и его внутренний ряд переполнялся на 320
       // (сборка #1099, overflow 2.7px). Каждая капсула получает
       // не больше половины, остаток уходит той, которой не хватило.
@@ -1060,82 +1039,7 @@ class _TextChatInputState extends State<TextChatInput> {
     );
   }
 
-  /// L12-routerai-reasoning-toggle: капсула-тумблер мышления RouterAI.
-  /// Уровней каталог не даёт; включённый тумблер реально отправляет
-  /// effort medium, поэтому подпись — «Medium» (Tedd, 2026-12-30:
-  /// «по умолчанию всё равно идёт medium»), выключенный — «Выкл»
-  /// (уходит none). Тап переключает, удержание открывает шторку.
-  /// Это НЕ learned-«По умолчанию»: там параметр опускается и
-  /// подпись честно остаётся «По умолчанию».
-  Widget _reasoningToggleCapsule() {
-    final on = ReasoningToggle.isOn(settings.reasoningLevel);
-    final fill = _fillFor(on ? 'medium' : 'off');
-    final levelColor = _colorFor(on ? 'medium' : 'off');
-    return Tooltip(
-      message: on
-          ? 'Мышление: Medium (тап — выключить, удержание — подробно)'
-          : 'Мышление выключено (тап — включить Medium, '
-              'удержание — подробно)',
-      child: InkWell(
-        borderRadius: BorderRadius.circular(_radius),
-        onTap: widget.streaming ? null : _cycleLevel,
-        onLongPress: widget.streaming ? null : _openReasoningSheet,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 180),
-          curve: Curves.easeOutCubic,
-          height: 36,
-          alignment: Alignment.center,
-          padding: const EdgeInsets.symmetric(horizontal: 12),
-          decoration: BoxDecoration(
-            color: on ? fill : fill.withValues(alpha: 0.25),
-            borderRadius: BorderRadius.circular(_radius),
-            border: Border.all(
-              color: levelColor.withValues(alpha: on ? 0.35 : 0.2),
-            ),
-            boxShadow: on
-                ? [
-                    BoxShadow(
-                      color: fill.withValues(alpha: 0.35),
-                      blurRadius: 10,
-                      offset: const Offset(0, 3),
-                    ),
-                  ]
-                : const <BoxShadow>[],
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: [
-              Icon(
-                on ? Icons.balance : Icons.power_settings_new,
-                size: 24,
-                color: levelColor,
-              ),
-              const SizedBox(width: 6),
-              Flexible(
-                child: Text(
-                on ? 'Medium' : 'Выкл',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 13,
-                  height: 1.2,
-                  fontWeight: FontWeight.w700,
-                  color: levelColor,
-                ),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
   Widget _reasoningCapsule() {
-    if (widget.capabilities.reasoningToggle) {
-      return _reasoningToggleCapsule();
-    }
     final allowed = widget.capabilities.reasoningLevels;
     if (allowed.isEmpty) {
       // H3-reasoning-catalog: каталог не перечислил уровни размышлений —

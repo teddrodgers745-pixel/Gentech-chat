@@ -1308,7 +1308,7 @@ class ActiveModelController extends ChangeNotifier {
     var reasoningLevels = const <String>[];
     var reasoningDefault = '';
     var reasoningNoneAllowed = true;
-    var reasoningToggle = false;
+    var unifiedLevels = false;
     var reasoningSource = 'каталог уровней не перечислил';
 
     if (isText && entry != null) {
@@ -1342,11 +1342,11 @@ class ActiveModelController extends ChangeNotifier {
         }
       }
     }
-    // L12-routerai-reasoning-toggle: RouterAI уровней не отдаёт
-    // (специалист, 2026-12-18) — модель, заявившая reasoning в
-    // supported_parameters и не имеющая уровней в каталоге, получает
-    // тумблер вкл/выкл (medium/none) вместо disabled-капсулы.
-    // Модели с уровнями (Polza) и без reasoning не затрагиваются.
+    // L65-unified-reasoning: RouterAI уровней не отдаёт — модель,
+    // заявившая reasoning в supported_parameters и не имеющая
+    // уровней в каталоге, получает единый список none..max,
+    // по умолчанию medium явно. Модели с уровнями (Polza: точный
+    // список каталога) и без reasoning не затрагиваются.
     // Провайдер определяется по адресу запроса (effectiveConfig),
     // а не по cid: у пресета RouterAI cid равен 'preset:<id>'.
     if (isText && entry != null && !supportsReasoning) {
@@ -1357,21 +1357,22 @@ class ActiveModelController extends ChangeNotifier {
         hasCatalogLevels: reasoningLevels.isNotEmpty,
       )) {
         supportsReasoning = true;
-        reasoningToggle = true;
+        unifiedLevels = true;
+        reasoningLevels = unifiedReasoningLevels;
+        reasoningDefault = unifiedReasoningDefault;
         reasoningNoneAllowed = true;
-        reasoningSource = 'тумблер RouterAI (supported_parameters)';
+        reasoningSource = 'единый список RouterAI (supported_parameters)';
       }
     }
-    // L43: запомненные уровни из ошибки провайдера (RouterAI):
-    // настоящие уровни вместо тумблера, «По умолчанию» вместо
-    // честного «Выкл», если none провайдер не поддерживает.
+    // L43/L65: запомненные уровни из ошибки провайдера (RouterAI):
+    // только настоящие уровни модели вместо единого списка, без
+    // 'default'; none в списке только если провайдер его назвал.
     var learnedLevels = const <String>[];
-    if (isText && entry != null && reasoningToggle) {
+    if (isText && entry != null && unifiedLevels) {
       final baseUrl = effectiveConfig().baseUrl;
       learnedLevels = settings.learnedLevelsFor(baseUrl, modelId,
             identity: identity);
       if (learnedLevels.isNotEmpty) {
-        reasoningToggle = false;
         reasoningLevels = learnedReasoningUiLevels(learnedLevels);
         reasoningDefault = nearestSupportedEffort(
                 ReasoningToggle.onEffort, learnedLevels) ??
@@ -1400,23 +1401,21 @@ class ActiveModelController extends ChangeNotifier {
 
     final savedReasoning =
         settings.reasoningForModel(modelId, identity: identity);
-    // Тумблер: сохранённый выбор модели ('none' — выкл), по умолчанию
-    // включён (medium). Уровней каталога у таких моделей нет, поэтому
-    // _resolveReasoningLevel вернул бы '' и блок не ушёл бы вовсе.
-    final resolvedReasoningLevel = reasoningToggle
-        ? ReasoningToggle.effortForSaved(savedReasoning)
-        : learnedLevels.isNotEmpty
-            ? _resolveLearnedLevel(
-                saved: savedReasoning,
-                learned: learnedLevels,
-                uiLevels: reasoningLevels,
-                defaultEffort: reasoningDefault,
-              )
-            : _resolveReasoningLevel(
-                levels: reasoningLevels,
-                saved: savedReasoning,
-                defaultEffort: reasoningDefault,
-              );
+    // L65: сохранённый выбор модели; нет выбора или старый
+    // 'default' — medium (learned: ближайший к medium). Капсула
+    // всегда конкретный уровень, он же уходит в запрос явно.
+    final resolvedReasoningLevel = learnedLevels.isNotEmpty
+        ? _resolveLearnedLevel(
+            saved: savedReasoning,
+            learned: learnedLevels,
+            uiLevels: reasoningLevels,
+            defaultEffort: reasoningDefault,
+          )
+        : _resolveReasoningLevel(
+            levels: reasoningLevels,
+            saved: savedReasoning,
+            defaultEffort: reasoningDefault,
+          );
 
     // Синхронизируем дефолты выбранных медиа-параметров для активной модели.
     // Смена модели (modelChanged) — жёсткий сброс на дефолты новой модели,
@@ -1579,7 +1578,8 @@ class ActiveModelController extends ChangeNotifier {
       reasoningLevels: reasoningLevels,
       reasoningDefault: reasoningDefault,
       reasoningNoneAllowed: reasoningNoneAllowed,
-      reasoningToggle: reasoningToggle,
+      // L65: тумблера нет; поле оставлено для совместимости, всегда false.
+      reasoningToggle: false,
       supportsNativeSearch: nativeSearch,
       maxReferenceImages: maxRefs,
     );
@@ -1592,7 +1592,7 @@ class ActiveModelController extends ChangeNotifier {
       'maxRefs=${maxRefs ?? '-'} '
       'reasoning=[${reasoningLevels.join(',')}] '
       'default=${reasoningDefault.isEmpty ? '-' : reasoningDefault} '
-      'noneAllowed=$reasoningNoneAllowed toggle=$reasoningToggle '
+      'noneAllowed=$reasoningNoneAllowed unified=$unifiedLevels '
       'resolved=$resolvedReasoningLevel [$reasoningSource]',
     );
     notifyListeners();
@@ -1604,10 +1604,11 @@ class ActiveModelController extends ChangeNotifier {
     settings.applyReasoningLevel(resolvedReasoningLevel);
   }
 
-  /// L43: сохранённый выбор для запомненной модели: точное
-  /// совпадение — как есть; medium тумблера — ближайший уровень
-  /// сверху (high при low/high/max); none без поддержки — 'default'
-  /// (параметр не шлётся); выбора нет — дефолт включённого тумблера.
+  /// L43/L65: сохранённый выбор для запомненной модели: точное
+  /// совпадение — как есть; выбора нет или старый 'default' —
+  /// ближайший к medium (high при low/high/max); none без
+  /// поддержки — самый низкий поддерживаемый (low); xhigh при
+  /// low/high/max — max. 'default' в UI больше не существует.
   static String _resolveLearnedLevel({
     required String? saved,
     required List<String> learned,
@@ -1617,9 +1618,6 @@ class ActiveModelController extends ChangeNotifier {
     final s = (saved ?? '').trim().toLowerCase();
     if (s.isEmpty) return defaultEffort;
     if (uiLevels.contains(s)) return s;
-    if (s == 'none' || s == 'off') {
-      return uiLevels.contains('default') ? 'default' : defaultEffort;
-    }
     return nearestSupportedEffort(s, learned) ?? defaultEffort;
   }
 

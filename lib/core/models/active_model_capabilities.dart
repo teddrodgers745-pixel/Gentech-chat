@@ -91,11 +91,9 @@ class ActiveModelCapabilities {
   /// выбрать none/off.
   final bool reasoningNoneAllowed;
 
-  /// L12-routerai-reasoning-toggle: модель RouterAI заявляет reasoning
-  /// в supported_parameters, но каталог уровней не перечисляет —
-  /// вместо чипсов уровней показывается тумблер вкл/выкл
-  /// (вкл -> effort medium, выкл -> effort none). У моделей с
-  /// уровнями каталога и у моделей без reasoning — false.
+  /// L65: тумблера мышления больше нет — капсула всегда конкретный
+  /// уровень (единый список / каталог / learned). Поле оставлено
+  /// для совместимости сохранённых контекстов, всегда false.
   final bool reasoningToggle;
 
   /// Умеет ли модель искать в интернете сама (нативный веб-поиск

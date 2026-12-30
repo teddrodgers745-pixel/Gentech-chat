@@ -2559,13 +2559,6 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   /// уведомление (капсула в панели ввода остаётся неактивной).
   void _cycleReasoning() {
     final caps = _activeModel.current;
-    // L12-routerai-reasoning-toggle: тумблер RouterAI вкл/выкл.
-    if (caps.reasoningToggle) {
-      HapticFeedback.lightImpact();
-      final on = ReasoningToggle.isOn(settings.reasoningLevel);
-      settings.setReasoningLevel(ReasoningToggle.effortFor(!on));
-      return;
-    }
     if (!caps.reasoning) {
       settings.setReasoningLevel(ReasoningLevel.off.id);
       return;
@@ -5537,23 +5530,18 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     // блок не отправляется вовсе. Адаптивный reasoning (type/
     // effort_level) каталог не выражает — ничего не выдумываем.
     final caps = capsSnapshot ?? _activeModel.current;
-    // L12-routerai-reasoning-toggle: у RouterAI-модели без уровней
-    // каталога effort даёт тумблер (вкл — medium, выкл — none);
-    // 'none' уходит как есть, а не через ReasoningMapper (он
-    // превратил бы его в 'off' и блок reasoning не отправился бы).
-    // Уровень каталога уходит как есть: значения вне enum
-    // ReasoningLevel (например 'minimal' у amazon/ergo-1.0 на Polza)
-    // нельзя пропускать через ReasoningMapper.fromId — он превращал
-    // их в 'off' и блок reasoning не отправлялся вовсе.
-    final String? reasoningEffort = caps.reasoningToggle
-        ? ReasoningToggle.effortForSaved(
-            requestContext?.reasoningLevel ?? settings.reasoningLevel)
-        : ChatService.resolveReasoningEffort(
-            supported: caps.reasoning,
-            levels: caps.reasoningLevels,
-            savedLevel: requestContext?.reasoningLevel ?? settings.reasoningLevel,
-            defaultEffort: caps.reasoningDefault,
-          );
+    // L65: уровень единого списка / каталога / learned уходит как
+    // есть; сохранённый старый 'default' не совпадает со списком и
+    // резолвится в defaultEffort (medium / ближайший к medium).
+    // Значения вне enum ReasoningLevel (например 'minimal' у
+    // amazon/ergo-1.0 на Polza) нельзя пропускать через
+    // ReasoningMapper.fromId — он превращал их в 'off'.
+    final String? reasoningEffort = ChatService.resolveReasoningEffort(
+      supported: caps.reasoning,
+      levels: caps.reasoningLevels,
+      savedLevel: requestContext?.reasoningLevel ?? settings.reasoningLevel,
+      defaultEffort: caps.reasoningDefault,
+    );
     final msgs = _buildHistoryMessages(chat, reply, cfg);
     if (userApiContent != null) {
       for (int i = msgs.length - 1; i >= 0; i--) {
@@ -6162,11 +6150,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                   builder: (ctx, _) {
                     final caps = _activeModel.current;
                     final effType = _effectiveModelType;
-                    final effectiveLevel = caps.reasoningToggle
-                        ? (ReasoningToggle.isOn(settings.reasoningLevel)
-                            ? ReasoningLevel.medium
-                            : ReasoningLevel.off)
-                        : (caps.reasoning && caps.reasoningLevels.isNotEmpty)
+                    final effectiveLevel =
+                        (caps.reasoning && caps.reasoningLevels.isNotEmpty)
                             ? ReasoningMapper.fromId(settings.reasoningLevel)
                             : ReasoningLevel.off;
                     // L10-voice-deadend: композер TTS/STT получает
@@ -6404,8 +6389,8 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
 
   /// Canvas v1: правка документа текущей моделью/подключением чата
   /// существующим ChatService. Уровень размышлений резолвится так же,
-  /// как в обычном ответе: каталог активной модели, значение как есть;
-  /// у RouterAI без уровней — тумблер. Стоимость форматируется как
+  /// как в обычном ответе: список активной модели, значение как есть.
+  /// Стоимость форматируется как
   /// строка под ответом в чате, с учётом тумблера showCost.
   Future<CanvasEditOutcome> _canvasEdit(CanvasEditRequest request) async {
     final cfg = effectiveConfig();
@@ -6413,14 +6398,12 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       throw Exception('Модель не выбрана.');
     }
     final caps = _activeModel.current;
-    final String? reasoningEffort = caps.reasoningToggle
-        ? ReasoningToggle.effortForSaved(settings.reasoningLevel)
-        : ChatService.resolveReasoningEffort(
-            supported: caps.reasoning,
-            levels: caps.reasoningLevels,
-            savedLevel: settings.reasoningLevel,
-            defaultEffort: caps.reasoningDefault,
-          );
+    final String? reasoningEffort = ChatService.resolveReasoningEffort(
+      supported: caps.reasoning,
+      levels: caps.reasoningLevels,
+      savedLevel: settings.reasoningLevel,
+      defaultEffort: caps.reasoningDefault,
+    );
     // Журнал: правка документа — отдельная платная операция со
     // своим резервом; строгий бюджет блокирует до отправки.
     final financeActionId = newId();

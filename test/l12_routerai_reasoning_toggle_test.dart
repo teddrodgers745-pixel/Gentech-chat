@@ -1,11 +1,12 @@
 // Copyright (c) 2026 Minkail. All rights reserved.
 
-// L12-routerai-reasoning-toggle: тумблер мышления RouterAI medium/none.
+// L12 + L65-unified-reasoning: единый список уровней RouterAI.
 //
-// RouterAI не отдаёт уровни reasoning (специалист, 2026-12-18) —
-// только 'reasoning' в supported_parameters. Тумблер: вкл -> effort
-// medium, выкл -> effort none. Модель с уровнями каталога (Polza)
-// не затронута, модель без reasoning тумблера не показывает.
+// RouterAI не отдаёт уровни reasoning — только 'reasoning' в
+// supported_parameters. L65: вместо тумблера вкл/выкл единый
+// список none..max, по умолчанию medium явно. Модель с уровнями
+// каталога (Polza) не затронута, модель без reasoning уровней
+// не показывает.
 
 import 'dart:convert';
 import 'dart:io';
@@ -16,6 +17,7 @@ import 'package:gentech_chat/app_state.dart';
 import 'package:gentech_chat/core/catalog/parsing/routerai_parser.dart';
 import 'package:gentech_chat/core/catalog/provider_catalog_service.dart';
 import 'package:gentech_chat/core/models/active_model_capabilities.dart';
+import 'package:gentech_chat/core/models/learned_reasoning.dart';
 import 'package:gentech_chat/core/models/reasoning_capability.dart';
 import 'package:gentech_chat/services/chat_service.dart';
 import 'package:gentech_chat/widgets/inputs/text_chat_input.dart';
@@ -33,7 +35,7 @@ void main() {
       );
     });
 
-    test('модель без reasoning тумблера не получает', () {
+    test('модель без reasoning единого списка не получает', () {
       expect(
         ReasoningToggle.appliesTo(
           isRouterAi: true,
@@ -71,15 +73,12 @@ void main() {
       );
     });
 
-    test('вкл по умолчанию, none — выкл', () {
-      expect(ReasoningToggle.isOn(null), isTrue);
-      expect(ReasoningToggle.isOn(''), isTrue);
-      expect(ReasoningToggle.isOn('medium'), isTrue);
-      expect(ReasoningToggle.isOn('none'), isFalse);
-      expect(ReasoningToggle.effortForSaved(null), 'medium');
-      expect(ReasoningToggle.effortForSaved('none'), 'none');
-      expect(ReasoningToggle.effortFor(true), 'medium');
-      expect(ReasoningToggle.effortFor(false), 'none');
+    test('единый список none..max, по умолчанию medium', () {
+      expect(unifiedReasoningLevels, <String>[
+        'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max',
+      ]);
+      expect(unifiedReasoningDefault, 'medium');
+      expect(ReasoningToggle.onEffort, 'medium');
     });
   });
 
@@ -132,7 +131,7 @@ void main() {
       expect(entry.supportedParams, contains('reasoning'));
     });
 
-    test('модель с уровнями: тумблер не применяется', () {
+    test('модель с уровнями: единый список не применяется', () {
       final entry = RouterAiParser.parseEntry(
         <String, dynamic>{
           'id': 'vendor/model',
@@ -163,12 +162,12 @@ void main() {
       ChatService.reasoningDefaultProbe = null;
     });
 
-    test('вкл даёт medium, выкл даёт none в payload RouterAI', () {
+    test('medium и none уходят явно в payload RouterAI', () {
       expect(
         ChatService.reasoningPayloadForTest(
           baseUrl: 'https://routerai.ru/api/v1',
           model: 'deepseek/deepseek-v4-flash',
-          reasoningEffort: ReasoningToggle.effortForSaved('medium'),
+          reasoningEffort: 'medium',
         ),
         <String, dynamic>{
           'reasoning': <String, dynamic>{'effort': 'medium'},
@@ -178,7 +177,7 @@ void main() {
         ChatService.reasoningPayloadForTest(
           baseUrl: 'https://routerai.ru/api/v1',
           model: 'deepseek/deepseek-v4-flash',
-          reasoningEffort: ReasoningToggle.effortForSaved('none'),
+          reasoningEffort: 'none',
         ),
         <String, dynamic>{
           'reasoning': <String, dynamic>{'effort': 'none'},
@@ -199,7 +198,7 @@ void main() {
       );
     });
 
-    test('e2e: тело запроса несёт effort тумблера (loopback — custom)', () async {
+    test('e2e: тело запроса несёт effort уровня (loopback — custom)', () async {
       HttpOverrides.global = null;
       final bodies = <Map<String, dynamic>>[];
       final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
@@ -227,7 +226,7 @@ void main() {
               <String, dynamic>{'role': 'user', 'content': 'q'},
             ],
             stream: false,
-            reasoningEffort: ReasoningToggle.effortForSaved(saved),
+            reasoningEffort: saved,
           ).toList();
         }
       } finally {
@@ -261,13 +260,14 @@ void main() {
       normalizedId: 'deepseek/deepseek-v4-flash',
       kind: ActiveModelKind.text,
       reasoning: true,
-      reasoningToggle: true,
+      reasoningLevels: unifiedReasoningLevels,
+      reasoningDefault: unifiedReasoningDefault,
     );
 
-    // L64 (Tedd, 2026-12-30): включённый тумблер подписан Medium —
-    // в запрос реально уходит effort medium. «По умолчанию» здесь
-    // нет: это подпись learned-уровней, где параметр опускается.
-    testWidgets('капсула Medium, тап выключает и сохраняет none',
+    // L65: капсула всегда конкретный уровень; сохранённого выбора
+    // нет в контроллере — medium. Тап циклит по единому списку,
+    // «Выкл»/«По умолчанию» не существует.
+    testWidgets('капсула Medium, тап даёт High по единому списку',
         (tester) async {
       settings.reasoningLevel = 'medium';
       await tester.pumpWidget(wrap(toggleCaps));
@@ -279,17 +279,12 @@ void main() {
 
       await tester.tap(find.text('Medium'));
       await tester.pump();
-      expect(settings.reasoningLevel, 'none');
-      expect(find.text('Выкл'), findsOneWidget);
-      expect(find.text('Medium'), findsNothing);
-
-      await tester.tap(find.text('Выкл'));
-      await tester.pump();
-      expect(settings.reasoningLevel, 'medium');
-      expect(find.text('Medium'), findsOneWidget);
+      expect(settings.reasoningLevel, 'high');
+      expect(find.text('High'), findsOneWidget);
+      expect(find.text('Выкл'), findsNothing);
     });
 
-    testWidgets('модель без reasoning: тумблера нет', (tester) async {
+    testWidgets('модель без reasoning: уровней нет', (tester) async {
       settings.reasoningLevel = '';
       const caps = ActiveModelCapabilities(
         modelId: 'vendor/plain',
@@ -304,7 +299,7 @@ void main() {
       expect(find.text('Мышление'), findsOneWidget);
     });
 
-    testWidgets('модель с уровнями: чипсы уровней, не тумблер',
+    testWidgets('модель с уровнями: капсула уровня каталога',
         (tester) async {
       settings.reasoningLevel = 'medium';
       const caps = ActiveModelCapabilities(

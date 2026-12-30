@@ -344,16 +344,18 @@ void main() {
   });
 
   group('L62-4/5: ряд кнопок и иконка отправки', () {
-    testWidgets('«По умолчанию» на узкой ширине: отправка внутри поля',
-        (tester) async {
+    testWidgets('единый список Minimal/Medium на узкой ширине: '
+        'отправка внутри поля', (tester) async {
       tester.view.physicalSize = const Size(320, 700);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
-      settings.reasoningLevel = 'default';
-      await tester.pumpWidget(
-          _input(levels: const <String>['default', 'low', 'high']));
+      settings.reasoningLevel = 'medium';
+      await tester.pumpWidget(_input(levels: const <String>[
+        'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max',
+      ]));
       await tester.pumpAndSettle();
-      expect(find.text('По умолчанию'), findsOneWidget);
+      expect(find.text('Medium'), findsOneWidget);
+      expect(find.text('По умолчанию'), findsNothing);
       expect(find.byIcon(Icons.arrow_upward_rounded), findsOneWidget);
       expect(find.byIcon(Icons.rocket_launch_rounded), findsNothing);
       final sendRect =

@@ -54,19 +54,26 @@ void main() {
           isEmpty);
     });
 
-    test('ближайший уровень: medium→high, none→параметр не слать', () {
+    test('ближайший уровень: medium→high, none→low, xhigh→max', () {
       const learned = <String>['low', 'high', 'max'];
       expect(nearestSupportedEffort('medium', learned), 'high');
-      expect(nearestSupportedEffort('none', learned), isNull);
+      // L65: none отклонён (выключить нельзя) — самый низкий.
+      expect(nearestSupportedEffort('none', learned), 'low');
+      expect(nearestSupportedEffort('off', learned), 'low');
+      // Старый сохранённый 'default' мигрирует к ближайшему medium.
+      expect(nearestSupportedEffort('default', learned), 'high');
+      expect(nearestSupportedEffort('', learned), 'high');
       expect(nearestSupportedEffort('low', learned), 'low');
       expect(nearestSupportedEffort('xhigh', learned), 'max');
+      expect(nearestSupportedEffort('medium', const <String>[]), isNull);
     });
 
-    test('UI-уровни: По умолчанию первым, none как есть', () {
+    test('UI-уровни: только настоящие, без default', () {
       expect(learnedReasoningUiLevels(const ['low', 'high', 'max']),
-          <String>['default', 'low', 'high', 'max']);
+          <String>['low', 'high', 'max']);
       expect(learnedReasoningUiLevels(const ['none', 'low']),
           <String>['none', 'low']);
+      expect(learnedReasoningUiLevels(const <String>[]), isEmpty);
     });
 
     test('запоминание по провайдеру+модели, не перетекает', () {
@@ -99,7 +106,7 @@ void main() {
       expect(friendly.userMessage, contains('low, high'));
     });
 
-    test('payload: default не шлёт параметр, high уходит как есть', () {
+    test('payload: старый default не шлёт параметр, high как есть', () {
       expect(
         ChatService.reasoningPayloadForTest(
           baseUrl: 'https://routerai.ru/api/v1',
