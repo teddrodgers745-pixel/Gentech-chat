@@ -276,7 +276,7 @@ class _ReasoningToggleSheetState extends State<_ReasoningToggleSheet> {
                 SwitchListTile(
                   contentPadding: EdgeInsets.zero,
                   title: Text(
-                    _on ? 'Включено' : 'Выключено',
+                    _on ? 'Включено (Medium)' : 'Выключено',
                     style: TextStyle(
                       fontSize: 18,
                       fontWeight: FontWeight.w700,
@@ -285,8 +285,9 @@ class _ReasoningToggleSheetState extends State<_ReasoningToggleSheet> {
                   ),
                   subtitle: Text(
                     'RouterAI не сообщает уровни мышления этой модели — '
-                    'только включено или выключено. Если модель думает '
-                    'обязательно, блок мышления появится и при '
+                    'только включено или выключено. Включено — в запрос '
+                    'уходит effort medium, выключено — none. Если модель '
+                    'думает обязательно, блок мышления появится и при '
                     'выключенном тумблере.',
                     style: TextStyle(
                       color: p.muted,

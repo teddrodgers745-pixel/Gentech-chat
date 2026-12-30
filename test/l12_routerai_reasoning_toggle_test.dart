@@ -264,23 +264,29 @@ void main() {
       reasoningToggle: true,
     );
 
-    testWidgets('капсула Вкл, тап выключает и сохраняет none',
+    // L64 (Tedd, 2026-12-30): включённый тумблер подписан Medium —
+    // в запрос реально уходит effort medium. «По умолчанию» здесь
+    // нет: это подпись learned-уровней, где параметр опускается.
+    testWidgets('капсула Medium, тап выключает и сохраняет none',
         (tester) async {
       settings.reasoningLevel = 'medium';
       await tester.pumpWidget(wrap(toggleCaps));
       await tester.pump();
-      expect(find.text('Вкл'), findsOneWidget);
+      expect(find.text('Medium'), findsOneWidget);
+      expect(find.text('Вкл'), findsNothing);
+      expect(find.text('По умолчанию'), findsNothing);
       expect(find.text('Выкл'), findsNothing);
 
-      await tester.tap(find.text('Вкл'));
+      await tester.tap(find.text('Medium'));
       await tester.pump();
       expect(settings.reasoningLevel, 'none');
       expect(find.text('Выкл'), findsOneWidget);
+      expect(find.text('Medium'), findsNothing);
 
       await tester.tap(find.text('Выкл'));
       await tester.pump();
       expect(settings.reasoningLevel, 'medium');
-      expect(find.text('Вкл'), findsOneWidget);
+      expect(find.text('Medium'), findsOneWidget);
     });
 
     testWidgets('модель без reasoning: тумблера нет', (tester) async {
@@ -293,6 +299,7 @@ void main() {
       await tester.pumpWidget(wrap(caps));
       await tester.pump();
       expect(find.text('Вкл'), findsNothing);
+      expect(find.text('Medium'), findsNothing);
       expect(find.text('Выкл'), findsNothing);
       expect(find.text('Мышление'), findsOneWidget);
     });

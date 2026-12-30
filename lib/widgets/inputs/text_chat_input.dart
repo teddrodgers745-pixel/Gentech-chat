@@ -202,6 +202,13 @@ class _TextChatInputState extends State<TextChatInput> {
   /// (H3-reasoning-catalog): 'none' -> 'None' (НИКОГДА не 'Off'),
   /// 'xhigh' -> 'XHigh', 'max' -> 'Max'; неизвестные значения —
   /// с заглавной первой буквой.
+  ///
+  /// 'default' -> «По умолчанию», НЕ «Medium» (Tedd, 2026-12-30):
+  /// это learned-уровни RouterAI, где none провайдер не поддерживает
+  /// и параметр в запрос НЕ отправляется — уровень выбирает сам
+  /// провайдер, называть его Medium было бы враньём. «Medium» —
+  /// только там, где medium реально уходит в запрос: тумблер
+  /// RouterAI (on=medium) и уровень medium из каталога.
   static String formatReasoningLabel(String id) {
     switch (id.trim().toLowerCase()) {
       case 'off':
@@ -376,24 +383,49 @@ class _TextChatInputState extends State<TextChatInput> {
                   // L62: ряд целиком внутри поля при любом тексте
                   // кнопки размышлений («По умолчанию» у Mistral
                   // выталкивала отправку за правый край — живой
-                  // тест #1082). Размышления и поиск — гибкие с
-                  // ellipsis, плюс/скрепка/отправка фиксированные:
-                  // отправка никогда не за краем. Сами уровни и
-                  // подписи размышлений не меняются.
-                  Row(
-                    children: [
-                      _toolsButton(p),
-                      const SizedBox(width: 4),
-                      Flexible(child: _reasoningCapsule()),
-                      const SizedBox(width: 8),
-                      Flexible(child: _searchCapsule(p)),
-                      const SizedBox(width: 8),
-                      if (widget.config.supportsAttachments) ...[
-                        _attachButton(p),
-                        const SizedBox(width: 4),
-                      ],
-                      _sendButton(p),
-                    ],
+                  // тест #1082).
+                  //
+                  // L64 (Tedd, 2026-12-30): правая группа (скрепка +
+                  // отправка) закреплена у правого края. Раньше
+                  // капсулы были Flexible(loose): при короткой
+                  // подписи (High/Low) остаток ширины уходил в
+                  // конец ряда, скрепка с отправкой смещались влево,
+                  // справа оставалось пустое место. Теперь ширина
+                  // капсулы размышлений фиксирована по самой длинной
+                  // подписи ЭТОЙ модели (переключение уровня соседей
+                  // не двигает), ширина поиска — по его подписи, а
+                  // свободное место забирает Spacer МЕЖДУ группами.
+                  // На узком экране обе капсулы ужимаются
+                  // пропорционально (ellipsis), отправка внутри поля.
+                  LayoutBuilder(
+                    builder: (context, constraints) {
+                      final widths =
+                          _capsuleWidths(context, constraints.maxWidth);
+                      return Row(
+                        children: [
+                          _toolsButton(p),
+                          const SizedBox(width: 4),
+                          SizedBox(
+                            key: const ValueKey(
+                                'composer_reasoning_capsule'),
+                            width: widths.$1,
+                            child: _reasoningCapsule(),
+                          ),
+                          const SizedBox(width: 8),
+                          SizedBox(
+                            key: const ValueKey('composer_search_capsule'),
+                            width: widths.$2,
+                            child: _searchCapsule(p),
+                          ),
+                          const Spacer(),
+                          if (widget.config.supportsAttachments) ...[
+                            _attachButton(p),
+                            const SizedBox(width: 4),
+                          ],
+                          _sendButton(p),
+                        ],
+                      );
+                    },
                   ),
                 ],
               ),
@@ -831,6 +863,69 @@ class _TextChatInputState extends State<TextChatInput> {
   }
 
 
+  /// L64: ширины капсул размышлений и поиска для ряда ввода.
+  ///
+  /// Капсула размышлений — по самой длинной подписи среди уровней
+  /// ЭТОЙ модели (тумблер: Medium/Выкл; нет уровней: «Мышление»),
+  /// поэтому Medium/High/Low/«По умолчанию» одной модели имеют одну
+  /// ширину и переключение не двигает поиск, скрепку и отправку.
+  /// Капсула поиска — по её подписи (вкл/выкл подпись не меняет).
+  /// Если обе не влезают рядом с плюсом, скрепкой и отправкой,
+  /// ужимаются пропорционально: текст уходит в ellipsis, ряд
+  /// целиком остаётся внутри поля (фикс L62 не ломается).
+  (double, double) _capsuleWidths(BuildContext context, double maxWidth) {
+    double textWidth(String label) {
+      final painter = TextPainter(
+        text: TextSpan(
+          text: label,
+          style: const TextStyle(
+            fontSize: 13,
+            height: 1.2,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+        textDirection: Directionality.of(context),
+        textScaler: MediaQuery.textScalerOf(context),
+        maxLines: 1,
+      )..layout();
+      return painter.width;
+    }
+
+    final List<String> reasoningLabels;
+    if (widget.capabilities.reasoningToggle) {
+      reasoningLabels = const <String>['Medium', 'Выкл'];
+    } else if (widget.capabilities.reasoningLevels.isEmpty) {
+      reasoningLabels = const <String>['Мышление'];
+    } else {
+      reasoningLabels = <String>[
+        for (final id in widget.capabilities.reasoningLevels)
+          formatReasoningLabel(id),
+      ];
+    }
+    // Иконка 24 + зазор 6 + padding 12*2 + обводка 2 + запас 2.
+    var reasoning = 24.0 + 6 + 24 + 4;
+    for (final label in reasoningLabels) {
+      final w = textWidth(label) + 24 + 6 + 24 + 4;
+      if (w > reasoning) reasoning = w;
+    }
+    // Иконка поиска 20 + зазор 6 + padding 14*2 + обводка 2 + запас 2.
+    final searchLabel =
+        widget.capabilities.supportsNativeSearch ? 'Встроенный поиск' : 'Поиск';
+    var search = textWidth(searchLabel) + 20 + 6 + 28 + 4;
+
+    // Плюс 34 + 4, зазоры 8 + 8, скрепка 34 + 4, отправка 48.
+    final fixed = 34 + 4 + 8 + 8 + 48 +
+        (widget.config.supportsAttachments ? 34 + 4 : 0);
+    final available = maxWidth - fixed;
+    if (available <= 0) return (0, 0);
+    final total = reasoning + search;
+    if (total > available) {
+      reasoning = available * reasoning / total;
+      search = available - reasoning;
+    }
+    return (reasoning, search);
+  }
+
   Widget _attachButton(Palette p) {
     return IconButton(
       tooltip: 'Прикрепить файл',
@@ -910,6 +1005,7 @@ class _TextChatInputState extends State<TextChatInput> {
           duration: const Duration(milliseconds: 180),
           curve: Curves.easeOutCubic,
           height: 36,
+          alignment: Alignment.center,
           padding: const EdgeInsets.symmetric(horizontal: 12),
           decoration: BoxDecoration(
             color: const Color(0xFF3A3733).withValues(alpha: 0.25),
@@ -947,16 +1043,21 @@ class _TextChatInputState extends State<TextChatInput> {
   }
 
   /// L12-routerai-reasoning-toggle: капсула-тумблер мышления RouterAI.
-  /// Уровней каталог не даёт, поэтому подпись — «Вкл»/«Выкл», а не
-  /// уровень; тап переключает, удержание открывает шторку тумблера.
+  /// Уровней каталог не даёт; включённый тумблер реально отправляет
+  /// effort medium, поэтому подпись — «Medium» (Tedd, 2026-12-30:
+  /// «по умолчанию всё равно идёт medium»), выключенный — «Выкл»
+  /// (уходит none). Тап переключает, удержание открывает шторку.
+  /// Это НЕ learned-«По умолчанию»: там параметр опускается и
+  /// подпись честно остаётся «По умолчанию».
   Widget _reasoningToggleCapsule() {
     final on = ReasoningToggle.isOn(settings.reasoningLevel);
     final fill = _fillFor(on ? 'medium' : 'off');
     final levelColor = _colorFor(on ? 'medium' : 'off');
     return Tooltip(
       message: on
-          ? 'Мышление включено (тап — выключить, удержание — подробно)'
-          : 'Мышление выключено (тап — включить, удержание — подробно)',
+          ? 'Мышление: Medium (тап — выключить, удержание — подробно)'
+          : 'Мышление выключено (тап — включить Medium, '
+              'удержание — подробно)',
       child: InkWell(
         borderRadius: BorderRadius.circular(_radius),
         onTap: widget.streaming ? null : _cycleLevel,
@@ -965,6 +1066,7 @@ class _TextChatInputState extends State<TextChatInput> {
           duration: const Duration(milliseconds: 180),
           curve: Curves.easeOutCubic,
           height: 36,
+          alignment: Alignment.center,
           padding: const EdgeInsets.symmetric(horizontal: 12),
           decoration: BoxDecoration(
             color: on ? fill : fill.withValues(alpha: 0.25),
@@ -987,16 +1089,14 @@ class _TextChatInputState extends State<TextChatInput> {
             crossAxisAlignment: CrossAxisAlignment.center,
             children: [
               Icon(
-                on
-                    ? Icons.psychology_outlined
-                    : Icons.power_settings_new,
+                on ? Icons.balance : Icons.power_settings_new,
                 size: 24,
                 color: levelColor,
               ),
               const SizedBox(width: 6),
               Flexible(
                 child: Text(
-                on ? 'Вкл' : 'Выкл',
+                on ? 'Medium' : 'Выкл',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
@@ -1043,6 +1143,7 @@ class _TextChatInputState extends State<TextChatInput> {
           duration: const Duration(milliseconds: 180),
           curve: Curves.easeOutCubic,
           height: 36,
+          alignment: Alignment.center,
           padding: const EdgeInsets.symmetric(horizontal: 12),
           decoration: BoxDecoration(
             color: fill,
