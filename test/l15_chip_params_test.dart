@@ -1,6 +1,6 @@
 // L15: фиксы по скриншоту #939.
-// - Пустой экран: сетка 2x2 простых стартеров, подсказки про пальцы нет,
-//   стартер только подставляет текст (режим не переключается).
+// - Пустой экран: подсказки про пальцы нет; сетка стартеров L15
+//   заменена четырьмя действиями главной в L67 (см. тест ниже).
 // - Параметры медиа: тап по чипсу открывает варианты только этого
 //   параметра, выбор сворачивает обратно.
 // - Озвучка: чипс формата открывает только форматы, чипс голоса —
@@ -35,8 +35,13 @@ void main() {
   });
   tearDown(AudioSelectionStore.reset);
 
-  test('L15-EMPTY-STARTERS: сетка простых стартеров, без подсказки', () {
+  test('L15-EMPTY-STARTERS: главная — четыре действия, без подсказки', () {
+    // L67-first-launch: стартеры-подстановки L15 заменены четырьмя
+    // равными действиями главной (решение Tedd 2026-12-28); прежних
+    // подписей на пустом экране больше нет.
     final src = File('lib/screens/chat_screen.dart').readAsStringSync();
+    final actions =
+        File('lib/widgets/home_actions.dart').readAsStringSync();
     expect(src.contains('Сведите или разведите два пальца'), isFalse);
     for (final label in <String>[
       'Объясни простыми словами',
@@ -44,8 +49,17 @@ void main() {
       'Составь план',
       'Придумай идеи',
     ]) {
-      expect(src.contains(label), isTrue, reason: label);
+      expect(src.contains(label), isFalse, reason: label);
     }
+    for (final label in <String>[
+      'Исследовать тему',
+      'Разобрать документ',
+      'Создать PDF',
+      'Написать текст',
+    ]) {
+      expect(actions.contains(label), isTrue, reason: label);
+    }
+    expect(src.contains('HomeActions('), isTrue);
   });
 
   testWidgets(

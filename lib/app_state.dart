@@ -647,6 +647,14 @@ class AppSettings extends ChangeNotifier {
   /// По умолчанию включён — прежнее поведение не меняется.
   bool mcpEnabled = true;
 
+  /// L67-first-launch: первый запуск пройден либо пропущен кнопкой
+  /// «Позже». Онбординг показывается только без подключённого
+  /// провайдера и пока этот флаг не выставлен; существующий
+  /// пользователь с подключением его не видит, а флаг выставляется
+  /// молча при старте с подключением. Никакие другие настройки
+  /// при этом не сбрасываются.
+  bool onboardingDone = false;
+
   /// Размер шрифта вынесен отдельно, чтобы щипок не перестраивал всё приложение.
   final ValueNotifier<double> fontSizeN = ValueNotifier<double>(16);
 
@@ -776,6 +784,7 @@ class AppSettings extends ChangeNotifier {
         : 'normal';
     advancedMode = p.getBool('advancedMode') ?? true;
     mcpEnabled = p.getBool('mcpEnabled') ?? true;
+    onboardingDone = p.getBool('onboardingDone') ?? false;
   }
 
   /// Очередь сериализации _persist: быстрые смены настроек не должны
@@ -844,9 +853,20 @@ class AppSettings extends ChangeNotifier {
     await p.setString('documentLength', documentLength);
     await p.setBool('advancedMode', advancedMode);
     await p.setBool('mcpEnabled', mcpEnabled);
+    await p.setBool('onboardingDone', onboardingDone);
   }
 
   Future<void> saveNow() => _persist();
+
+  /// L67-first-launch: отметить первый запуск пройденным/пропущенным.
+  /// Пишется только флаг онбординга в общем _persist; остальные
+  /// значения сохраняются как есть, без сброса.
+  Future<void> markOnboardingDone() async {
+    if (onboardingDone) return;
+    onboardingDone = true;
+    await _persist();
+    notifyListeners();
+  }
 
   void setConnection({String? key, String? url, String? mdl, String? sys}) {
     final keyChanged = key != null && key.trim() != apiKey.trim();

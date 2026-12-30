@@ -13,8 +13,10 @@ import 'core/generation/generation_capability_resolver.dart';
 import 'core/generation/reasoning_capability_resolver.dart';
 import 'core/generation/search_capability_resolver.dart';
 import 'core/storage.dart';
+import 'features/onboarding/onboarding_state.dart';
 import 'models/tool.dart';
 import 'screens/chat_screen.dart';
+import 'screens/onboarding_screen.dart';
 import 'theme.dart';
 
 Future<void> main() async {
@@ -221,7 +223,8 @@ class GenTechChatApp extends StatelessWidget {
 /// Экран-заставка: тёмный тёплый фон (#1B1A19, как у приложения),
 /// в центре — белый скруглённый квадрат (радиус 28) с одной медной
 /// искрой-логотипом. Без подписи: чистый минималистичный квадрат.
-/// Через 500 мс плавный переход на ChatScreen.
+/// Через 500 мс плавный переход: без подключения и без пройденной
+/// настройки — на онбординг первого запуска, иначе на ChatScreen.
 class SplashScreen extends StatefulWidget {
   const SplashScreen({super.key});
 
@@ -235,9 +238,29 @@ class _SplashScreenState extends State<SplashScreen> {
     super.initState();
     Timer(const Duration(milliseconds: 500), () {
       if (!mounted) return;
+      // L67-first-launch: онбординг только когда нет ни одного
+      // подключённого провайдера и настройка ещё не пройдена/
+      // не пропущена. Существующий пользователь с подключением
+      // идёт в чат как раньше; флаг онбординга выставляется молча,
+      // чтобы отключение позже не возвращало первый запуск.
+      final hasConnection = liveHasConnection();
+      if (hasConnection && !settings.onboardingDone) {
+        unawaited(settings.markOnboardingDone());
+      }
+      final showOnboarding = shouldShowOnboarding(
+        hasConnection: hasConnection,
+        onboardingDone: settings.onboardingDone,
+      );
       Navigator.of(context).pushReplacement(
         PageRouteBuilder(
-          pageBuilder: (_, __, ___) => const ChatScreen(),
+          pageBuilder: (routeContext, __, ___) => showOnboarding
+              ? OnboardingScreen(
+                  onFinished: () =>
+                      _openChatAfterOnboarding(routeContext),
+                  onSkipped: () =>
+                      _openChatAfterOnboarding(routeContext),
+                )
+              : const ChatScreen(),
           transitionsBuilder: (_, anim, __, child) {
             return FadeTransition(opacity: anim, child: child);
           },
@@ -245,6 +268,21 @@ class _SplashScreenState extends State<SplashScreen> {
         ),
       );
     });
+  }
+
+  /// L67-first-launch: настройка пройдена или пропущена «Позже» —
+  /// флаг сохраняется, открывается главная с четырьмя действиями.
+  void _openChatAfterOnboarding(BuildContext onboardingContext) {
+    unawaited(settings.markOnboardingDone());
+    Navigator.of(onboardingContext).pushReplacement(
+      PageRouteBuilder(
+        pageBuilder: (_, __, ___) => const ChatScreen(),
+        transitionsBuilder: (_, anim, __, child) {
+          return FadeTransition(opacity: anim, child: child);
+        },
+        transitionDuration: const Duration(milliseconds: 400),
+      ),
+    );
   }
 
   @override

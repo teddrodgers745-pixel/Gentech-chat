@@ -19,6 +19,7 @@ import '../core/finance/usage_cost.dart';
 import '../core/security/endpoint_policy.dart';
 import '../core/catalog/provider_catalog_service.dart';
 import '../core/auth/polza_auth_service.dart';
+import '../core/auth/routerai_auth_service.dart';
 import '../core/models/active_model_capabilities.dart';
 import '../core/models/model_identity.dart';
 import '../core/storage.dart';
@@ -81,13 +82,16 @@ import '../features/canvas/generated_file_service.dart';
 import '../features/composer/adaptive_chat_input_bar.dart';
 import '../features/chat/continuation_context.dart';
 import '../features/composer/chat_tools.dart';
+import '../features/onboarding/onboarding_state.dart';
 import '../widgets/attachment_strip.dart';
+import '../widgets/home_actions.dart';
 import '../widgets/message_view.dart';
 import '../widgets/model_header_pill.dart';
 import '../widgets/theme_toggle_action.dart';
 import 'history_drawer.dart';
 import 'live_screen.dart';
 import 'model_catalog_screen.dart';
+import 'onboarding_screen.dart';
 import 'quick_access_sheet.dart';
 import 'settings_screen.dart';
 
@@ -2598,9 +2602,23 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         _attachments.any((a) => a.status == AttachmentStatus.ready);
     if ((txt.isEmpty && !hasReady) || _streaming) return;
     if (_attachments.any((a) => a.isBusy)) return;
-    final cfg = effectiveConfig();
+    // L67-first-launch: отправка без подключения честно ведёт к
+    // подключению агрегатора (тот же онбординг, шаг выбора), а не
+    // изображает ответ и не отправляет запрос без ключа. Набранный
+    // текст остаётся в поле ввода.
+    final EffectiveConfig cfg;
+    try {
+      cfg = effectiveConfig();
+    } on MissingConnectionKeyException {
+      _openConnect();
+      return;
+    }
     if (cfg.apiKey.isEmpty) {
-      _snack('Создайте и выберите профиль модели в настройках');
+      if (!liveHasConnection()) {
+        _openConnect();
+      } else {
+        _snack('Создайте и выберите профиль модели в настройках');
+      }
       return;
     }
     final target = _chatForGeneration();
@@ -2625,6 +2643,56 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       );
     } finally {
       _endGeneration(target, gen);
+    }
+  }
+
+  /// L67-first-launch: экран подключения поверх чата (шаг выбора
+  /// агрегатора онбординга). Повторный тап отправки второй экран
+  /// не открывает.
+  bool _connectRouteOpen = false;
+
+  void _openConnect() {
+    if (_connectRouteOpen || !mounted) return;
+    _connectRouteOpen = true;
+    Navigator.of(context)
+        .push(
+          MaterialPageRoute<void>(
+            builder: (routeContext) => OnboardingScreen(
+              initialStep: 1,
+              onFinished: () {
+                unawaited(settings.markOnboardingDone());
+                Navigator.of(routeContext).pop();
+              },
+              onSkipped: () => Navigator.of(routeContext).pop(),
+            ),
+          ),
+        )
+        .whenComplete(() => _connectRouteOpen = false);
+  }
+
+  /// L67-first-launch: четыре равных действия главной пустого чата
+  /// ведут в существующие инструменты плюсика; «Написать текст» —
+  /// обычный чат без инструмента. Набранный текст не трогается:
+  /// инструмент меняет только placeholder, как при выборе плюсиком.
+  void _onHomeAction(HomeAction action) {
+    final toolId = action.chatToolId;
+    if (toolId == null) {
+      selectedChatTool.value = null;
+      return;
+    }
+    for (final tool in kChatTools) {
+      if (tool.id == toolId) {
+        selectedChatTool.value = tool;
+        break;
+      }
+    }
+    if (action == HomeAction.createPdf) {
+      // Тип «Документ»: главный формат итога — PDF (#1087), файл
+      // соберётся сам после создания, как у «Создания документа».
+      settings.setDocumentContentType('document');
+    }
+    if (action == HomeAction.documentReview) {
+      unawaited(_attach());
     }
   }
 
@@ -6664,114 +6732,61 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
   }
 
   Widget _empty(Palette p) {
-    // L15: простые стартеры сеткой 2x2 — только подставляют начало
-    // запроса в поле ввода, режимы не переключают.
-    const starters = <(IconData, String, String)>[
-      (Icons.lightbulb_outline_rounded, 'Объясни простыми словами', 'Объясни простыми словами '),
-      (Icons.mail_outline_rounded, 'Напиши письмо', 'Напиши письмо '),
-      (Icons.checklist_rounded, 'Составь план', 'Составь план '),
-      (Icons.auto_awesome_outlined, 'Придумай идеи', 'Придумай идеи '),
-    ];
-    Widget starterCard((IconData, String, String) item) {
-      return Expanded(
-        child: Material(
-          color: p.surface,
-          borderRadius: BorderRadius.circular(16),
-          child: InkWell(
-            borderRadius: BorderRadius.circular(16),
-            onTap: () {
-              _input.text = item.$3;
-              _input.selection =
-                  TextSelection.collapsed(offset: _input.text.length);
-            },
-            child: Padding(
-              padding: const EdgeInsets.all(14),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(item.$1, size: 20, color: p.accent),
-                  const SizedBox(height: 10),
-                  Text(
-                    item.$2,
-                    style: TextStyle(
-                      fontSize: 13.5,
-                      fontWeight: FontWeight.w600,
-                      color: p.text,
-                    ),
-                  ),
-                ],
-              ),
+    // L67-first-launch: главная пустого чата — четыре равных
+    // действия (решение Tedd 2026-12-28) вместо стартовых карточек-
+    // подстановок L15. Каждое ведёт в существующий инструмент/чат
+    // (_onHomeAction); поле ввода и модель человеческим именем в
+    // шапке — как в #1104. Геометрия чата с сообщениями не меняется.
+    return SingleChildScrollView(
+      padding: const EdgeInsets.all(24),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const SizedBox(height: 24),
+          Icon(Icons.speed, size: 40, color: p.accent),
+          const SizedBox(height: 16),
+          Text(
+            'GenTech Chat',
+            style: fontStyle(
+              settings.bodyFont,
+              size: 26,
+              weight: FontWeight.w600,
+              color: p.text,
             ),
           ),
-        ),
-      );
-    }
-
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(24),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(Icons.speed, size: 40, color: p.accent),
-            const SizedBox(height: 16),
-            Text(
-              'GenTech Chat',
-              style: fontStyle(
-                settings.bodyFont,
-                size: 26,
-                weight: FontWeight.w600,
-                color: p.text,
-              ),
+          const SizedBox(height: 8),
+          Text(
+            'Что делаем?',
+            style: TextStyle(fontSize: 15, color: p.muted),
+          ),
+          const SizedBox(height: 28),
+          HomeActions(palette: p, onAction: _onHomeAction),
+          // Пропустивший настройку («Позже») видит честный путь к
+          // подключению прямо на главной; подключённому кнопка не
+          // показывается.
+          ListenableBuilder(
+            listenable: Listenable.merge(
+              <Listenable>[polzaAuth, routerAiAuth, settings, presets],
             ),
-            ListenableBuilder(
-              listenable: polzaAuth,
-              builder: (context, _) {
-                if (effectiveConfig().apiKey.trim().isNotEmpty ||
-                    polzaAuth.isAuthenticated) {
-                  return const SizedBox.shrink();
-                }
-                return Padding(
-                  padding: const EdgeInsets.only(top: 16),
-                  child: FilledButton.icon(
-                    onPressed: polzaAuth.isAuthenticating
-                        ? null
-                        : polzaAuth.startOAuthPkceFlow,
-                    icon: const Icon(Icons.bolt_rounded, size: 18),
-                    label: Text(
-                      polzaAuth.isAuthenticating
-                          ? 'Ожидание браузера…'
-                          : 'Войти через Polza AI в 1 клик',
-                    ),
-                    style: FilledButton.styleFrom(
-                      backgroundColor: p.accent,
-                      foregroundColor: Colors.white,
-                    ),
+            builder: (context, _) {
+              if (liveHasConnection()) return const SizedBox.shrink();
+              return Padding(
+                padding: const EdgeInsets.only(top: 20),
+                child: FilledButton.icon(
+                  key: const ValueKey<String>('home_connect_button'),
+                  onPressed: _openConnect,
+                  icon: const Icon(Icons.bolt_rounded, size: 18),
+                  label: const Text('Подключить сервис моделей'),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: p.accent,
+                    foregroundColor: Colors.white,
                   ),
-                );
-              },
-            ),
-            const SizedBox(height: 28),
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                starterCard(starters[0]),
-                const SizedBox(width: 10),
-                starterCard(starters[1]),
-              ],
-            ),
-            const SizedBox(height: 10),
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                starterCard(starters[2]),
-                const SizedBox(width: 10),
-                starterCard(starters[3]),
-              ],
-            ),
-          ],
-        ),
+                ),
+              );
+            },
+          ),
+          const SizedBox(height: 24),
+        ],
       ),
     );
   }
