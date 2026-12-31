@@ -487,7 +487,11 @@ class _ModelCatalogScreenState extends State<ModelCatalogScreen> {
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 2, 16, 0),
               child: Text(
-                _providerId == 'routerai'
+                (_providerId == 'routerai' ||
+                        (_providerId == null &&
+                            _items.isNotEmpty &&
+                            _items.every(
+                                (i) => i.providerId == 'routerai')))
                     ? 'RouterAI не сообщает, какие модели умеют '
                         'рассуждать, поэтому фильтр «Рассуждения» '
                         'для него недоступен — список не пуст, '
