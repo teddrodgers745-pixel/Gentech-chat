@@ -989,7 +989,7 @@ SourceWeather? parseOpenMeteoForecast(
   final root = _asMap(jsonDecode(body));
   final current = _asMap(root?['current']);
   if (root == null || current == null) return null;
-  final daily = _asMap(root?['daily']);
+  final daily = _asMap(root['daily']);
   final times = _asList(daily?['time']);
   final codes = _asList(daily?['weather_code']);
   final maxs = _asList(daily?['temperature_2m_max']);
