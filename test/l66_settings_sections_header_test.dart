@@ -342,7 +342,15 @@ void main() {
     final nameText = tester.widget<Text>(
       find.byKey(const ValueKey<String>('model_header_name')),
     );
-    expect(nameText.overflow, TextOverflow.ellipsis);
+    // L70: имя целиком через scaleDown, а не ellipsis с потерей модели.
+    expect(nameText.overflow, isNull);
+    expect(
+      find.ancestor(
+        of: find.byKey(const ValueKey<String>('model_header_name')),
+        matching: find.byType(FittedBox),
+      ),
+      findsWidgets,
+    );
     expect(tester.takeException(), isNull,
         reason: 'длинное имя не переполняет шапку на 320px');
 

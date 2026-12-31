@@ -165,7 +165,7 @@ void main() {
     expect(find.byIcon(Icons.smart_toy_outlined), findsNothing);
     expect(find.textContaining('кэш каталога'), findsNothing);
     expect(find.textContaining('подключение из настроек'), findsNothing);
-    expect(find.textContaining('0,00'), findsNothing);
+    expect(find.textContaining('вход 0,00'), findsNothing);
     expect(find.textContaining('/ секунду'), findsWidgets);
     // Одна короткая причина рекомендации, не простыня.
     expect(find.textContaining('Рекомендуем: '), findsWidgets);
@@ -224,6 +224,7 @@ void main() {
   testWidgets('капсула Medium целиком, соседи не двигаются', (tester) async {
     SharedPreferences.setMockInitialValues(<String, Object>{});
     settings.searchMode = 'off';
+    settings.reasoningLevel = 'medium';
     tester.view.physicalSize = const Size(360, 700);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);

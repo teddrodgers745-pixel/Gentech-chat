@@ -936,10 +936,16 @@ class _TextChatInputState extends State<TextChatInput> {
       // поиску достаётся остаток (его подпись ужимается первой).
       // Ширина при этом по-прежнему одна на все уровни модели —
       // соседи при смене уровня не двигаются.
-      if (reasoning >= available) {
+      // Поиску — минимум под иконку и отступы (56), иначе его
+      // внутренний ряд переполняется на узком экране.
+      const searchMin = 56.0;
+      if (available <= searchMin) {
         reasoning = available;
         search = 0;
       } else {
+        if (reasoning > available - searchMin) {
+          reasoning = available - searchMin;
+        }
         search = available - reasoning;
       }
     }
@@ -1116,16 +1122,19 @@ class _TextChatInputState extends State<TextChatInput> {
               leading,
               const SizedBox(width: 6),
               Flexible(
-                child: Text(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: Text(
                 label,
                 maxLines: 1,
-                overflow: TextOverflow.ellipsis,
                 style: TextStyle(
                   fontSize: 13,
                   height: 1.2,
                   fontWeight: FontWeight.w700,
                   color: levelColor,
                 ),
+                  ),
                 ),
               ),
             ],
