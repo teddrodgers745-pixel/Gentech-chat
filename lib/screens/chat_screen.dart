@@ -2978,7 +2978,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       );
       if (gate != null && !gate.allowed) {
         routerAllowed = false;
-        _snack('Бюджет GenTech: роутер научных баз пропущен. '
+        _snack('Бюджет GenTech: роутер источников пропущен. '
             '${gate.blockedReason}');
       }
     }
@@ -2993,8 +2993,12 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
           onSourcesChosen: (sources) {
             if (!mounted) return;
             if (sources.isEmpty) {
+              // L69: выбранные источники видны до основного
+              // запроса модели (snack сразу после роутера, до
+              // отправки задания); до нажатия «отправить» роутер
+              // не запускается — он платный.
               _snack(isDocumentTool
-                  ? 'Источники: без научных баз'
+                  ? 'Источники: без внешних источников'
                   : 'Источники: обычный веб-поиск');
             } else {
               final labels = ResearchSourceGroup.values
@@ -3017,21 +3021,38 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                   'role': 'system',
                   'content': 'Ты роутер источников исследования. По теме '
                       'верни только JSON вида {"query_en": "...", '
-                      '"sources": ["science", "medicine"]}. query_en — '
-                      'английский поисковый запрос для научных баз; '
-                      'если тема уже английская, верни её как есть. '
-                      'Сохрани названия препаратов, организмов и '
-                      'термины точно. sources выбирай по смыслу темы: '
+                      '"query_ru": "...", "sources": ["science", '
+                      '"wikipedia"], "place": null, "country": null, '
+                      '"indicator": null}. query_en — английский '
+                      'поисковый запрос, query_ru — русский; если тема '
+                      'уже на этом языке, верни её как есть. Сохрани '
+                      'названия препаратов, организмов, мест и термины '
+                      'точно. sources выбирай по смыслу темы: '
                       '"science" (arXiv, OpenAlex, Semantic Scholar) и '
-                      '"medicine" (Europe PMC/PubMed) — для научных и '
-                      'медицинских тем; "trials" (ClinicalTrials.gov) — '
-                      'только если тема про клинические испытания, '
-                      'препараты или терапию; "drugs" (openFDA: '
-                      'инструкции и побочные эффекты) — только если '
-                      'назван препарат или вопрос про лекарства, их '
-                      'побочные эффекты и инструкции. Для тем без '
-                      'научной и медицинской составляющей верни пустой '
-                      'список sources. Никакого текста вне JSON.',
+                      '"medicine" (Europe PMC/PubMed) — научные и '
+                      'медицинские темы; "trials" '
+                      '(ClinicalTrials.gov) — только клинические '
+                      'испытания, препараты или терапия; "drugs" '
+                      '(openFDA) — только названный препарат, '
+                      'лекарства, побочные эффекты, инструкции; '
+                      '"wikipedia" (Википедия ru/en) — факты, '
+                      'определения, история, география, биографии; '
+                      '"wikidata" — конкретная сущность (человек, '
+                      'место, организация, произведение); "weather" '
+                      '(Open-Meteo) — только если тема про погоду И '
+                      'место названо в задании, тогда place — это '
+                      'место как названо, иначе place null и weather '
+                      'не выбирай; "statistics" (World Bank) — только '
+                      'если нужны цифры по стране из списка '
+                      'indicator: population, gdp, gdp_per_capita, '
+                      'life_expectancy, inflation, unemployment; '
+                      'тогда country — ISO-код страны (RU, US, WLD '
+                      'для мира), indicator — ключ из списка, иначе '
+                      'оба null; "books" (Open Library) — книги, '
+                      'авторы, литература по теме. КиберЛенинка '
+                      'недоступна, её не выбирай. Для тем без '
+                      'составляющей из списка верни пустой sources. '
+                      'Никакого текста вне JSON.',
                 },
                 <String, dynamic>{'role': 'user', 'content': topic},
               ],
@@ -3070,7 +3091,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
               modelId: cfg.model.trim(),
               chatId: target.id,
               isAuxiliary: true,
-              note: 'выбор научных баз',
+              note: 'выбор источников',
             ),
           ],
           reservationId: '$routerActionId:reserve',

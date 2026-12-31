@@ -7,6 +7,11 @@ import 'package:http/http.dart' as http;
 
 /// L25-research-sources: открытые научные и медицинские базы для
 /// инструмента «Глубокое исследование» (решение Tedd 2026-12-24).
+/// L69: рядом с базами — Википедия (ru/en), Wikidata, погода
+/// Open-Meteo по названному месту, статистика World Bank цифрами
+/// с годом и книги Open Library (решение Tedd 2026-12-31).
+/// КиберЛенинка честно не подключена: см.
+/// cyberleninkaUnavailableReason.
 ///
 /// Приложение само запрашивает бесплатные API без ключей и отдаёт
 /// модели первоисточники с аннотациями и ссылками; веб-поиск и
@@ -14,7 +19,34 @@ import 'package:http/http.dart' as http;
 /// базы не ломает отправку: остальные источники идут дальше, а если
 /// записей нет совсем, модель честно предупреждается об этом.
 
-enum ResearchSourceGroup { science, medicine, trials, drugs }
+enum ResearchSourceGroup {
+  science,
+  medicine,
+  trials,
+  drugs,
+  // L69: общие открытые источники наряду с научными базами.
+  wikipedia,
+  wikidata,
+  weather,
+  statistics,
+  books,
+}
+
+/// L69-КиберЛенинка: НЕ подключена честно, а не скрейпингом.
+/// Проверка 2026-12-31: публичного поискового API у КиберЛенинки
+/// нет; robots.txt (https://cyberleninka.ru/robots.txt) запрещает
+/// роботам /search/*, /search? и /api/. Единственный открытый
+/// машинный доступ — OAI-PMH (https://cyberleninka.ru/oai,
+/// Identify отвечает), но это протокол сбора метаданных списками
+/// по дате/разделу, в нём нет поиска по теме: чтобы найти статьи
+/// по запросу, пришлось бы выкачивать миллионы записей. Поэтому
+/// роутер КиберЛенинку не выбирает, а её поиск в обход robots.txt
+/// приложение не дёргает. Подключить можно будет, если появится
+/// официальный поисковый API или письменное разрешение.
+const String cyberleninkaUnavailableReason =
+    'КиберЛенинка не подключена: нет публичного поискового API, '
+    'robots.txt запрещает /search и /api/, а OAI-PMH отдаёт только '
+    'списки метаданных без поиска по теме.';
 
 /// Человеческие названия групп источников — только для показа
 /// пользователю, какие базы выбрала модель (L26: переключателей
@@ -25,6 +57,11 @@ String researchSourceGroupLabel(ResearchSourceGroup group) =>
       ResearchSourceGroup.medicine => 'медицина',
       ResearchSourceGroup.trials => 'испытания',
       ResearchSourceGroup.drugs => 'лекарства',
+      ResearchSourceGroup.wikipedia => 'Википедия',
+      ResearchSourceGroup.wikidata => 'Wikidata',
+      ResearchSourceGroup.weather => 'погода Open-Meteo',
+      ResearchSourceGroup.statistics => 'статистика World Bank',
+      ResearchSourceGroup.books => 'книги Open Library',
     };
 
 class ResearchHttpResponse {
@@ -118,6 +155,119 @@ class SourceAdverseSignal {
   const SourceAdverseSignal(this.term, this.count);
 }
 
+/// L69: запись общего источника (Википедия, Wikidata, книга).
+class SourceReference {
+  final String title;
+
+  /// Википедия (ru), Википедия (en), Wikidata, Open Library.
+  final String source;
+  final String url;
+
+  /// Авторы/год/описание одной строкой, как отдал источник.
+  final String meta;
+  final String text;
+
+  const SourceReference({
+    required this.title,
+    required this.source,
+    this.url = '',
+    this.meta = '',
+    this.text = '',
+  });
+}
+
+/// L69: одна точка статистики World Bank — цифра с годом.
+class SourceStatistic {
+  final String indicatorName;
+  final String indicatorCode;
+  final String country;
+  final String countryCode;
+  final String year;
+  final double value;
+  final String unit;
+
+  const SourceStatistic({
+    required this.indicatorName,
+    required this.indicatorCode,
+    required this.country,
+    required this.countryCode,
+    required this.year,
+    required this.value,
+    required this.unit,
+  });
+}
+
+/// L69: погода Open-Meteo по названному месту.
+class SourceWeather {
+  final String placeLabel;
+  final String timezone;
+  final String currentTime;
+  final double? temperature;
+  final double? apparentTemperature;
+  final int? humidity;
+  final double? precipitation;
+  final double? windSpeed;
+  final int? weatherCode;
+
+  /// Прогноз по дням готовыми строками (дата, код, мин/макс,
+  /// осадки и их вероятность) — как отдал Open-Meteo.
+  final List<String> dailyLines;
+
+  const SourceWeather({
+    required this.placeLabel,
+    this.timezone = '',
+    this.currentTime = '',
+    this.temperature,
+    this.apparentTemperature,
+    this.humidity,
+    this.precipitation,
+    this.windSpeed,
+    this.weatherCode,
+    this.dailyLines = const <String>[],
+  });
+}
+
+/// Русское название WMO-кода погоды Open-Meteo.
+String weatherCodeLabel(int? code) => switch (code) {
+      0 => 'ясно',
+      1 => 'преимущественно ясно',
+      2 => 'переменная облачность',
+      3 => 'пасмурно',
+      45 || 48 => 'туман',
+      51 || 53 || 55 => 'морось',
+      56 || 57 => 'ледяная морось',
+      61 || 63 || 65 => 'дождь',
+      66 || 67 => 'ледяной дождь',
+      71 || 73 || 75 => 'снег',
+      77 => 'снежные зёрна',
+      80 || 81 || 82 => 'ливень',
+      85 || 86 => 'снежные ливни',
+      95 => 'гроза',
+      96 || 99 => 'гроза с градом',
+      _ => 'код погоды $code',
+    };
+
+/// Цифра статистики с разделителями тысяч и запятой, без
+/// лишних нулей: 143513328 → «143 513 328», 8.7198… → «8,72».
+String formatStatisticValue(double value) {
+  final rounded = value.abs() >= 1000
+      ? value.roundToDouble()
+      : (value * 100).roundToDouble() / 100;
+  final fixed = rounded.toStringAsFixed(2);
+  final parts = fixed.split('.');
+  final digits = parts[0].replaceAll('-', '');
+  final grouped = StringBuffer();
+  for (var i = 0; i < digits.length; i++) {
+    if (i > 0 && (digits.length - i) % 3 == 0) grouped.write(' ');
+    grouped.write(digits[i]);
+  }
+  final sign = parts[0].startsWith('-') ? '-' : '';
+  final fraction = parts[1].replaceAll(RegExp(r'0+$'), '');
+  return fraction.isEmpty
+      ? '$sign$grouped'
+      : '$sign$grouped,$fraction';
+}
+
 /// Сырой ответ роутер-вызова модели: текст (ожидается JSON
 /// {query_en, sources}) и usage для стоимости сообщения.
 class ResearchRouterReply {
@@ -140,8 +290,46 @@ class ResearchRoute {
   final String query;
   final Set<ResearchSourceGroup> sources;
 
-  const ResearchRoute(this.query, this.sources);
+  /// Русский поисковый запрос для Википедии/Wikidata (L69).
+  final String queryRu;
+
+  /// Место для погоды, как названо пользователем; пусто — место
+  /// не названо, погоду не выдумываем (L69).
+  final String place;
+
+  /// ISO-код страны для статистики World Bank (RU, US, WLD…).
+  final String countryCode;
+
+  /// Ключ показателя из закрытого списка [worldBankIndicators]:
+  /// код показателя придумывает не модель, а приложение (L69).
+  final String indicator;
+
+  const ResearchRoute(
+    this.query,
+    this.sources, {
+    this.queryRu = '',
+    this.place = '',
+    this.countryCode = '',
+    this.indicator = '',
+  });
 }
+
+/// Закрытый список показателей World Bank: ключ роутера →
+/// (код показателя, человеческая единица). Коды и формы ответов
+/// проверены живыми запросами 2026-12-31 (api.worldbank.org/v2,
+/// без ключа): SP.POP.TOTL, NY.GDP.MKTP.CD, NY.GDP.PCAP.CD,
+/// SP.DYN.LE00.IN, FP.CPI.TOTL.ZG, SL.UEM.TOTL.ZS.
+const Map<String, ({String code, String unit})> worldBankIndicators =
+    <String, ({String code, String unit})>{
+  'population': (code: 'SP.POP.TOTL', unit: 'человек'),
+  'gdp': (code: 'NY.GDP.MKTP.CD', unit: 'долл. США, текущие цены'),
+  'gdp_per_capita':
+      (code: 'NY.GDP.PCAP.CD', unit: 'долл. США на человека, текущие цены'),
+  'life_expectancy': (code: 'SP.DYN.LE00.IN', unit: 'лет'),
+  'inflation': (code: 'FP.CPI.TOTL.ZG', unit: '% в год'),
+  'unemployment':
+      (code: 'SL.UEM.TOTL.ZS', unit: '% рабочей силы, оценка МОТ'),
+};
 
 /// Парсит JSON роутера. Допускает обёртку из текста/```json.
 /// Возвращает null при невалидном JSON или отсутствии списка
@@ -167,6 +355,13 @@ ResearchRoute? parseResearchRoute(String? raw, {required String topic}) {
     'medicine': ResearchSourceGroup.medicine,
     'trials': ResearchSourceGroup.trials,
     'drugs': ResearchSourceGroup.drugs,
+    'wikipedia': ResearchSourceGroup.wikipedia,
+    'wikidata': ResearchSourceGroup.wikidata,
+    'weather': ResearchSourceGroup.weather,
+    'statistics': ResearchSourceGroup.statistics,
+    'books': ResearchSourceGroup.books,
+    // 'cyberleninka' намеренно отсутствует: см.
+    // cyberleninkaUnavailableReason — честно выключена.
   };
   final sources = <ResearchSourceGroup>{
     for (final item in rawSources)
@@ -175,7 +370,25 @@ ResearchRoute? parseResearchRoute(String? raw, {required String topic}) {
   };
   final queryEn = decoded['query_en']?.toString();
   final cleaned = cleanTranslatedQuery(queryEn);
-  return ResearchRoute(cleaned ?? topic.trim(), sources);
+  var queryRu = decoded['query_ru']?.toString().trim() ?? '';
+  if (queryRu.length > 200 || !containsCyrillic(queryRu)) {
+    queryRu = containsCyrillic(topic) ? topic.trim() : '';
+  }
+  var place = decoded['place']?.toString().trim() ?? '';
+  if (place.length < 2 || place.length > 80) place = '';
+  var country = decoded['country']?.toString().trim().toUpperCase() ?? '';
+  if (!RegExp(r'^[A-Z]{2,3}$').hasMatch(country)) country = '';
+  var indicator =
+      decoded['indicator']?.toString().trim().toLowerCase() ?? '';
+  if (!worldBankIndicators.containsKey(indicator)) indicator = '';
+  return ResearchRoute(
+    cleaned ?? topic.trim(),
+    sources,
+    queryRu: queryRu,
+    place: place,
+    countryCode: country,
+    indicator: indicator,
+  );
 }
 
 /// Итог сбора источников: блок для задания модели и счётчики.
@@ -188,6 +401,13 @@ class ResearchSourcesResult {
   final int trialCount;
   final int drugCount;
 
+  /// L69: счётчики общих источников.
+  final int wikiCount;
+  final int wikidataCount;
+  final int bookCount;
+  final int statisticCount;
+  final bool weatherIncluded;
+
   /// Базы, которые выбрала модель-роутер (или fallback).
   final Set<ResearchSourceGroup> selectedSources;
 
@@ -199,6 +419,11 @@ class ResearchSourcesResult {
     this.paperCount = 0,
     this.trialCount = 0,
     this.drugCount = 0,
+    this.wikiCount = 0,
+    this.wikidataCount = 0,
+    this.bookCount = 0,
+    this.statisticCount = 0,
+    this.weatherIncluded = false,
     this.selectedSources = const <ResearchSourceGroup>{},
   });
 }
@@ -593,6 +818,209 @@ List<SourceAdverseSignal> parseOpenFdaAdverseCounts(String body) {
   return signals;
 }
 
+
+/// L69: Википедия Action API, generator=search + extracts.
+/// Форма проверена живым запросом 2026-12-31 (ru и en):
+/// query.pages[] с title, extract, fullurl, index (порядок
+/// выдачи поиска). Адрес берём из fullurl ответа, не собираем.
+List<SourceReference> parseWikipediaSearch(String body, String lang) {
+  final root = _asMap(jsonDecode(body));
+  final pages = _asList(_asMap(root?['query'])?['pages']).toList()
+    ..sort((a, b) {
+      final ai = (_asMap(a)?['index'] as num?)?.toInt() ?? 999;
+      final bi = (_asMap(b)?['index'] as num?)?.toInt() ?? 999;
+      return ai.compareTo(bi);
+    });
+  final out = <SourceReference>[];
+  for (final raw in pages) {
+    final page = _asMap(raw);
+    if (page == null) continue;
+    final title = _cleanText(_asString(page['title']), maxChars: 300);
+    final extract = _cleanText(_asString(page['extract']), maxChars: 900);
+    if (title.isEmpty || extract.isEmpty) continue;
+    out.add(SourceReference(
+      title: title,
+      source: 'Википедия ($lang)',
+      url: _asString(page['fullurl']),
+      text: extract,
+    ));
+    if (out.length >= 2) break;
+  }
+  return out;
+}
+
+/// L69: Wikidata wbsearchentities. Форма проверена живым
+/// запросом 2026-12-31: search[] с id (Q…), label, description,
+/// concepturi. Только идентификация сущности и её описание —
+/// claims с P-кодами без подписей модели не отдаём, чтобы не
+/// плодить неверные «факты».
+List<SourceReference> parseWikidataSearch(String body) {
+  final root = _asMap(jsonDecode(body));
+  final out = <SourceReference>[];
+  for (final raw in _asList(root?['search'])) {
+    final item = _asMap(raw);
+    if (item == null) continue;
+    final label = _cleanText(_asString(item['label']), maxChars: 300);
+    if (label.isEmpty) continue;
+    final id = _asString(item['id']);
+    out.add(SourceReference(
+      title: label,
+      source: 'Wikidata',
+      url: id.isEmpty ? '' : 'https://www.wikidata.org/wiki/$id',
+      meta: id,
+      text: _cleanText(_asString(item['description']), maxChars: 300),
+    ));
+    if (out.length >= 3) break;
+  }
+  return out;
+}
+
+/// L69: Open Library search.json. Форма проверена живым
+/// запросом 2026-12-31: docs[] с key (/works/OL…W), title,
+/// author_name[], first_publish_year, edition_count,
+/// has_fulltext. Это метаданные книг, не полные тексты.
+List<SourceReference> parseOpenLibrarySearch(String body) {
+  final root = _asMap(jsonDecode(body));
+  final out = <SourceReference>[];
+  for (final raw in _asList(root?['docs'])) {
+    final doc = _asMap(raw);
+    if (doc == null) continue;
+    final title = _cleanText(_asString(doc['title']), maxChars: 300);
+    if (title.isEmpty) continue;
+    final authors = _asList(doc['author_name'])
+        .map(_asString)
+        .where((a) => a.isNotEmpty)
+        .take(4)
+        .join(', ');
+    final year = (doc['first_publish_year'] as num?)?.toInt();
+    final editions = (doc['edition_count'] as num?)?.toInt();
+    final key = _asString(doc['key']);
+    out.add(SourceReference(
+      title: title,
+      source: 'Open Library',
+      url: key.startsWith('/works/')
+          ? 'https://openlibrary.org$key'
+          : '',
+      meta: <String>[
+        if (authors.isNotEmpty) authors,
+        if (year != null) 'первое издание: $year',
+        if (editions != null) 'изданий в каталоге: $editions',
+        if (doc['has_fulltext'] == true) 'есть полный текст в Internet Archive',
+      ].join(', '),
+    ));
+    if (out.length >= 5) break;
+  }
+  return out;
+}
+
+/// L69: World Bank API v2. Форма проверена живым запросом
+/// 2026-12-31: ответ — массив [метаданные, строки], строка:
+/// indicator{id,value}, country{id,value}, date (год), value
+/// (число или null), unit (обычно пустой — единицу даёт наш
+/// закрытый список показателей). Null-годы пропускаем честно.
+List<SourceStatistic> parseWorldBankStatistics(
+  String body, {
+  required String unit,
+}) {
+  final decoded = jsonDecode(body);
+  if (decoded is! List || decoded.length < 2) {
+    return const <SourceStatistic>[];
+  }
+  final out = <SourceStatistic>[];
+  for (final raw in _asList(decoded[1])) {
+    final row = _asMap(raw);
+    if (row == null) continue;
+    final value = (row['value'] as num?)?.toDouble();
+    final year = _asString(row['date']);
+    if (value == null || year.isEmpty) continue;
+    final indicator = _asMap(row['indicator']);
+    final country = _asMap(row['country']);
+    out.add(SourceStatistic(
+      indicatorName: _asString(indicator?['value']),
+      indicatorCode: _asString(indicator?['id']),
+      country: _asString(country?['value']),
+      countryCode: _asString(row['countryiso3code']).isNotEmpty
+          ? _asString(row['countryiso3code'])
+          : _asString(country?['id']),
+      year: year,
+      value: value,
+      unit: _asString(row['unit']).isNotEmpty
+          ? _asString(row['unit'])
+          : unit,
+    ));
+    if (out.length >= 5) break;
+  }
+  return out;
+}
+
+/// L69: геокодинг Open-Meteo. Форма проверена живым запросом
+/// 2026-12-31: results[] с name, latitude, longitude, country,
+/// admin1, timezone. Берём первое совпадение выдачи API.
+({String label, double latitude, double longitude})?
+    parseOpenMeteoGeocoding(String body) {
+  final root = _asMap(jsonDecode(body));
+  for (final raw in _asList(root?['results'])) {
+    final place = _asMap(raw);
+    if (place == null) continue;
+    final lat = (place['latitude'] as num?)?.toDouble();
+    final lon = (place['longitude'] as num?)?.toDouble();
+    final name = _asString(place['name']);
+    if (lat == null || lon == null || name.isEmpty) continue;
+    final label = <String>[
+      name,
+      if (_asString(place['admin1']).isNotEmpty &&
+          _asString(place['admin1']) != name)
+        _asString(place['admin1']),
+      if (_asString(place['country']).isNotEmpty)
+        _asString(place['country']),
+    ].join(', ');
+    return (label: label, latitude: lat, longitude: lon);
+  }
+  return null;
+}
+
+/// L69: прогноз Open-Meteo. Форма проверена живым запросом
+/// 2026-12-31: current{time,temperature_2m,…}, daily —
+/// параллельные массивы time[]/weather_code[]/temperature_2m_max[]…
+SourceWeather? parseOpenMeteoForecast(
+  String body, {
+  required String placeLabel,
+}) {
+  final root = _asMap(jsonDecode(body));
+  final current = _asMap(root?['current']);
+  if (root == null || current == null) return null;
+  final daily = _asMap(root?['daily']);
+  final times = _asList(daily?['time']);
+  final codes = _asList(daily?['weather_code']);
+  final maxs = _asList(daily?['temperature_2m_max']);
+  final mins = _asList(daily?['temperature_2m_min']);
+  final precip = _asList(daily?['precipitation_sum']);
+  final prob = _asList(daily?['precipitation_probability_max']);
+  String numAt(List<dynamic> list, int i) =>
+      i < list.length && list[i] is num ? '${list[i]}' : '—';
+  final dailyLines = <String>[
+    for (var i = 0; i < times.length && i < 3; i++)
+      '${_asString(times[i])}: '
+          '${weatherCodeLabel(i < codes.length && codes[i] is num ? (codes[i] as num).toInt() : null)}, '
+          'от ${numAt(mins, i)} до ${numAt(maxs, i)} °C, '
+          'осадки ${numAt(precip, i)} мм, '
+          'вероятность осадков до ${numAt(prob, i)}%',
+  ];
+  return SourceWeather(
+    placeLabel: placeLabel,
+    timezone: _asString(root['timezone']),
+    currentTime: _asString(current['time']),
+    temperature: (current['temperature_2m'] as num?)?.toDouble(),
+    apparentTemperature:
+        (current['apparent_temperature'] as num?)?.toDouble(),
+    humidity: (current['relative_humidity_2m'] as num?)?.toInt(),
+    precipitation: (current['precipitation'] as num?)?.toDouble(),
+    windSpeed: (current['wind_speed_10m'] as num?)?.toDouble(),
+    weatherCode: (current['weather_code'] as num?)?.toInt(),
+    dailyLines: dailyLines,
+  );
+}
+
 class _DrugBundle {
   final List<SourceDrugLabel> labels;
   final List<SourceAdverseSignal> signals;
@@ -801,6 +1229,150 @@ class ResearchSourcesFetcher {
     return _DrugBundle(labels, signals, signalDrug);
   }
 
+  // L69: общие источники. Все запросы — без ключей провайдеров:
+  // заголовки только User-Agent/Accept из _headers, ключ модели
+  // сюда никогда не попадает (безопасность #1059).
+
+  Future<List<SourceReference>> _wikipediaOne(
+    String lang,
+    String query,
+  ) async {
+    if (query.trim().isEmpty) return const <SourceReference>[];
+    final body = await _get(Uri.https('$lang.wikipedia.org', '/w/api.php', {
+      'action': 'query',
+      'generator': 'search',
+      'gsrsearch': query.trim(),
+      'gsrlimit': '2',
+      'prop': 'extracts|info',
+      'exintro': '1',
+      'explaintext': '1',
+      'exsentences': '3',
+      'inprop': 'url',
+      'format': 'json',
+      'formatversion': '2',
+    }));
+    if (body == null) return const <SourceReference>[];
+    try {
+      return parseWikipediaSearch(body, lang);
+    } catch (_) {
+      return const <SourceReference>[];
+    }
+  }
+
+  /// Русская и английская Википедия параллельно, если есть оба
+  /// запроса; один язык не дублируем вторым запросом.
+  Future<List<SourceReference>> _wikipedia(
+    String queryRu,
+    String queryEn,
+  ) async {
+    final lists = await Future.wait(<Future<List<SourceReference>>>[
+      if (queryRu.trim().isNotEmpty) _wikipediaOne('ru', queryRu),
+      if (queryEn.trim().isNotEmpty &&
+          queryEn.trim().toLowerCase() != queryRu.trim().toLowerCase())
+        _wikipediaOne('en', queryEn),
+    ]);
+    return <SourceReference>[for (final list in lists) ...list];
+  }
+
+  Future<List<SourceReference>> _wikidata(String query) async {
+    if (query.trim().isEmpty) return const <SourceReference>[];
+    final lang = containsCyrillic(query) ? 'ru' : 'en';
+    final body = await _get(Uri.https('www.wikidata.org', '/w/api.php', {
+      'action': 'wbsearchentities',
+      'search': query.trim(),
+      'language': lang,
+      'uselang': lang,
+      'type': 'item',
+      'limit': '3',
+      'format': 'json',
+    }));
+    if (body == null) return const <SourceReference>[];
+    try {
+      return parseWikidataSearch(body);
+    } catch (_) {
+      return const <SourceReference>[];
+    }
+  }
+
+  Future<List<SourceReference>> _books(String query) async {
+    if (query.trim().isEmpty) return const <SourceReference>[];
+    final body = await _get(Uri.https('openlibrary.org', '/search.json', {
+      'q': query.trim(),
+      'limit': '5',
+      'fields': 'key,title,author_name,first_publish_year,'
+          'edition_count,has_fulltext',
+    }));
+    if (body == null) return const <SourceReference>[];
+    try {
+      return parseOpenLibrarySearch(body);
+    } catch (_) {
+      return const <SourceReference>[];
+    }
+  }
+
+  Future<List<SourceStatistic>> _statistics(
+    String countryCode,
+    String indicatorKey,
+  ) async {
+    final indicator = worldBankIndicators[indicatorKey];
+    if (indicator == null || countryCode.isEmpty) {
+      return const <SourceStatistic>[];
+    }
+    final body = await _get(Uri.https(
+      'api.worldbank.org',
+      '/v2/country/$countryCode/indicator/${indicator.code}',
+      {'format': 'json', 'mrv': '8', 'per_page': '10'},
+    ));
+    if (body == null) return const <SourceStatistic>[];
+    try {
+      return parseWorldBankStatistics(body, unit: indicator.unit);
+    } catch (_) {
+      return const <SourceStatistic>[];
+    }
+  }
+
+  /// Погода только по названному месту: пустое место — null без
+  /// единого запроса, город не выдумываем.
+  Future<SourceWeather?> _weather(String place) async {
+    if (place.trim().length < 2) return null;
+    final lang = containsCyrillic(place) ? 'ru' : 'en';
+    final geoBody = await _get(Uri.https(
+      'geocoding-api.open-meteo.com',
+      '/v1/search',
+      {
+        'name': place.trim(),
+        'count': '3',
+        'language': lang,
+        'format': 'json',
+      },
+    ));
+    if (geoBody == null) return null;
+    ({String label, double latitude, double longitude})? found;
+    try {
+      found = parseOpenMeteoGeocoding(geoBody);
+    } catch (_) {
+      found = null;
+    }
+    if (found == null) return null;
+    final body = await _get(Uri.https('api.open-meteo.com', '/v1/forecast', {
+      'latitude': '${found.latitude}',
+      'longitude': '${found.longitude}',
+      'current': 'temperature_2m,relative_humidity_2m,'
+          'apparent_temperature,precipitation,weather_code,'
+          'wind_speed_10m',
+      'daily': 'weather_code,temperature_2m_max,temperature_2m_min,'
+          'precipitation_sum,precipitation_probability_max',
+      'forecast_days': '3',
+      'timezone': 'auto',
+    }));
+    if (body == null) return null;
+    try {
+      return parseOpenMeteoForecast(body, placeLabel: found.label);
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<T> _safe<T>(Future<T> future, T fallback) async {
     try {
       return await future.timeout(sourceTimeout);
@@ -826,6 +1398,10 @@ class ResearchSourcesFetcher {
     bool documentMode = false,
   }) async {
     var query = topic.trim();
+    var queryRu = containsCyrillic(topic) ? topic.trim() : '';
+    var place = '';
+    var countryCode = '';
+    var indicator = '';
     var sources = <ResearchSourceGroup>{
       ResearchSourceGroup.science,
       ResearchSourceGroup.medicine,
@@ -841,6 +1417,10 @@ class ResearchSourcesFetcher {
         if (route != null) {
           query = route.query;
           sources = route.sources;
+          queryRu = route.queryRu;
+          place = route.place;
+          countryCode = route.countryCode;
+          indicator = route.indicator;
         }
       } catch (_) {
         // Роутер не должен ломать исследование: fallback выше.
@@ -887,9 +1467,43 @@ class ResearchSourcesFetcher {
             '',
           ));
 
+    // L69: общие источники параллельно с научными базами;
+    // отказ любого не ломает остальные и отправку.
+    final wikiFuture = sources.contains(ResearchSourceGroup.wikipedia)
+        ? _safe(_wikipedia(queryRu, query), const <SourceReference>[])
+        : Future<List<SourceReference>>.value(
+            const <SourceReference>[]);
+    final wikidataFuture = sources.contains(ResearchSourceGroup.wikidata)
+        ? _safe(
+            _wikidata(queryRu.isNotEmpty ? queryRu : query),
+            const <SourceReference>[],
+          )
+        : Future<List<SourceReference>>.value(
+            const <SourceReference>[]);
+    final booksFuture = sources.contains(ResearchSourceGroup.books)
+        ? _safe(_books(query), const <SourceReference>[])
+        : Future<List<SourceReference>>.value(
+            const <SourceReference>[]);
+    final statisticsFuture =
+        sources.contains(ResearchSourceGroup.statistics)
+            ? _safe(
+                _statistics(countryCode, indicator),
+                const <SourceStatistic>[],
+              )
+            : Future<List<SourceStatistic>>.value(
+                const <SourceStatistic>[]);
+    final weatherFuture = sources.contains(ResearchSourceGroup.weather)
+        ? _safe<SourceWeather?>(_weather(place), null)
+        : Future<SourceWeather?>.value(null);
+
     final paperLists = await paperListsFuture;
     final trials = await trialsFuture;
     final drugs = await drugsFuture;
+    final wiki = await wikiFuture;
+    final wikidata = await wikidataFuture;
+    final books = await booksFuture;
+    final statistics = await statisticsFuture;
+    final weather = await weatherFuture;
     final papers = dedupePapers(_interleave(paperLists), max: 8);
 
     return ResearchSourcesResult(
@@ -899,6 +1513,18 @@ class ResearchSourcesFetcher {
         papers: papers,
         trials: trials,
         drugs: drugs,
+        wiki: wiki,
+        wikidata: wikidata,
+        books: books,
+        statistics: statistics,
+        weather: weather,
+        // Честные пометки о выбранных, но не сработавших общих
+        // источниках: место не названо / показатель не выбран.
+        weatherNoPlace: sources.contains(ResearchSourceGroup.weather) &&
+            place.trim().length < 2,
+        statisticsUnresolved:
+            sources.contains(ResearchSourceGroup.statistics) &&
+                (countryCode.isEmpty || indicator.isEmpty),
         documentMode: documentMode,
       ),
       queryUsed: query,
@@ -907,6 +1533,11 @@ class ResearchSourcesFetcher {
       paperCount: papers.length,
       trialCount: trials.length,
       drugCount: drugs.labels.length,
+      wikiCount: wiki.length,
+      wikidataCount: wikidata.length,
+      bookCount: books.length,
+      statisticCount: statistics.length,
+      weatherIncluded: weather != null,
       selectedSources: sources,
     );
   }
@@ -917,17 +1548,24 @@ class ResearchSourcesFetcher {
     required List<SourcePaper> papers,
     required List<SourceTrial> trials,
     required _DrugBundle drugs,
+    List<SourceReference> wiki = const <SourceReference>[],
+    List<SourceReference> wikidata = const <SourceReference>[],
+    List<SourceReference> books = const <SourceReference>[],
+    List<SourceStatistic> statistics = const <SourceStatistic>[],
+    SourceWeather? weather,
+    bool weatherNoPlace = false,
+    bool statisticsUnresolved = false,
     bool documentMode = false,
   }) {
     final b = StringBuffer()
       ..writeln()
       ..writeln()
-      ..writeln('--- Материалы открытых научных и медицинских баз, '
-          'полученные приложением ---')
-      ..writeln('Запрос к базам: $query'
+      ..writeln('--- Материалы открытых источников, полученные '
+          'приложением (научные базы и общие источники) ---')
+      ..writeln('Запрос к источникам: $query'
           '${translated ? ' (переведён приложением с русского)' : ''}')
       ..writeln(documentMode
-          ? 'Источники ниже на английском; документ пиши на языке '
+          ? 'Материалы ниже на русском и английском; документ пиши на языке '
               'задания. Используй только реальные источники из баз '
               'ниже и поиска, если он включён: адреса и DOI не '
               'выдумывай, случайный источник утверждению не '
@@ -935,26 +1573,103 @@ class ResearchSourcesFetcher {
               'рецензирование. По лекарствам и испытаниям давай '
               'информацию, не назначение; при личном применении '
               'советуй врача.'
-          : 'Источники ниже на английском; отчёт пиши по-русски. '
+          : 'Материалы ниже на русском и английском; отчёт пиши по-русски. '
               'Цитируй ссылки рядом с утверждениями, препринты помечай как '
               'не прошедшие рецензирование. По лекарствам и испытаниям '
               'давай информацию, не назначение; при личном применении '
               'советуй врача. Веб-поиск при этом не отменён: используй его '
               'для пробелов и свежих данных.');
 
-    if (papers.isEmpty && trials.isEmpty && drugs.labels.isEmpty) {
+    final hasAny = papers.isNotEmpty ||
+        trials.isNotEmpty ||
+        drugs.labels.isNotEmpty ||
+        wiki.isNotEmpty ||
+        wikidata.isNotEmpty ||
+        books.isNotEmpty ||
+        statistics.isNotEmpty ||
+        weather != null;
+    if (!hasAny) {
       b.writeln(documentMode
-          ? 'Базы не вернули записей по этому запросу (или были '
-              'недоступны). Не выдумывай статьи, испытания и '
-              'инструкции и не придумывай адреса источников: '
-              'опирайся на поиск, если он включён, и честно отметь '
-              'отсутствие записей в базах, если это важно.'
-          : 'Базы не вернули записей по этому запросу (или были '
-              'недоступны). Не выдумывай статьи, испытания и инструкции: '
-              'опирайся на веб-поиск и честно отметь отсутствие записей '
-              'в базах, если это важно для вывода.');
-      return b.toString();
+          ? 'Источники не вернули записей по этому запросу (или были '
+              'недоступны). Не выдумывай статьи, испытания, '
+              'инструкции, цифры и адреса источников: опирайся на '
+              'поиск, если он включён, и честно отметь отсутствие '
+              'записей, если это важно.'
+          : 'Источники не вернули записей по этому запросу (или были '
+              'недоступны). Не выдумывай статьи, испытания, '
+              'инструкции и цифры: опирайся на веб-поиск и честно '
+              'отметь отсутствие записей, если это важно для вывода.');
     }
+    if (weatherNoPlace) {
+      b.writeln('Погода не получена: место в задании не названо. '
+          'Не выдумывай город и не давай погоду «вообще»: честно '
+          'скажи, что нужно место.');
+    }
+    if (statisticsUnresolved) {
+      b.writeln('Статистика World Bank не получена: страна или '
+          'показатель из поддерживаемого списка не определены. '
+          'Цифры не выдумывай.');
+    }
+    if (!hasAny) return b.toString();
+
+    void references(String heading, List<SourceReference> items) {
+      if (items.isEmpty) return;
+      b
+        ..writeln()
+        ..writeln(heading);
+      for (var i = 0; i < items.length; i++) {
+        final r = items[i];
+        b.writeln('${i + 1}. ${r.title} (${r.source}'
+            '${r.meta.isEmpty ? '' : ', ${r.meta}'})');
+        if (r.url.isNotEmpty) b.writeln('   Ссылка: ${r.url}');
+        if (r.text.isNotEmpty) b.writeln('   ${r.text}');
+      }
+    }
+
+    references('## Википедия (справочные факты и определения)', wiki);
+    references('## Wikidata (сущности и описания)', wikidata);
+
+    if (weather != null) {
+      b
+        ..writeln()
+        ..writeln('## Погода Open-Meteo: ${weather.placeLabel}')
+        ..writeln('Время данных: ${weather.currentTime}'
+            '${weather.timezone.isEmpty ? '' : ' (${weather.timezone})'}; '
+            'сейчас ${weatherCodeLabel(weather.weatherCode)}'
+            '${weather.temperature == null ? '' : ', ${weather.temperature} °C'}'
+            '${weather.apparentTemperature == null ? '' : ', ощущается как ${weather.apparentTemperature} °C'}'
+            '${weather.humidity == null ? '' : ', влажность ${weather.humidity}%'}'
+            '${weather.windSpeed == null ? '' : ', ветер ${weather.windSpeed} км/ч'}'
+            '${weather.precipitation == null ? '' : ', осадки за час ${weather.precipitation} мм'}.');
+      for (final line in weather.dailyLines) {
+        b.writeln('- $line');
+      }
+      b.writeln('Источник: Open-Meteo (https://open-meteo.com). '
+          'Это прогноз модели погоды, а не измерение: подавай с '
+          'местом и датами, как выше.');
+    }
+
+    if (statistics.isNotEmpty) {
+      final first = statistics.first;
+      b
+        ..writeln()
+        ..writeln('## Статистика World Bank: ${first.indicatorName} '
+            '(${first.indicatorCode}), ${first.country} '
+            '(${first.countryCode})');
+      for (final point in statistics) {
+        b.writeln('- ${point.year}: '
+            '${formatStatisticValue(point.value)} ${point.unit}');
+      }
+      b.writeln('Источник: World Bank, показатель '
+          '${first.indicatorCode} '
+          '(https://data.worldbank.org/indicator/'
+          '${first.indicatorCode}?locations=${first.countryCode}). '
+          'Цифры приводи с годом и единицей, как выше; более '
+          'свежие годы не додумывай.');
+    }
+
+    references('## Книги Open Library (каталог, не полные тексты)',
+        books);
 
     if (papers.isNotEmpty) {
       b
