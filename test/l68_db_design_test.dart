@@ -264,9 +264,10 @@ void main() {
     test('название чата документа из темы, не из запроса', () {
       expect(documentChatTitleFromRequest('Сделай пдф про криспр'),
           'Криспр');
+      // Тема как названа пользователем, без склонения в именительный.
       expect(
           documentChatTitleFromRequest('Презентация про историю Рима'),
-          'История Рима');
+          'Историю Рима');
       expect(documentChatTitleFromRequest('Сделай документ'), '');
       expect(documentChatTitleFromRequest(''), '');
     });
