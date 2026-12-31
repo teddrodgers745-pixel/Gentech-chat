@@ -163,12 +163,18 @@ class _PolzaAuthSectionState extends State<PolzaAuthSection> {
             children: [
               Container(
                 key: const ValueKey<String>('polza_auth_card'),
-                padding: const EdgeInsets.all(14),
+                padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
                 decoration: BoxDecoration(
-                  color: p.surface,
-                  borderRadius: BorderRadius.circular(16),
+                  // L70: новый компактный стиль — тёплый графит с
+                  // медной рамкой, без прежних серых плиток внутри.
+                  gradient: LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [p.card, p.surface],
+                  ),
+                  borderRadius: BorderRadius.circular(20),
                   border: Border.all(
-                    color: authed ? p.accent.withValues(alpha: 0.55) : p.border,
+                    color: p.accent.withValues(alpha: authed ? 0.65 : 0.35),
                     width: authed ? 1.4 : 1.0,
                   ),
                 ),
@@ -199,32 +205,37 @@ class _PolzaAuthSectionState extends State<PolzaAuthSection> {
 
   Widget _iconBox(Palette p, IconData icon, Color color) {
     return Container(
-      width: 40,
-      height: 40,
+      width: 36,
+      height: 36,
       decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.15),
-        borderRadius: BorderRadius.circular(12),
+        color: color.withValues(alpha: 0.16),
+        shape: BoxShape.circle,
+        border: Border.all(color: p.accent.withValues(alpha: 0.45)),
       ),
-      child: Icon(icon, color: color, size: 23),
+      child: Icon(icon, color: color, size: 20),
     );
   }
 
-  Widget _badge(String text, Color color, Palette p) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.15),
-        borderRadius: BorderRadius.circular(8),
-      ),
-      child: Text(
-        text,
-        softWrap: true,
-        style: TextStyle(
-          fontSize: 10.5,
-          fontWeight: FontWeight.w700,
-          color: color,
+  Widget _badge(String text, Color color) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          width: 7,
+          height: 7,
+          decoration: BoxDecoration(color: color, shape: BoxShape.circle),
         ),
-      ),
+        const SizedBox(width: 5),
+        Text(
+          text,
+          softWrap: true,
+          style: TextStyle(
+            fontSize: 11.5,
+            fontWeight: FontWeight.w700,
+            color: color,
+          ),
+        ),
+      ],
     );
   }
 
@@ -267,7 +278,7 @@ class _PolzaAuthSectionState extends State<PolzaAuthSection> {
                           color: p.text,
                         ),
                       ),
-                      _badge('Не подключено', p.muted, p),
+                      _badge('Не подключено', p.muted),
                     ],
                   ),
                   const SizedBox(height: 3),
@@ -469,7 +480,7 @@ class _PolzaAuthSectionState extends State<PolzaAuthSection> {
                           color: p.text,
                         ),
                       ),
-                      _badge('Подключено', PolzaAuthSection._ok, p),
+                      _badge('Подключено', PolzaAuthSection._ok),
                     ],
                   ),
                   const SizedBox(height: 3),
@@ -505,7 +516,7 @@ class _PolzaAuthSectionState extends State<PolzaAuthSection> {
             ),
           ],
         ),
-        const SizedBox(height: 14),
+        const SizedBox(height: 12),
         Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -527,10 +538,17 @@ class _PolzaAuthSectionState extends State<PolzaAuthSection> {
           runSpacing: 8,
           children: [
             if (!isPolzaActive)
-              FilledButton.tonalIcon(
+              FilledButton.icon(
                 onPressed: polzaAuth.applyToSettings,
                 icon: const Icon(Icons.check_circle_outline, size: 18),
                 label: const Text('Использовать в чате'),
+                style: FilledButton.styleFrom(
+                  backgroundColor: p.accent,
+                  foregroundColor: const Color(0xFF25180F),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                ),
               ),
             OutlinedButton.icon(
               onPressed: () => launchUrl(
@@ -542,11 +560,25 @@ class _PolzaAuthSectionState extends State<PolzaAuthSection> {
                 size: 18,
               ),
               label: const Text('Пополнить'),
+              style: OutlinedButton.styleFrom(
+                foregroundColor: p.accent,
+                side: BorderSide(color: p.accent.withValues(alpha: 0.55)),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+              ),
             ),
             OutlinedButton.icon(
               onPressed: () => _confirmLogout(context),
               icon: const Icon(Icons.logout_rounded, size: 18),
               label: const Text('Выйти'),
+              style: OutlinedButton.styleFrom(
+                foregroundColor: p.muted,
+                side: BorderSide(color: p.border),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+              ),
             ),
           ],
         ),
@@ -560,46 +592,45 @@ class _PolzaAuthSectionState extends State<PolzaAuthSection> {
     String value, {
     double? progress,
   }) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-      decoration: BoxDecoration(
-        color: p.bg.withValues(alpha: 0.55),
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: p.border),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            label,
-            softWrap: true,
-            style: TextStyle(fontSize: 11.5, color: p.muted),
+    // L70: баланс и лимит на виду крупно, без серых плиток-боксов.
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          label,
+          softWrap: true,
+          style: TextStyle(
+            fontSize: 10.5,
+            fontWeight: FontWeight.w700,
+            letterSpacing: 1.1,
+            color: p.accent,
           ),
-          const SizedBox(height: 4),
-          Text(
-            value,
-            softWrap: true,
-            style: TextStyle(
-              fontSize: 13.5,
-              fontWeight: FontWeight.w700,
-              color: p.text,
-              height: 1.25,
+        ),
+        const SizedBox(height: 3),
+        Text(
+          value,
+          softWrap: true,
+          style: TextStyle(
+            fontSize: 17,
+            fontWeight: FontWeight.w700,
+            color: p.text,
+            height: 1.2,
+          ),
+        ),
+        if (progress != null) ...[
+          const SizedBox(height: 6),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(4),
+            child: LinearProgressIndicator(
+              value: progress,
+              minHeight: 4,
+              color: p.accent,
+              backgroundColor: p.border,
             ),
           ),
-          if (progress != null) ...[
-            const SizedBox(height: 6),
-            ClipRRect(
-              borderRadius: BorderRadius.circular(4),
-              child: LinearProgressIndicator(
-                value: progress,
-                minHeight: 4,
-                color: p.accent,
-                backgroundColor: p.border,
-              ),
-            ),
-          ],
         ],
-      ),
+      ],
     );
   }
+
 }

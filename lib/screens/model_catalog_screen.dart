@@ -65,9 +65,7 @@ List<CatalogBrowseItem> catalogItemsFromCache() {
             ? (preset.name.trim().isNotEmpty
                 ? 'пресет «${preset.name.trim()}»'
                 : 'пресет')
-            : (connection.id == 'global'
-                ? 'подключение из настроек'
-                : ''),
+            : '',
         baseUrl: connection.baseUrl,
         apiKey: connection.apiKey,
         syncedAt: syncedAt,
@@ -104,13 +102,29 @@ List<CatalogBrowseItem> catalogItemsFromCache() {
           modelId: entry.id,
         ),
         providerLabel: cid == 'global'
-            ? 'подключение из настроек'
+            ? 'Своё подключение'
             : catalogProviderLabel(providerId),
-        connectionLabel: 'только кэш каталога',
+        connectionLabel: 'сейчас недоступна',
         syncedAt: syncedAt,
       ));
     }
   }
+  // Дубли одной модели: та же модель того же провайдера из сохранённого
+  // списка или ручного подключения рядом с рабочим подключением только
+  // путает — человек не понимает, что выбирать. Оставляем рабочую
+  // запись; пресеты не трогаем (это осознанно разные подключения).
+  final selectableKeys = <String>{
+    for (final i in items)
+      if (i.selectable && !i.identity.connectionId.startsWith('preset:'))
+        '${i.providerId}|${i.modelId}',
+  };
+  items.removeWhere((i) {
+    if (i.identity.connectionId.startsWith('preset:')) return false;
+    final key = '${i.providerId}|${i.modelId}';
+    if (!selectableKeys.contains(key)) return false;
+    // Недоступный дубль рабочей модели и ручной дубль OAuth-модели.
+    return !i.selectable || i.identity.connectionId == 'global';
+  });
   return items;
 }
 
@@ -119,9 +133,9 @@ List<CatalogBrowseItem> catalogItemsFromCache() {
 /// Точный id из каталога записывается без изменений.
 Future<String?> pickCatalogModel(CatalogBrowseItem item) async {
   if (!item.selectable) {
-    return 'Модель видна только из кэша каталога: подключение сейчас '
-        'не настроено. Подключите провайдера в настройках — текущая '
-        'модель не изменена.';
+    return 'Эта модель сейчас недоступна: подключение не настроено. '
+        'Подключите провайдера в настройках — текущая модель '
+        'не изменена.';
   }
   final cid = item.identity.connectionId;
   final providerId = item.providerId;
@@ -258,6 +272,15 @@ class _ModelCatalogScreenState extends State<ModelCatalogScreen> {
         reasoningOnly: _reasoningOnly,
       );
 
+  /// Фильтр «Рассуждения» честен только когда каталог выбранного
+  /// провайдера хоть у одной модели подтвердил рассуждения
+  /// (RouterAI их не подтверждает — пустой список выглядел поломкой).
+  bool get _reasoningFilterAvailable => _items.any(
+        (i) =>
+            (_providerId == null || i.providerId == _providerId) &&
+            i.facts.reasoning == true,
+      );
+
   @override
   void initState() {
     super.initState();
@@ -310,14 +333,15 @@ class _ModelCatalogScreenState extends State<ModelCatalogScreen> {
           final at = providerCatalog.lastSyncedAt(connection.id);
           notices.add(
             result.entries.isNotEmpty && at != null
-                ? '$label: не удалось обновить каталог, показан кэш '
-                    'от ${catalogSyncDateLabel(at)}. '
+                ? '$label: не удалось обновить список моделей, '
+                    'показаны сохранённые от '
+                    '${catalogSyncDateLabel(at)}. '
                     'Текущая модель не изменена.'
                 : '$label: ${result.error}',
           );
         }
       } catch (_) {
-        notices.add('Не удалось обновить каталог подключения.');
+        notices.add('Не удалось обновить список моделей.');
       }
     }
     if (!mounted) return;
@@ -373,7 +397,7 @@ class _ModelCatalogScreenState extends State<ModelCatalogScreen> {
         title: const Text('Каталог моделей'),
         actions: [
           IconButton(
-            tooltip: 'Обновить каталог',
+            tooltip: 'Обновить список моделей',
             icon: const Icon(Icons.refresh),
             onPressed: _loading ? null : () => unawaited(_load(force: true)),
           ),
@@ -388,7 +412,7 @@ class _ModelCatalogScreenState extends State<ModelCatalogScreen> {
               controller: _search,
               onChanged: (_) => setState(() {}),
               decoration: InputDecoration(
-                hintText: 'Поиск по имени или id модели',
+                hintText: 'Поиск по названию модели',
                 prefixIcon: const Icon(Icons.search),
                 suffixIcon: _search.text.isEmpty
                     ? null
@@ -422,8 +446,16 @@ class _ModelCatalogScreenState extends State<ModelCatalogScreen> {
                   _chip(p, 'Все провайдеры', _providerId == null,
                       () => setState(() => _providerId = null)),
                   for (final e in providers.entries)
-                    _chip(p, e.value, _providerId == e.key,
-                        () => setState(() => _providerId = e.key)),
+                    _chip(p, e.value, _providerId == e.key, () {
+                      setState(() {
+                        _providerId = e.key;
+                        if (!_items.any((i) =>
+                            i.providerId == e.key &&
+                            i.facts.reasoning == true)) {
+                          _reasoningOnly = false;
+                        }
+                      });
+                    }),
                 ],
               ],
             ),
@@ -439,11 +471,33 @@ class _ModelCatalogScreenState extends State<ModelCatalogScreen> {
                     () => setState(() => _toolsOnly = !_toolsOnly)),
                 _chip(p, 'Поиск', _searchOnly,
                     () => setState(() => _searchOnly = !_searchOnly)),
-                _chip(p, 'Рассуждения', _reasoningOnly,
-                    () => setState(() => _reasoningOnly = !_reasoningOnly)),
+                _chip(
+                  p,
+                  'Рассуждения',
+                  _reasoningOnly,
+                  _reasoningFilterAvailable
+                      ? () =>
+                          setState(() => _reasoningOnly = !_reasoningOnly)
+                      : null,
+                ),
               ],
             ),
           ),
+          if (!_reasoningFilterAvailable && _items.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 2, 16, 0),
+              child: Text(
+                _providerId == 'routerai'
+                    ? 'RouterAI не сообщает, какие модели умеют '
+                        'рассуждать, поэтому фильтр «Рассуждения» '
+                        'для него недоступен — список не пуст, '
+                        'просто провайдер молчит.'
+                    : 'Провайдер не сообщает, какие модели умеют '
+                        'рассуждать, поэтому фильтр «Рассуждения» '
+                        'сейчас недоступен.',
+                style: TextStyle(color: p.muted, fontSize: 12),
+              ),
+            ),
           if (_cacheLine() != null)
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
@@ -464,8 +518,8 @@ class _ModelCatalogScreenState extends State<ModelCatalogScreen> {
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
               child: Text(
-                'Часть избранных/недавних моделей нет в текущем каталоге '
-                'провайдера. Они не заменены другой моделью.',
+                'Часть избранных и недавних моделей провайдер больше '
+                'не показывает. Другой моделью они не заменены.',
                 style: TextStyle(color: p.muted, fontSize: 12.5),
               ),
             ),
@@ -492,20 +546,22 @@ class _ModelCatalogScreenState extends State<ModelCatalogScreen> {
       for (final item in _items)
         if (item.syncedAt != null) item.syncedAt!,
     };
-    if (dates.isEmpty) return 'Дата каталога неизвестна.';
+    if (dates.isEmpty) return null;
     final earliest = dates.reduce((a, b) => a.isBefore(b) ? a : b);
     if (_notices.isNotEmpty || isStaleCatalog(earliest)) {
-      return 'Кэш каталога от ${catalogSyncDateLabel(earliest)}.';
+      return 'Показаны сохранённые модели от '
+          '${catalogSyncDateLabel(earliest)} — обновить список '
+          'сейчас не удалось.';
     }
-    return 'Каталог обновлён: ${catalogSyncDateLabel(earliest)}.';
+    return 'Список моделей обновлён ${catalogSyncDateLabel(earliest)}.';
   }
 
   Widget _emptyState(Palette p) {
     final text = _items.isEmpty
-        ? 'Каталог пуст. Подключите Polza AI или RouterAI в настройках, '
-            'затем обновите каталог.'
-        : 'По поиску и фильтрам ничего не нашлось. Фильтры оставляют '
-            'только модели, у которых каталог подтвердил возможность.';
+        ? 'Моделей пока нет. Подключите Polza AI или RouterAI '
+            'в настройках, затем обновите список.'
+        : 'Ничего не нашлось. Фильтры оставляют только модели, '
+            'у которых провайдер подтвердил эту возможность.';
     return Center(
       child: Padding(
         padding: const EdgeInsets.all(24),
@@ -518,13 +574,13 @@ class _ModelCatalogScreenState extends State<ModelCatalogScreen> {
     );
   }
 
-  Widget _chip(Palette p, String label, bool selected, VoidCallback onTap) {
+  Widget _chip(Palette p, String label, bool selected, VoidCallback? onTap) {
     return Padding(
       padding: const EdgeInsets.only(right: 8),
       child: ChoiceChip(
         label: Text(label),
         selected: selected,
-        onSelected: (_) => onTap(),
+        onSelected: onTap == null ? null : (_) => onTap(),
         selectedColor: p.accent.withValues(alpha: 0.2),
         side: BorderSide(color: selected ? p.accent : p.border),
         labelStyle: TextStyle(
@@ -562,8 +618,8 @@ class _ModelCatalogScreenState extends State<ModelCatalogScreen> {
       ));
       if (expanded) {
         rows.add(const _CatalogRow.note(
-          'Служебные модели (embeddings и т.п.), модели без типа и без '
-          'данных каталога. Доступны поиском и здесь.',
+          'Служебные модели и те, о которых провайдер почти ничего '
+          'не сообщил. Они находятся поиском и здесь.',
         ));
         for (final item in sections.other) {
           rows.add(_CatalogRow.item(item));
@@ -630,20 +686,22 @@ class _ModelCatalogScreenState extends State<ModelCatalogScreen> {
     final price = priceLabel(item.entry);
     final facts = item.facts;
     final factChips = <String>[
-      if (facts.category != null) categoryLabel(facts.category),
-      if (facts.imageInput == true) 'вход картинок',
+      if (facts.category != null && facts.category != 'text')
+        categoryLabel(facts.category),
+      if (facts.imageInput == true) 'понимает картинки',
       if (facts.tools == true) 'инструменты',
-      if (facts.search == true) 'поиск',
-      if (facts.reasoning == true) 'рассуждения',
+      if (facts.search == true) 'поиск в интернете',
+      if (facts.reasoning == true) 'рассуждает',
     ];
     final reasons =
         withReasons ? recommendationOf(item).reasons : const <String>[];
     final favorite = _store.isFavorite(item.identity);
 
     return ListTile(
+      contentPadding: const EdgeInsets.fromLTRB(16, 4, 4, 4),
       leading: isCurrent
           ? Icon(Icons.check_circle, color: p.accent, size: 22)
-          : Icon(Icons.smart_toy_outlined, color: p.muted, size: 22),
+          : null,
       title: Text(
         item.humanName,
         maxLines: 1,
@@ -661,11 +719,16 @@ class _ModelCatalogScreenState extends State<ModelCatalogScreen> {
             <String>[
               item.providerLabel,
               if (item.connectionLabel.isNotEmpty) item.connectionLabel,
-              price ?? 'цена: нет данных',
             ].join(' · '),
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
             style: TextStyle(color: p.muted, fontSize: 12.5),
+          ),
+          Text(
+            price ?? 'цена: нет данных',
+            style: TextStyle(
+              color: p.muted,
+              fontSize: 12.5,
+              fontWeight: FontWeight.w600,
+            ),
           ),
           if (factChips.isNotEmpty)
             Padding(
@@ -699,7 +762,9 @@ class _ModelCatalogScreenState extends State<ModelCatalogScreen> {
             Padding(
               padding: const EdgeInsets.only(top: 4),
               child: Text(
-                'Почему здесь: ${reasons.join('; ')}',
+                'Рекомендуем: ${reasons.first}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
                 style: TextStyle(color: p.muted, fontSize: 12, height: 1.3),
               ),
             ),
@@ -709,6 +774,8 @@ class _ModelCatalogScreenState extends State<ModelCatalogScreen> {
         mainAxisSize: MainAxisSize.min,
         children: [
           IconButton(
+            constraints: const BoxConstraints(minWidth: 38, minHeight: 38),
+            padding: EdgeInsets.zero,
             tooltip: favorite ? 'Убрать из избранного' : 'В избранное',
             icon: Icon(
               favorite ? Icons.star : Icons.star_border,
@@ -718,7 +785,9 @@ class _ModelCatalogScreenState extends State<ModelCatalogScreen> {
             onPressed: () => unawaited(_toggleFavorite(item)),
           ),
           IconButton(
-            tooltip: 'Детали модели',
+            constraints: const BoxConstraints(minWidth: 38, minHeight: 38),
+            padding: EdgeInsets.zero,
+            tooltip: 'Подробнее о модели',
             icon: Icon(Icons.info_outline, color: p.muted, size: 22),
             onPressed: () => _showDetails(item),
           ),
@@ -738,9 +807,9 @@ class _ModelCatalogScreenState extends State<ModelCatalogScreen> {
         final entry = item.entry;
         final facts = item.facts;
         String triState(bool? value) => switch (value) {
-              true => 'да — по каталогу',
-              false => 'не заявлено каталогом',
-              null => 'нет данных',
+              true => 'да',
+              false => 'нет',
+              null => 'провайдер не сообщил',
             };
         final parameters = entry.mediaParams['parameters'];
         final parameterNames = parameters is Map
@@ -833,7 +902,7 @@ class _ModelCatalogScreenState extends State<ModelCatalogScreen> {
                   ],
                 ),
                 row('Провайдер', item.providerLabel),
-                row('Тариф', priceLabel(entry) ?? 'нет данных'),
+                row('Цена', priceLabel(entry) ?? 'нет данных'),
                 row(
                   'Тип',
                   entry.type.trim().isEmpty
@@ -841,37 +910,37 @@ class _ModelCatalogScreenState extends State<ModelCatalogScreen> {
                       : '${categoryLabel(facts.category)} '
                           '(${entry.rawType.trim().isEmpty ? entry.type : entry.rawType})',
                 ),
-                row('Вход картинок', triState(facts.imageInput)),
+                row('Понимает картинки', triState(facts.imageInput)),
                 row('Инструменты', triState(facts.tools)),
-                row('Поиск', triState(facts.search)),
-                row('Рассуждения', triState(facts.reasoning)),
+                row('Поиск в интернете', triState(facts.search)),
+                row('Рассуждает', triState(facts.reasoning)),
                 if ((entry.reasoning?.levels.isNotEmpty ?? false))
                   row(
-                    'Уровни рассуждений',
+                    'Глубина рассуждений',
                     entry.reasoning!.levels.join(', '),
                   ),
                 row(
-                  'Модальности входа',
+                  'Что принимает на вход',
                   entry.modalities.isEmpty
                       ? 'нет данных'
                       : entry.modalities.join(', '),
                 ),
                 row(
-                  'Контекст',
+                  'Память разговора',
                   entry.contextLength?.toString() ?? 'нет данных',
                 ),
                 row(
-                  'Макс. ответ',
+                  'Самый длинный ответ',
                   entry.maxCompletionTokens?.toString() ?? 'нет данных',
                 ),
                 row(
-                  'Параметры каталога',
+                  'Настройки от провайдера',
                   entry.supportedParams.isEmpty
                       ? 'нет данных'
                       : entry.supportedParams.join(', '),
                 ),
                 if (parameterNames.isNotEmpty)
-                  row('Медиа-параметры', parameterNames.join(', ')),
+                  row('Настройки медиа', parameterNames.join(', ')),
                 if (entry.aspectRatios.isNotEmpty)
                   row('Соотношения сторон', entry.aspectRatios.join(', ')),
                 if (entry.resolutions.isNotEmpty)
@@ -889,29 +958,29 @@ class _ModelCatalogScreenState extends State<ModelCatalogScreen> {
                     entry.maxReferenceImages.toString(),
                   ),
                 row(
-                  'Источник фактов',
+                  'Откуда сведения',
                   catalogSourceLabel(entry.capabilitiesSource),
                 ),
                 row(
-                  'Источник цены',
+                  'Откуда цена',
                   entry.priceSource == null
                       ? 'нет данных'
                       : catalogSourceLabel(entry.priceSource!),
                 ),
                 row(
-                  'Каталог обновлён',
+                  'Список обновлён',
                   item.syncedAt == null
                       ? 'нет данных'
                       : catalogSyncDateLabel(item.syncedAt!),
                 ),
                 if (reasons.isNotEmpty)
-                  row('Рекомендация', reasons.join('; ')),
+                  row('Почему рекомендуем', reasons.join(', ')),
                 if (!item.selectable)
                   Padding(
                     padding: const EdgeInsets.only(top: 8),
                     child: Text(
-                      'Модель видна только из кэша каталога: подключение '
-                      'сейчас не настроено, выбрать её нельзя.',
+                      'Эта модель сейчас недоступна: подключение '
+                      'не настроено, выбрать её нельзя.',
                       style: TextStyle(color: p.muted, fontSize: 13),
                     ),
                   ),

@@ -527,24 +527,24 @@ void main() {
       await tester.pump();
       if (find.text('Сегодня').evaluate().isNotEmpty) break;
     }
-    expect(find.text('Расходы и бюджеты'), findsOneWidget);
+    expect(find.text('Расходы и лимиты'), findsOneWidget);
     expect(
-      find.textContaining('только этого приложения'),
+      find.textContaining('сколько вы потратили в GenTech'),
       findsOneWidget,
     );
     expect(find.text('Сегодня'), findsOneWidget);
     expect(find.text('12,50 ₽'), findsWidgets);
     await tester.scrollUntilVisible(
-      find.text('БЮДЖЕТЫ GENTECH'),
+      find.text('ЛИМИТЫ'),
       300,
       scrollable: find.byType(Scrollable).first,
     );
-    expect(find.text('БЮДЖЕТЫ GENTECH'), findsOneWidget);
+    expect(find.text('ЛИМИТЫ'), findsOneWidget);
     await tester.scrollUntilVisible(
-      find.text('ОПЕРАЦИИ'),
+      find.text('ИСТОРИЯ ТРАТ'),
       300,
       scrollable: find.byType(Scrollable).first,
     );
-    expect(find.text('ОПЕРАЦИИ'), findsOneWidget);
+    expect(find.text('ИСТОРИЯ ТРАТ'), findsOneWidget);
   });
 }

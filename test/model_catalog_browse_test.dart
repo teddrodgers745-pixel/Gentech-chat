@@ -259,8 +259,8 @@ void main() {
       );
       expect(sections.recommended.first.modelId, 'GigaChat-3-Pro');
       final reasons = recommendationOf(giga).reasons.join('; ');
-      expect(reasons, contains('русскоязычная семья'));
-      expect(reasons, contains('вход картинок — по каталогу'));
+      expect(reasons, contains('хорошо работает с русским'));
+      expect(reasons, contains('понимает картинки'));
       expect(sections.main.first.modelId, 'GigaChat-3-Pro');
     });
 
@@ -386,7 +386,7 @@ void main() {
     expect(find.text('MiniMax M4'), findsWidgets);
 
     // Детали: точный id и источник фактов.
-    await tester.tap(find.byTooltip('Детали модели').first);
+    await tester.tap(find.byTooltip('Подробнее о модели').first);
     await tester.pumpAndSettle();
     expect(find.text('minimax/minimax-m4'), findsOneWidget);
     expect(find.text('каталог подключения'), findsWidgets);

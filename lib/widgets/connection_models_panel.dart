@@ -46,6 +46,10 @@ class _ConnectionModelsPanelState extends State<ConnectionModelsPanel> {
   /// Сырой id вида mistralai/mistral-5-flash в карточке больше
   /// не показывается главным текстом.
   Map<String, String> _models = const <String, String>{};
+
+  /// L70: id -> цена из каталога по её единице (priceLabel);
+  /// нет данных — честное «цена: нет данных» в шторке.
+  Map<String, String?> _prices = const <String, String?>{};
   Timer? _autoRefreshTimer;
 
   /// Ответ запроса с предыдущими параметрами подключения не должен
@@ -78,6 +82,7 @@ class _ConnectionModelsPanelState extends State<ConnectionModelsPanel> {
     _error = null;
     _selectionError = null;
     _models = const <String, String>{};
+    _prices = const <String, String?>{};
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) unawaited(_loadModels());
@@ -156,10 +161,18 @@ class _ConnectionModelsPanelState extends State<ConnectionModelsPanel> {
           if (entry.id.trim().isNotEmpty)
             entry.id.trim(): humanModelName(entry),
       };
+      final prices = <String, String?>{
+        for (final entry in result.entries)
+          if (entry.id.trim().isNotEmpty)
+            entry.id.trim(): priceLabel(entry),
+      };
 
       setState(() {
         _loading = false;
-        if (byId.isNotEmpty) _models = byId;
+        if (byId.isNotEmpty) {
+          _models = byId;
+          _prices = prices;
+        }
         _error = result.error;
         if (byId.isEmpty && _error == null) {
           _error = 'Сервер не вернул ни одной модели.';
@@ -301,11 +314,24 @@ class _ConnectionModelsPanelState extends State<ConnectionModelsPanel> {
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(color: p.text),
                     ),
-                    subtitle: Text(
-                      id,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: 11.5, color: p.muted),
+                    subtitle: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          _prices[id] ?? 'цена: нет данных',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: p.muted,
+                          ),
+                        ),
+                        Text(
+                          id,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 11.5, color: p.muted),
+                        ),
+                      ],
                     ),
                     trailing: id == current
                         ? Icon(Icons.check_rounded, color: p.accent)
@@ -355,7 +381,7 @@ class _ConnectionModelsPanelState extends State<ConnectionModelsPanel> {
                       ),
                     )
                   : const Icon(Icons.keyboard_double_arrow_down, size: 24),
-              label: const Text('Загрузить модели'),
+              label: const Text('Загрузить модели и цены'),
             ),
             if (_error != null)
               Padding(
@@ -421,6 +447,15 @@ class _ConnectionModelsPanelState extends State<ConnectionModelsPanel> {
                                   color: p.text,
                                 ),
                               ),
+                              if (dropdownValue != null)
+                                Text(
+                                  _prices[dropdownValue] ??
+                                      'цена: нет данных',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    color: p.muted,
+                                  ),
+                                ),
                             ],
                           ),
                         ),

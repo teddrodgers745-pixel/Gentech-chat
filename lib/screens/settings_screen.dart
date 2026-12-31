@@ -101,8 +101,8 @@ const List<_SectionInfo> _sections = <_SectionInfo>[
   ),
   _SectionInfo(
     SettingsSection.expenses,
-    'Расходы и бюджеты',
-    'Стоимость ответов, журнал трат и валюта',
+    'Расходы и лимиты',
+    'Сколько потрачено, лимиты и валюта',
     Icons.receipt_long_outlined,
     'расходы бюджет деньги валюта стоимость журнал траты лимиты рубли',
   ),
@@ -498,7 +498,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       Text(
         'Баланс и лимит в карточках — деньги и ограничения у '
         'провайдера. Бюджет GenTech (журнал трат этого приложения) — '
-        'в разделе «Расходы и бюджеты», это разные суммы.',
+        'в разделе «Расходы и лимиты», это разные суммы.',
         style: TextStyle(color: p.muted, fontSize: 13),
       ),
     ];
@@ -603,7 +603,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     ];
   }
 
-  /// Расходы и бюджеты: показ стоимости, вход в экран расходов
+  /// Расходы и лимиты: показ стоимости, вход в экран расходов
   /// (#1097) и валюта.
   List<Widget> _expenses(Palette p) {
     return [
@@ -625,10 +625,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
             key: const ValueKey<String>('settings_expenses_entry'),
             contentPadding: EdgeInsets.zero,
             leading: const Icon(Icons.receipt_long_outlined),
-            title: const Text('Расходы и бюджеты'),
+            title: const Text('Расходы и лимиты'),
             subtitle: Text(
-              'Журнал трат этого приложения: сегодня, месяц, '
-              'операции и лимиты. Баланс провайдера — в '
+              'Сколько потрачено сегодня и за месяц, история '
+              'трат и лимиты. Баланс провайдера — в '
               'разделе «Подключения»',
               style: TextStyle(color: p.muted, fontSize: 12),
             ),

@@ -132,7 +132,10 @@ class ModelHeaderPill extends StatelessWidget {
                 // переполняли шапку на 320px на 9.5px. Ellipsis режет
                 // строку целиком, провайдер приглушён спаном.
                 Flexible(
-                  child: Text.rich(
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerLeft,
+                    child: Text.rich(
                     TextSpan(
                       children: [
                         TextSpan(text: label.name),
@@ -148,7 +151,6 @@ class ModelHeaderPill extends StatelessWidget {
                     ),
                     key: const ValueKey<String>('model_header_name'),
                     maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
                     softWrap: false,
                     style: fontStyle(
                       settings.bodyFont,
@@ -156,6 +158,7 @@ class ModelHeaderPill extends StatelessWidget {
                       height: 1.2,
                       weight: FontWeight.w600,
                       color: p.accent,
+                    ),
                     ),
                   ),
                 ),

@@ -114,7 +114,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
       );
       await _ledger.saveBudgets(settings);
       if (!mounted) return;
-      _snack('Бюджеты сохранены');
+      _snack('Лимиты сохранены');
       await _load();
     } on FormatException catch (e) {
       _snack(e.message);
@@ -258,7 +258,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
       appBar: AppBar(
         backgroundColor: p.bg,
         foregroundColor: p.text,
-        title: const Text('Расходы и бюджеты'),
+        title: const Text('Расходы и лимиты'),
         actions: [
           IconButton(
             tooltip: 'Обновить',
@@ -284,14 +284,14 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                   padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
                   children: [
                     Text(
-                      'Журнал видит траты только этого приложения. '
-                      'Если тот же ключ используется в другом месте, '
-                      'эти траты сюда не попадут. Баланс провайдера и '
-                      'лимит ключа показаны в карточках подключений '
-                      'в настройках — это не бюджет GenTech.',
+                      'Здесь видно, сколько вы потратили в GenTech '
+                      'сегодня и за месяц, и можно поставить лимиты. '
+                      'Траты того же ключа в других приложениях сюда '
+                      'не попадают, а баланс у провайдера показан '
+                      'в настройках подключений.',
                       style: TextStyle(color: p.muted, fontSize: 13),
                     ),
-                    _section(p, 'СЕГОДНЯ И МЕСЯЦ'),
+                    _section(p, 'СКОЛЬКО ПОТРАЧЕНО'),
                     SettingsSectionCard(
                       palette: p,
                       children: [
@@ -301,9 +301,9 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                           Money.rubText(summary.todayNano),
                           subtitle: summary.todayReservedNano > 0 ||
                                   summary.hasUnboundedReserve
-                              ? 'В резерве: '
+                              ? 'Ещё уточняется: '
                                   '${Money.rubText(summary.todayReservedNano)}'
-                                  '${summary.hasUnboundedReserve ? ' и резерв без максимума' : ''}'
+                                  '${summary.hasUnboundedReserve ? ' и сумма без известной цены' : ''}'
                               : '',
                           strong: true,
                         ),
@@ -312,7 +312,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                           'Этот месяц',
                           Money.rubText(summary.monthNano),
                           subtitle: summary.monthReservedNano > 0
-                              ? 'В резерве: '
+                              ? 'Ещё уточняется: '
                                   '${Money.rubText(summary.monthReservedNano)}'
                               : '',
                           strong: true,
@@ -323,16 +323,16 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                             'Цена не уточнена',
                             '${summary.unknownCount} операц.',
                             subtitle:
-                                'Провайдер сумму не сообщил — это не ноль, '
-                                'в итоги выше не входит',
+                                'Провайдер не назвал сумму — она не '
+                                'входит в итоги выше',
                           ),
                         if (summary.preliminaryNano > 0)
                           _amountRow(
                             p,
-                            'Предварительные оценки',
+                            'Примерные оценки',
                             '≈ ${Money.rubText(summary.preliminaryNano)}',
                             subtitle:
-                                'Оценка каталога, не списание; в итоги '
+                                'Это оценка, а не списание; в итоги '
                                 'выше не входит',
                           ),
                         if (summary.baselineTotalNano > 0 ||
@@ -342,15 +342,14 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                             'До журнала',
                             Money.rubText(summary.baselineTotalNano),
                             subtitle: summary.ledgerStartedAt == null
-                                ? 'Итог чатов до перехода на журнал'
-                                : 'Итог чатов до '
-                                    '${_dateText(summary.ledgerStartedAt!)}; '
-                                    'по дням задним числом не раскладывается',
+                                ? 'Траты до начала учёта'
+                                : 'Траты до '
+                                    '${_dateText(summary.ledgerStartedAt!)}',
                           ),
                       ],
                     ),
                     if (summary.byProviderMonth.isNotEmpty) ...[
-                      _section(p, 'МЕСЯЦ ПО ПРОВАЙДЕРАМ'),
+                      _section(p, 'ЗА МЕСЯЦ ПО СЕРВИСАМ'),
                       SettingsSectionCard(
                         palette: p,
                         children: [
@@ -366,7 +365,7 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                       ),
                     ],
                     if (summary.byModelMonth.isNotEmpty) ...[
-                      _section(p, 'МЕСЯЦ ПО МОДЕЛЯМ'),
+                      _section(p, 'ЗА МЕСЯЦ ПО МОДЕЛЯМ'),
                       SettingsSectionCard(
                         palette: p,
                         children: [
@@ -386,39 +385,37 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                         ],
                       ),
                     ],
-                    _section(p, 'БЮДЖЕТЫ GENTECH'),
+                    _section(p, 'ЛИМИТЫ'),
                     SettingsSectionCard(
                       palette: p,
                       children: [
                         Text(
-                          'Перед отправкой приложение складывает уже '
-                          'потраченное, открытые резервы и максимум '
-                          'нового действия. Максимум считается только '
-                          'из цен и лимитов каталога; нет данных — '
-                          'максимум честно неизвестен.',
+                          'Поставьте предел на день, месяц или одно '
+                          'действие. Когда траты подойдут к пределу, '
+                          'приложение предупредит, а в строгом режиме '
+                          'не даст отправить запрос сверх лимита.',
                           style: TextStyle(color: p.muted, fontSize: 13),
                         ),
                         _budgetField(_actionController,
-                            'Лимит на одно действие', 'Например, 50'),
+                            'Не больше за одно действие', 'Например, 50'),
                         _budgetField(
-                            _dayController, 'Бюджет на день', 'Например, 100'),
-                        _budgetField(_monthController, 'Бюджет на месяц',
+                            _dayController, 'Не больше за день', 'Например, 100'),
+                        _budgetField(_monthController, 'Не больше за месяц',
                             'Например, 1000'),
                         _budgetField(
                           _auxController,
-                          'Вспомогательные модели в день',
-                          'Роутер научных баз и подобные',
+                          'Служебные запросы в день',
+                          'Например, подбор источников',
                         ),
                         SwitchListTile(
                           contentPadding: EdgeInsets.zero,
                           title: const Text('Строгий режим'),
                           subtitle: Text(
                             _strict
-                                ? 'Действие блокируется, если лимит будет '
-                                    'превышен или максимум нельзя разумно '
-                                    'ограничить'
-                                : 'Режим предупреждения: действие проходит, '
-                                    'приложение предупреждает о лимите',
+                                ? 'Включён: запрос сверх лимита не '
+                                    'отправится'
+                                : 'Выключен: приложение только '
+                                    'предупредит о лимите',
                             style: TextStyle(color: p.muted, fontSize: 12),
                           ),
                           value: _strict,
@@ -427,20 +424,19 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                         const SizedBox(height: 8),
                         FilledButton(
                           onPressed: _saveBudgets,
-                          child: const Text('Сохранить бюджеты'),
+                          child: const Text('Сохранить лимиты'),
                         ),
                       ],
                     ),
                     if (summary.openReservations.isNotEmpty) ...[
-                      _section(p, 'ОТКРЫТЫЕ РЕЗЕРВЫ'),
+                      _section(p, 'СУММЫ ЕЩЁ УТОЧНЯЮТСЯ'),
                       SettingsSectionCard(
                         palette: p,
                         children: [
                           Text(
-                            'Резерв не освобождается сам при отключении '
-                            'или отмене после отправки: провайдер мог '
-                            'списать. Закрывайте вручную, только если '
-                            'уверены, что списания не было.',
+                            'По этим запросам провайдер ещё не назвал '
+                            'итоговую сумму. Закрывайте вручную, только '
+                            'если уверены, что списания не было.',
                             style: TextStyle(color: p.muted, fontSize: 13),
                           ),
                           for (final r in summary.openReservations)
@@ -465,14 +461,14 @@ class _ExpensesScreenState extends State<ExpensesScreen> {
                         ],
                       ),
                     ],
-                    _section(p, 'ОПЕРАЦИИ'),
+                    _section(p, 'ИСТОРИЯ ТРАТ'),
                     SettingsSectionCard(
                       palette: p,
                       children: [
                         if (summary.entries.isEmpty)
                           Text(
-                            'Операций пока нет. Первая платная операция '
-                            'появится здесь отдельной записью.',
+                            'Трат пока нет. Первый платный запрос '
+                            'появится здесь отдельной строкой.',
                             style: TextStyle(color: p.muted, fontSize: 13),
                           ),
                         for (final e in summary.entries)

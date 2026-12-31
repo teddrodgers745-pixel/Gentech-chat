@@ -160,8 +160,18 @@ void main() {
     // Заливка сплошная (медь), а не прозрачный акцент.
     expect(d.color!.toARGB32() >> 24, 255);
 
-    // Галерея — плитка рядом с «Новым чатом» (L68).
+    // Галерея — плитка как «Новый чат» (L68/L70): та же медная
+    // заливка и тот же размер, без подписи под названием.
     expect(find.byKey(const Key('history_action_gallery')), findsOneWidget);
+    final Container galleryBox = tester
+        .widget<Container>(find.byKey(const Key('history_action_gallery')));
+    final gd = galleryBox.decoration! as BoxDecoration;
+    expect(gd.color, d.color);
+    expect(
+      tester.getSize(find.byKey(const Key('history_action_gallery'))),
+      tester.getSize(find.byKey(const Key('history_action_new'))),
+    );
+    expect(find.text('Сгенерированные изображения и видео'), findsNothing);
     expect(find.text('GenTech'), findsOneWidget);
 
     // Обычные строки чатов выделенным стилем не пользуются.

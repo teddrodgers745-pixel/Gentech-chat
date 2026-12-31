@@ -778,6 +778,13 @@ class _TextChatInputState extends State<TextChatInput> {
                 InkWell(
                   key: ValueKey('chat_tool_${tool.id}'),
                   borderRadius: BorderRadius.circular(14),
+                  // Без светлого пятна/тени на выбранном: подсветка
+                  // нажатия и hover выключены, выделение — ровная
+                  // заливка с рамкой ниже.
+                  splashColor: Colors.transparent,
+                  highlightColor: Colors.transparent,
+                  hoverColor: Colors.transparent,
+                  focusColor: Colors.transparent,
                   onTap: () {
                     Navigator.of(sheetContext).pop();
                     _selectTool(tool);
@@ -792,6 +799,11 @@ class _TextChatInputState extends State<TextChatInput> {
                           ? p.accent.withValues(alpha: 0.12)
                           : Colors.transparent,
                       borderRadius: BorderRadius.circular(14),
+                      border: Border.all(
+                        color: selectedChatTool.value?.id == tool.id
+                            ? p.accent.withValues(alpha: 0.45)
+                            : Colors.transparent,
+                      ),
                     ),
                     child: Row(
                       children: [
@@ -872,10 +884,14 @@ class _TextChatInputState extends State<TextChatInput> {
   /// целиком остаётся внутри поля (фикс L62 не ломается).
   (double, double) _capsuleWidths(BuildContext context, double maxWidth) {
     double textWidth(String label) {
+      // Меряем тем же шрифтом, что рисуется (тема — Literata, шире
+      // системного): иначе «Medium» обрезался в «Medi…» при формально
+      // достаточной ширине.
+      final base = DefaultTextStyle.of(context).style;
       final painter = TextPainter(
         text: TextSpan(
           text: label,
-          style: const TextStyle(
+          style: base.copyWith(
             fontSize: 13,
             height: 1.2,
             fontWeight: FontWeight.w700,
@@ -897,10 +913,10 @@ class _TextChatInputState extends State<TextChatInput> {
           formatReasoningLabel(id),
       ];
     }
-    // Иконка 24 + зазор 6 + padding 12*2 + обводка 2 + запас 2.
-    var reasoning = 24.0 + 6 + 24 + 4;
+    // Иконка 24 + зазор 6 + padding 12*2 + обводка 2 + запас 8.
+    var reasoning = 24.0 + 6 + 24 + 10;
     for (final label in reasoningLabels) {
-      final w = textWidth(label) + 24 + 6 + 24 + 4;
+      final w = textWidth(label) + 24 + 6 + 24 + 10;
       if (w > reasoning) reasoning = w;
     }
     // Иконка поиска 20 + зазор 6 + padding 14*2 + обводка 2 + запас 2.
@@ -915,26 +931,17 @@ class _TextChatInputState extends State<TextChatInput> {
     if (available <= 0) return (0, 0);
     final total = reasoning + search;
     if (total > available) {
-      // Ужимаемся поровну (water-filling), а не пропорционально:
-      // пропорционально длинная подпись съедала поиск до
-      // невидимости и его внутренний ряд переполнялся на 320
-      // (сборка #1099, overflow 2.7px). Каждая капсула получает
-      // не больше половины, остаток уходит той, которой не хватило.
-      final half = available / 2;
-      var r = reasoning < half ? reasoning : half;
-      var q = search < half ? search : half;
-      var leftover = available - r - q;
-      if (reasoning > r && leftover > 0) {
-        final add = leftover < reasoning - r ? leftover : reasoning - r;
-        r += add;
-        leftover -= add;
+      // Уровень размышлений не обрезается никогда («Medium» целиком):
+      // капсула размышлений получает свою полную ширину первой,
+      // поиску достаётся остаток (его подпись ужимается первой).
+      // Ширина при этом по-прежнему одна на все уровни модели —
+      // соседи при смене уровня не двигаются.
+      if (reasoning >= available) {
+        reasoning = available;
+        search = 0;
+      } else {
+        search = available - reasoning;
       }
-      if (search > q && leftover > 0) {
-        final add = leftover < search - q ? leftover : search - q;
-        q += add;
-      }
-      reasoning = r;
-      search = q;
     }
     return (reasoning, search);
   }

@@ -11,6 +11,7 @@ import '../app_state.dart';
 import '../core/auth/polza_auth_service.dart';
 // ignore: unused_import
 import '../core/auth/routerai_auth_service.dart';
+import '../core/catalog/model_catalog_browse.dart';
 import '../core/catalog/provider_catalog_service.dart';
 import '../core/security/endpoint_policy.dart';
 
@@ -41,6 +42,7 @@ class _GlobalConnectionSectionState extends State<GlobalConnectionSection> {
   bool _loadingModels = false;
   String? _modelsError;
   List<String> _models = const <String>[];
+  Map<String, String?> _prices = const <String, String?>{};
   Timer? _debounce;
 
   @override
@@ -101,10 +103,10 @@ class _GlobalConnectionSectionState extends State<GlobalConnectionSection> {
     setState(() => _loadingModels = true);
     // Параллельно обновляем каталог моделей этого подключения
     // (возможности и цены), не задерживая загрузку списка.
-    unawaited(providerCatalog.sync(
+    final catalogSync = providerCatalog.sync(
       CatalogConnection(id: 'global', baseUrl: base, apiKey: key),
       force: true,
-    ));
+    );
     try {
       // L49-A: редирект не уносит Authorization на другой хост.
       final client = http.Client();
@@ -145,11 +147,19 @@ class _GlobalConnectionSectionState extends State<GlobalConnectionSection> {
           }
         }
       } catch (_) {}
+      // Цены — из каталога этого же подключения по единице модели.
+      try {
+        await catalogSync;
+      } catch (_) {}
       if (!mounted) return;
       setState(() {
         _loadingModels = false;
         if (ids.isNotEmpty) {
           _models = ids.toList()..sort();
+          _prices = <String, String?>{
+            for (final e in providerCatalog.cachedEntriesForId('global'))
+              e.id.trim(): priceLabel(e),
+          };
           _modelsError = null;
         } else {
           _modelsError = 'Сервер не вернул ни одной модели.';
@@ -255,7 +265,7 @@ class _GlobalConnectionSectionState extends State<GlobalConnectionSection> {
                       child: CircularProgressIndicator(strokeWidth: 2),
                     )
                   : const Icon(Icons.keyboard_double_arrow_down, size: 24),
-              label: const Text('Загрузить модели'),
+              label: const Text('Загрузить модели и цены'),
             ),
             if (_modelsError != null)
               Padding(
@@ -288,7 +298,7 @@ class _GlobalConnectionSectionState extends State<GlobalConnectionSection> {
                       DropdownMenuItem<String>(
                         value: m,
                         child: Text(
-                          m,
+                          '$m · ${_prices[m] ?? 'цена: нет данных'}',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                         ),

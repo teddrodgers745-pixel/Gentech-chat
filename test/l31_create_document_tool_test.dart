@@ -32,7 +32,7 @@ void main() {
       expect(kChatTools.length, 8);
       final tool = _tool('create_document');
       expect(tool.title, 'Создание документа');
-      expect(tool.subtitle, contains('сразу в Canvas'));
+      expect(tool.subtitle, 'Документ, презентация или код — с правкой внутри');
       expect(tool.placeholder, 'Что создать? Документ, страницу, код…');
       expect(tool.opensCanvas, isTrue);
       expect(tool.multiTurn, isFalse);

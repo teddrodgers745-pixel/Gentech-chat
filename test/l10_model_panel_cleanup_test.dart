@@ -575,7 +575,7 @@ void main() {
     // Нажимаем по тексту метки кнопки: она единственная в панели, жест
     // доходит до её InkWell. Метка — первый виджет колонки панели, но
     // на случай прокрутки сначала ensureVisible.
-    final refreshLabel = find.text('Загрузить модели');
+    final refreshLabel = find.text('Загрузить модели и цены');
     expect(refreshLabel, findsOneWidget,
         reason: 'метка кнопки «Загрузить модели» присутствует в панели');
     await tester.ensureVisible(refreshLabel);

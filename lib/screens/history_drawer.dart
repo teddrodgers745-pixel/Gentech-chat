@@ -467,15 +467,15 @@ class HistoryDrawer extends StatelessWidget {
                     onOpened();
                   },
                 ),
-                // L68 (Tedd): галерея наверх, рядом с «Новым чатом»,
-                // а не тихой строкой внизу меню.
+                // L68/L70 (Tedd): галерея плиткой как «Новый чат» —
+                // тот же стиль и размер, сразу под ним, без подписи.
                 HistoryActionTile(
                   containerKey: const Key('history_action_gallery'),
                   icon: Icons.photo_library_outlined,
                   title: 'Галерея',
-                  subtitle: 'Сгенерированные изображения и видео',
                   accent: p.accent,
                   muted: p.muted,
+                  filled: true,
                   enabled: enabled,
                   onTap: () {
                     final nav = Navigator.of(context);

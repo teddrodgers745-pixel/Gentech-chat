@@ -219,7 +219,15 @@ const Map<String, String> _brandNames = <String, String>{
 /// Человеческое имя модели: значимое имя из каталога, иначе аккуратное
 /// форматирование id. Точный id при этом не меняется нигде.
 String humanModelName(CatalogEntry entry) {
-  final name = entry.name.trim().replaceAll(RegExp(r'\s+'), ' ');
+  var name = entry.name.trim().replaceAll(RegExp(r'\s+'), ' ');
+  // Каталоги пишут «MiniMax: MiniMax M2.5» — вендор дублируется и
+  // в шапке обрезается именно сама модель. Префикс «Вендор: » убираем,
+  // остаток — настоящее имя модели целиком.
+  final colon = name.indexOf(': ');
+  if (colon > 0 && colon <= 24) {
+    final rest = name.substring(colon + 2).trim();
+    if (rest.isNotEmpty) name = rest;
+  }
   if (name.isNotEmpty && name != entry.id.trim()) {
     if (_isMeaningfulName(name)) return name;
     // Имя каталога само похоже на slug/id — форматируем его же.
@@ -326,7 +334,19 @@ String _money(double value, String currency) {
 /// заявил.
 String? priceLabel(CatalogEntry entry) {
   final currency = entry.currency;
-  if (entry.priceIn != null || entry.priceOut != null) {
+  // Медиа-модели каталог часто отдаёт с нулевыми токенными ценами и
+  // настоящей ценой за секунду/картинку: «0,00 ₽ / 1M токенов» врёт.
+  // Нулевые токенные цены при медиа-цене или медиа-типе — не цена.
+  final category = modelFacts(entry).category;
+  final isMedia = category == 'image' || category == 'video' ||
+      category == 'audio';
+  final tokenPrices = <double>[
+    if (entry.priceIn != null) entry.priceIn!,
+    if (entry.priceOut != null) entry.priceOut!,
+  ];
+  final zeroTokens =
+      tokenPrices.isNotEmpty && tokenPrices.every((v) => v == 0);
+  if (tokenPrices.isNotEmpty && !(zeroTokens && (isMedia || entry.mediaPrice != null))) {
     final parts = <String>[
       if (entry.priceIn != null)
         'вход ${_money(entry.priceIn!, currency)}',
@@ -477,31 +497,28 @@ String _contextLabel(int tokens) {
   final reasons = <String>[];
   if (_isRussianFamily(entry)) {
     score += 3;
-    reasons.add('ключевая русскоязычная семья (курирование GenTech)');
+    reasons.add('хорошо работает с русским');
   }
   if (facts.imageInput == true) {
     score += 1;
-    reasons.add('вход картинок — по каталогу');
+    reasons.add('понимает картинки');
   }
   if (facts.tools == true) {
     score += 1;
-    reasons.add('инструменты — по каталогу');
+    reasons.add('умеет пользоваться инструментами');
   }
   if (facts.search == true) {
     score += 1;
-    reasons.add('поиск — по каталогу');
+    reasons.add('умеет искать в интернете');
   }
   if (facts.reasoning == true) {
     score += 1;
-    reasons.add('рассуждения — по каталогу');
+    reasons.add('умеет рассуждать');
   }
   final context = entry.contextLength;
   if (context != null && context >= 128000) {
     score += 1;
-    reasons.add('контекст ${_contextLabel(context)} — по каталогу');
-  }
-  if (score > 0 && priceLabel(entry) != null) {
-    reasons.add('цена известна из каталога');
+    reasons.add('помнит большой разговор (${_contextLabel(context)})');
   }
   return (score: score, reasons: reasons);
 }

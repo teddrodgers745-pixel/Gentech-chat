@@ -5751,7 +5751,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         ..errorCode = 'budget'
         ..errorText = 'Бюджет GenTech: запрос не отправлен. '
             '${gate.blockedReason}. Лимиты меняются в настройках: '
-            '«ЭКОНОМИКА» → «Расходы и бюджеты».';
+            '«ЭКОНОМИКА» → «Расходы и лимиты».';
       _endGeneration(chat);
       store.touch(chat);
       await store.save();
@@ -6771,16 +6771,21 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         mainAxisSize: MainAxisSize.min,
         children: [
           const SizedBox(height: 24),
-          const GenTechLogo(size: 64),
-          const SizedBox(height: 16),
-          Text(
-            'GenTech Chat',
-            style: fontStyle(
-              settings.bodyFont,
-              size: 26,
-              weight: FontWeight.w600,
-              color: p.text,
-            ),
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const GenTechLogo(size: 44),
+              const SizedBox(width: 12),
+              Text(
+                'GenTech Chat',
+                style: fontStyle(
+                  settings.bodyFont,
+                  size: 26,
+                  weight: FontWeight.w600,
+                  color: p.text,
+                ),
+              ),
+            ],
           ),
           const SizedBox(height: 8),
           Text(

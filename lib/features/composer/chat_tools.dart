@@ -91,7 +91,7 @@ final List<ChatTool> kChatTools = <ChatTool>[
   ChatTool(
     id: 'deep_research',
     title: 'Глубокое исследование',
-    subtitle: 'Источники, первоисточники, расхождения, отчёт со ссылками',
+    subtitle: 'Изучит тему по источникам и даст отчёт со ссылками',
     icon: Icons.travel_explore_rounded,
     needsSearch: true,
     needsFetch: true,
@@ -109,7 +109,7 @@ final List<ChatTool> kChatTools = <ChatTool>[
   ChatTool(
     id: 'link_summary',
     title: 'Выжимка по ссылке',
-    subtitle: 'Прочитать страницу и сделать краткую сводку',
+    subtitle: 'Прочитает страницу по ссылке и перескажет главное',
     icon: Icons.link_rounded,
     needsFetch: true,
     suppressSearch: true,
@@ -124,7 +124,7 @@ final List<ChatTool> kChatTools = <ChatTool>[
   ChatTool(
     id: 'document_review',
     title: 'Разбор документа',
-    subtitle: 'Прикрепите файл скрепкой, модель разберёт его',
+    subtitle: 'Прикрепите файл — объяснит суть, условия и риски',
     icon: Icons.description_outlined,
     placeholder: 'Что проверить в документе?',
     instruction: 'Опирайся на доступный текст. Укажи, какие файлы и '
@@ -137,7 +137,7 @@ final List<ChatTool> kChatTools = <ChatTool>[
   ChatTool(
     id: 'create_document',
     title: 'Создание документа',
-    subtitle: 'Тип и длина чипами — сразу в Canvas',
+    subtitle: 'Документ, презентация или код — с правкой внутри',
     icon: Icons.dashboard_rounded,
     opensCanvas: true,
     placeholder: 'Что создать? Документ, страницу, код…',
@@ -153,7 +153,7 @@ final List<ChatTool> kChatTools = <ChatTool>[
   ChatTool(
     id: 'code_review',
     title: 'Ревью кода',
-    subtitle: 'Ошибки, риски, как исправить',
+    subtitle: 'Найдёт ошибки в коде и подскажет, как исправить',
     icon: Icons.code_rounded,
     placeholder: 'Вставьте код для проверки…',
     instruction: 'Сначала покажи ошибки, влияющие на результат, в '
@@ -166,7 +166,7 @@ final List<ChatTool> kChatTools = <ChatTool>[
   ChatTool(
     id: 'translate',
     title: 'Перевод',
-    subtitle: 'С сохранением смысла и тона',
+    subtitle: 'Переведёт текст, сохранив смысл и тон',
     icon: Icons.translate_rounded,
     placeholder: 'Вставьте текст для перевода…',
     instruction: 'Переведи на русский, если пользователь не указал '
@@ -179,7 +179,7 @@ final List<ChatTool> kChatTools = <ChatTool>[
   ChatTool(
     id: 'plan_estimate',
     title: 'План и смета',
-    subtitle: 'Этапы, сроки, стоимость, риски',
+    subtitle: 'Составит план работ со сроками и сметой',
     icon: Icons.checklist_rounded,
     multiTurn: true,
     placeholder: 'Задача или уточнение…',
@@ -193,7 +193,7 @@ final List<ChatTool> kChatTools = <ChatTool>[
   ChatTool(
     id: 'exam_prep',
     title: 'Подготовка к экзамену',
-    subtitle: 'Конспект, вопросы по одному, проверка',
+    subtitle: 'Кратко объяснит тему и проверит вопросами',
     icon: Icons.school_outlined,
     multiTurn: true,
     placeholder: 'Тема или ваш ответ…',
