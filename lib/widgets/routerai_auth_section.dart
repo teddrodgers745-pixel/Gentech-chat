@@ -366,7 +366,6 @@ class _RouterAiAuthSectionState extends State<RouterAiAuthSection> {
             Expanded(child: _infoBox(p, 'Лимит', _signInValue)),
           ],
         ),
-        ),
         if (err != null && err.isNotEmpty) ...[
           const SizedBox(height: 12),
           Container(
@@ -563,7 +562,6 @@ class _RouterAiAuthSectionState extends State<RouterAiAuthSection> {
             const SizedBox(width: 10),
             Expanded(child: _infoBox(p, 'Лимит', limitText)),
           ],
-        ),
         ),
         const SizedBox(height: 12),
         Wrap(
