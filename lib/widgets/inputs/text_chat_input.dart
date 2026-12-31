@@ -435,10 +435,12 @@ class _TextChatInputState extends State<TextChatInput> {
       constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
       style: IconButton.styleFrom(
         tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-        // L66-composer: плюс и скрепка — мягкий медный круг, как
-        // отправка, только приглушённо; геометрия ряда прежняя.
-        backgroundColor: p.accent.withValues(alpha: 0.12),
-        foregroundColor: p.accent,
+        // L68 (Tedd): плюс и скрепка белые / нейтральный серый
+        // металлик, не медные и не жёлтые. p.text — белый на
+        // тёмной теме и графит на светлой; подложка — тот же
+        // нейтральный тон с малой альфой.
+        backgroundColor: p.text.withValues(alpha: 0.08),
+        foregroundColor: p.text,
         shape: const CircleBorder(),
       ),
       visualDensity: VisualDensity.compact,
@@ -944,8 +946,8 @@ class _TextChatInputState extends State<TextChatInput> {
       constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
       style: IconButton.styleFrom(
         tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-        backgroundColor: p.accent.withValues(alpha: 0.12),
-        foregroundColor: p.accent,
+        backgroundColor: p.text.withValues(alpha: 0.08),
+        foregroundColor: p.text,
         shape: const CircleBorder(),
       ),
       visualDensity: VisualDensity.compact,
@@ -968,13 +970,17 @@ class _TextChatInputState extends State<TextChatInput> {
           : (canSend ? widget.onSend : null),
       style: IconButton.styleFrom(
         backgroundColor: p.accent,
-        foregroundColor: Colors.white,
+        // Тёмный графит на меди: белый даёт слабый контраст
+        // (как у медной кнопки «Новый чат» в меню).
+        foregroundColor: const Color(0xFF25180F),
         disabledBackgroundColor: p.accent.withValues(alpha: 0.35),
         shape: const CircleBorder(),
       ),
       icon: Icon(
-        widget.streaming ? Icons.stop_rounded : Icons.arrow_upward_rounded,
-        size: 26,
+        // L68 (Tedd): отправка — бумажный самолётик вместо
+        // стрелки вверх, в медном круге.
+        widget.streaming ? Icons.stop_rounded : Icons.send_rounded,
+        size: 23,
       ),
     );
   }

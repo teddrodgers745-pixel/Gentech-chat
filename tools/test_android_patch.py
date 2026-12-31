@@ -240,5 +240,65 @@ class PatchBackupRulesTest(unittest.TestCase):
         )
 
 
+class PatchLauncherIconTest(unittest.TestCase):
+    """L68: GenTech G icon/splash replaces the template icon."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.main_dir = (self.root / "android" / "app" / "src"
+                         / "main")
+        (self.main_dir / "res").mkdir(parents=True)
+        (self.main_dir / "AndroidManifest.xml").write_text(
+            '<manifest><application android:label="x" '
+            'android:icon="@mipmap/ic_launcher">'
+            "</application></manifest>",
+            encoding="utf-8",
+        )
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_icon_and_splash_installed_idempotent(self):
+        android_patch.patch_launcher_icon(self.root)
+        android_patch.patch_launcher_icon(self.root)
+        res = self.main_dir / "res"
+        adaptive = (res / "mipmap-anydpi-v26"
+                    / "ic_launcher.xml").read_text(encoding="utf-8")
+        self.assertIn("gentech_logo_foreground", adaptive)
+        self.assertIn("gentech_icon_bg", adaptive)
+        for bucket in android_patch.MIPMAP_SIZES:
+            png = (res / bucket / "ic_launcher.png").read_bytes()
+            self.assertTrue(png.startswith(b"\x89PNG"), bucket)
+            self.assertGreater(len(png), 500, bucket)
+        launch = (res / "drawable"
+                  / "launch_background.xml").read_text(
+                      encoding="utf-8")
+        self.assertIn("gentech_logo", launch)
+        splash = (res / "drawable"
+                  / "gentech_splash_icon.xml").read_text(
+                      encoding="utf-8")
+        self.assertIn("#D99A6C", splash)
+        manifest = (self.main_dir
+                    / "AndroidManifest.xml").read_text(
+                        encoding="utf-8")
+        self.assertEqual(manifest.count("android:roundIcon"), 1)
+        self.assertIn(
+            'android:icon="@mipmap/ic_launcher"', manifest)
+        # Styles point splash at our mark, not the template.
+        self.assertIn("gentech_splash_icon",
+                      android_patch.STYLES_TEMPLATE)
+        self.assertIn("launch_background",
+                      android_patch.STYLES_TEMPLATE)
+        self.assertNotIn("@mipmap/ic_launcher",
+                         android_patch.STYLES_TEMPLATE)
+
+    def test_missing_res_raises(self):
+        empty = Path(self.tmp.name) / "empty"
+        empty.mkdir()
+        with self.assertRaises(FileNotFoundError):
+            android_patch.patch_launcher_icon(empty)
+
+
 if __name__ == "__main__":
     unittest.main()

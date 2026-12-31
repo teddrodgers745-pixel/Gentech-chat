@@ -1,6 +1,6 @@
 // Визуал левого меню (вариант 1 макета): тёплый графит/медь,
 // медная кнопка «Новый чат», разделы капсом, текущий чат выделен,
-// «Галерея» тихой строкой внизу. Функции прежние.
+// L68: «Галерея» наверху у «Нового чата», подписи под GenTech нет.
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -79,10 +79,11 @@ void main() {
     expect(tile.selected, isTrue);
     expect(tile.selectedTileColor, palettes.first.userBg);
 
-    // Галерея ниже списка чатов.
+    // L68: галерея наверху, выше списка чатов; подписи нет.
+    expect(find.text('чат-бот · Polza + RouterAI'), findsNothing);
     expect(
       tester.getTopLeft(find.text('Галерея')).dy,
-      greaterThan(tester.getTopLeft(find.text('Предел Хэйфлика')).dy),
+      lessThan(tester.getTopLeft(find.text('Предел Хэйфлика')).dy),
     );
   });
 

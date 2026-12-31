@@ -163,10 +163,10 @@ class _PolzaAuthSectionState extends State<PolzaAuthSection> {
             children: [
               Container(
                 key: const ValueKey<String>('polza_auth_card'),
-                padding: const EdgeInsets.all(16),
+                padding: const EdgeInsets.all(14),
                 decoration: BoxDecoration(
                   color: p.surface,
-                  borderRadius: BorderRadius.circular(20),
+                  borderRadius: BorderRadius.circular(16),
                   border: Border.all(
                     color: authed ? p.accent.withValues(alpha: 0.55) : p.border,
                     width: authed ? 1.4 : 1.0,
@@ -357,7 +357,7 @@ class _PolzaAuthSectionState extends State<PolzaAuthSection> {
               ),
               style: FilledButton.styleFrom(
                 backgroundColor: p.accent,
-                foregroundColor: Colors.white,
+                foregroundColor: const Color(0xFF25180F),
                 padding: const EdgeInsets.symmetric(vertical: 13),
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(14),
@@ -561,7 +561,7 @@ class _PolzaAuthSectionState extends State<PolzaAuthSection> {
     double? progress,
   }) {
     return Container(
-      padding: const EdgeInsets.all(12),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
       decoration: BoxDecoration(
         color: p.bg.withValues(alpha: 0.55),
         borderRadius: BorderRadius.circular(14),

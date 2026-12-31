@@ -360,8 +360,11 @@ class MessageView extends StatelessWidget {
                           _openFileViewer(context, canvasCandidate),
                     ),
                 ],
-                ..._costWidgets(p, context),
-                ..._sourcesWidgets(p),
+                // L68: цена и источники — одна зона под ответом
+                // (внешний макет, принят Tedd), а не две
+                // отдельные строки. Карточка документа выше не
+                // меняется.
+                ..._answerMetaZone(p, context),
                 if (thinking) ThinkingIndicator(p: p),
                 if (!liveStreaming && message.content.isNotEmpty)
                   Wrap(
@@ -435,13 +438,20 @@ class MessageView extends StatelessWidget {
                         ),
                       _SpeakButton(message: message, p: p),
                       if (onRegenerate != null)
-                        IconButton(
-                          visualDensity: VisualDensity.compact,
-                          iconSize: 18,
-                          color: p.muted,
-                          tooltip: 'Повторить ответ',
-                          icon: const Icon(Icons.refresh_rounded),
+                        // L68: повтор подписан как платный — это
+                        // новый запрос модели, а не бесплатное
+                        // обновление.
+                        TextButton.icon(
+                          key: const ValueKey('regenerate_paid'),
+                          style: TextButton.styleFrom(
+                            foregroundColor: p.muted,
+                            visualDensity: VisualDensity.compact,
+                            padding:
+                                const EdgeInsets.symmetric(horizontal: 6),
+                          ),
                           onPressed: onRegenerate,
+                          icon: const Icon(Icons.refresh_rounded, size: 17),
+                          label: const Text('Повторить · платно'),
                         ),
                     ],
                   ),
@@ -576,6 +586,37 @@ class MessageView extends StatelessWidget {
     return out.isEmpty
         ? <Widget>[RichMarkdown(content, citationUrls: _sourceUrls())]
         : out;
+  }
+
+  /// L68: одна зона «цена + источники» под ответом: подложка
+  /// поверхности, цена строкой, источники чипом под ней внутри
+  /// той же зоны. Пустая зона не рендерится.
+  List<Widget> _answerMetaZone(Palette p, BuildContext context) {
+    final cost = _costWidgets(p, context);
+    final sources = _sourcesWidgets(p);
+    if (cost.isEmpty && sources.isEmpty) return const <Widget>[];
+    return <Widget>[
+      Container(
+        key: const ValueKey<String>('answer_meta_zone'),
+        margin: const EdgeInsets.only(top: 8),
+        padding: const EdgeInsets.fromLTRB(10, 2, 10, 8),
+        decoration: BoxDecoration(
+          color: p.surface.withValues(alpha: 0.55),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: p.divider),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            ...cost,
+            if (sources.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              ...sources,
+            ],
+          ],
+        ),
+      ),
+    ];
   }
 
   /// Строка стоимости под ответом: мелкая серая подпись. Приоритет —
@@ -1125,44 +1166,41 @@ class _SourcesBlockState extends State<_SourcesBlock> {
   @override
   Widget build(BuildContext context) {
     final p = widget.p;
-    return Padding(
-      padding: const EdgeInsets.only(top: 8),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          ActionChip(
-            key: const ValueKey('l14_sources_toggle'),
-            visualDensity: VisualDensity.compact,
-            avatar: Icon(Icons.public, size: 15, color: p.accent),
-            label: Text(
-              'Источники · ${widget.sources.length}',
-              style: TextStyle(fontSize: 12, color: p.text),
-            ),
-            onPressed: () => setState(() => _expanded = !_expanded),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        ActionChip(
+          key: const ValueKey('l14_sources_toggle'),
+          visualDensity: VisualDensity.compact,
+          avatar: Icon(Icons.public, size: 15, color: p.accent),
+          label: Text(
+            'Источники · ${widget.sources.length}',
+            style: TextStyle(fontSize: 12, color: p.text),
           ),
-          if (_expanded) ...[
-            const SizedBox(height: 6),
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              children: [
-                for (final url in widget.sources)
-                  ActionChip(
-                    visualDensity: VisualDensity.compact,
-                    avatar: Icon(Icons.public, size: 14, color: p.accent),
-                    label: Text(
-                      Uri.tryParse(url)?.host ?? url,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: 12, color: p.text),
-                    ),
-                    onPressed: () => MessageView._openSourceUrl(url),
+          onPressed: () => setState(() => _expanded = !_expanded),
+        ),
+        if (_expanded) ...[
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              for (final url in widget.sources)
+                ActionChip(
+                  visualDensity: VisualDensity.compact,
+                  avatar: Icon(Icons.public, size: 14, color: p.accent),
+                  label: Text(
+                    Uri.tryParse(url)?.host ?? url,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 12, color: p.text),
                   ),
-              ],
-            ),
-          ],
+                  onPressed: () => MessageView._openSourceUrl(url),
+                ),
+            ],
+          ),
         ],
-      ),
+      ],
     );
   }
 }

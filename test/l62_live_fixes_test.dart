@@ -356,10 +356,10 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Medium'), findsOneWidget);
       expect(find.text('По умолчанию'), findsNothing);
-      expect(find.byIcon(Icons.arrow_upward_rounded), findsOneWidget);
+      expect(find.byIcon(Icons.send_rounded), findsOneWidget);
       expect(find.byIcon(Icons.rocket_launch_rounded), findsNothing);
       final sendRect =
-          tester.getRect(find.byIcon(Icons.arrow_upward_rounded));
+          tester.getRect(find.byIcon(Icons.send_rounded));
       expect(sendRect.right, lessThanOrEqualTo(320));
       expect(sendRect.left, greaterThan(0));
       expect(tester.takeException(), isNull);

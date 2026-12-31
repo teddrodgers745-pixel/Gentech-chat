@@ -120,9 +120,18 @@ class HistoryDb {
       path,
       version: schemaVersion,
       onConfigure: (db) async {
-        await db.execute('PRAGMA foreign_keys = ON');
-        await db.execute('PRAGMA journal_mode = DELETE');
-        await db.execute('PRAGMA synchronous = FULL');
+        // L68: PRAGMA — только rawQuery. journal_mode = DELETE
+        // возвращает строку результата, а Android SQLite
+        // (execSQL за sqflite execute) отклоняет запросы со
+        // строками: «Queries can be performed using
+        // SQLiteDatabase query or rawQuery methods only» — база
+        // на телефоне не открывалась вовсе (живой тест
+        // 2026-12-31, баннеры истории и журнала). Остальные
+        // PRAGMA строк не возвращают, но идут тем же путём,
+        // чтобы правило было одно и проверялось тестом.
+        await db.rawQuery('PRAGMA foreign_keys = ON');
+        await db.rawQuery('PRAGMA journal_mode = DELETE');
+        await db.rawQuery('PRAGMA synchronous = FULL');
       },
       onCreate: (db, version) => _createSchema(db),
       onOpen: (db) => _createSchema(db),

@@ -30,6 +30,13 @@ Runs in CI after `flutter create`. Performs:
      the Keystore and scrubs the plain copy at startup, before any
      backup of the updated app can include it. Connections must be
      made again after a restore;
+  9. launcher icon + splash: the GenTech «G» mark (copper arc
+     on warm graphite, same geometry as lib/widgets/
+     gentech_logo.dart) replaces the template icon -- adaptive
+     icon XML + vector foreground, legacy mipmap PNGs rendered
+     by pure-Python rasterizer below, launch_background
+     layer-list and splash icon point at the same mark, so no
+     green Android / Flutter template icon ships;
   8. native ABIs limited to arm64-v8a + armeabi-v7a (Tedd's final
      decision 2026-12-24: keep 32-bit devices, drop x86_64
      emulators/Chromebooks; universal APK with OCR was 175.8 MB).
@@ -51,8 +58,11 @@ the ABIs it fails the build instead of silently shipping a
 universal APK.
 """
 
+import math
 import re
+import struct
 import sys
+import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -85,9 +95,9 @@ STYLES_TEMPLATE = """<?xml version="1.0" encoding="utf-8"?>
 <!-- Patched by tools/android_patch.py: warm charcoal splash background. -->
 <resources>
     <style name="LaunchTheme" parent="@android:style/{launch_parent}">
-        <item name="android:windowBackground">{bg}</item>
+        <item name="android:windowBackground">@drawable/launch_background</item>
         <item name="android:windowSplashScreenBackground">{bg}</item>
-        <item name="android:windowSplashScreenAnimatedIcon">@mipmap/ic_launcher</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/gentech_splash_icon</item>
         <item name="android:forceDarkAllowed">false</item>
         <item name="android:windowFullscreen">false</item>
         <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
@@ -249,6 +259,224 @@ def patch_application_id(root=None) -> None:
         f"android_patch: applicationId pinned and verified: "
         f"{APPLICATION_ID} ({path.name}, {len(values)} assignment(s))"
     )
+
+
+
+# L68: GenTech launcher icon + splash. One geometry everywhere:
+# copper «G» (arc with a right-side gap + crossbar) on warm
+# graphite -- the same mark as lib/widgets/gentech_logo.dart on
+# the home screen. Rendered here because android/ is generated
+# in CI and no binary assets live in the repo.
+LOGO_BG = (0x1B, 0x1A, 0x19)       # warm charcoal (SPLASH_BG)
+LOGO_TILE = (0x24, 0x23, 0x21)     # graphite tile
+LOGO_COPPER = (0xD9, 0x9A, 0x6C)   # copper accent
+
+LOGO_FOREGROUND_XML = """<?xml version="1.0" encoding="utf-8"?>
+<!-- Patched by tools/android_patch.py (L68): GenTech G mark. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:pathData="M78,37.8 A29,29 0 1,0 78,70.2"
+        android:strokeWidth="9.2"
+        android:strokeColor="#D99A6C"
+        android:strokeLineCap="round"/>
+    <path
+        android:pathData="M54,54 L84.2,54"
+        android:strokeWidth="9.2"
+        android:strokeColor="#D99A6C"
+        android:strokeLineCap="round"/>
+</vector>
+"""
+
+ADAPTIVE_ICON_XML = """<?xml version="1.0" encoding="utf-8"?>
+<!-- Patched by tools/android_patch.py (L68): GenTech icon. -->
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/gentech_icon_bg"/>
+    <foreground android:drawable="@drawable/gentech_logo_foreground"/>
+</adaptive-icon>
+"""
+
+ICON_COLORS_XML = """<?xml version="1.0" encoding="utf-8"?>
+<!-- Patched by tools/android_patch.py (L68). -->
+<resources>
+    <color name="gentech_icon_bg">#1B1A19</color>
+</resources>
+"""
+
+LAUNCH_BACKGROUND_XML = """<?xml version="1.0" encoding="utf-8"?>
+<!-- Patched by tools/android_patch.py (L68): splash = graphite
+     background + GenTech G mark centered, no template icon. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="@color/gentech_icon_bg"/>
+    <item>
+        <bitmap
+            android:src="@drawable/gentech_logo"
+            android:gravity="center"/>
+    </item>
+</layer-list>
+"""
+
+# Legacy launcher PNG sizes per density bucket.
+MIPMAP_SIZES = {
+    "mipmap-mdpi": 48,
+    "mipmap-hdpi": 72,
+    "mipmap-xhdpi": 96,
+    "mipmap-xxhdpi": 144,
+    "mipmap-xxxhdpi": 192,
+}
+
+
+def _logo_pixel(x, y, size, tile):
+    """RGBA at (x, y): graphite tile (rounded) + copper G.
+
+    Analytic distance to the arc (gap on the right between
+    -34 and +34 degrees) and to the crossbar segment, with a
+    1px smooth edge. tile=False renders the mark alone on
+    transparency (splash bitmap)."""
+    u = (x + 0.5) / size
+    v = (y + 0.5) / size
+    # Background / tile with rounded corners.
+    if tile:
+        r = 0.24
+        dx = max(abs(u - 0.5) - (0.5 - r), 0.0)
+        dy = max(abs(v - 0.5) - (0.5 - r), 0.0)
+        corner = math.hypot(dx, dy) - r
+        alpha = min(max(0.5 - corner * size, 0.0), 1.0)
+        if alpha <= 0:
+            return (0, 0, 0, 0)
+        base = LOGO_TILE
+        base_a = alpha
+    else:
+        base = (0, 0, 0)
+        base_a = 0.0
+    # G mark geometry (fractions of size, as in gentech_logo.dart).
+    cx = cy = 0.5
+    radius = 0.27
+    half_stroke = 0.085 / 2
+    px, py = u - cx, v - cy
+    dist_center = math.hypot(px, py)
+    angle = math.degrees(math.atan2(-py, px))  # 0 = right, CCW
+    if abs(angle) >= 34:
+        d_arc = abs(dist_center - radius)
+    else:
+        # Inside the gap: distance to the nearer arc endpoint.
+        ex = radius * math.cos(math.radians(34))
+        ey = radius * math.sin(math.radians(34))
+        d_arc = min(
+            math.hypot(px - ex, py + ey),
+            math.hypot(px - ex, py - ey),
+        )
+    # Crossbar segment from center to x = cx + radius * 1.04.
+    bar_x1 = radius * 1.04
+    t = min(max(px, 0.0), bar_x1)
+    d_bar = math.hypot(px - t, py)
+    d = min(d_arc, d_bar) - half_stroke
+    cover = min(max(0.5 - d * size, 0.0), 1.0)
+    if cover <= 0:
+        return (*base, round(base_a * 255))
+    out_a = cover + base_a * (1 - cover)
+    rgb = tuple(
+        round((LOGO_COPPER[i] * cover + base[i] * base_a * (1 - cover))
+              / out_a)
+        for i in range(3)
+    )
+    return (*rgb, round(out_a * 255))
+
+
+def _write_png(path, size, tile):
+    raw = bytearray()
+    for y in range(size):
+        raw.append(0)  # filter: none
+        for x in range(size):
+            raw.extend(_logo_pixel(x, y, size, tile))
+
+    def chunk(tag, data):
+        body = tag + data
+        return (struct.pack(">I", len(data)) + body
+                + struct.pack(">I", zlib.crc32(body) & 0xFFFFFFFF))
+
+    png = (b"\x89PNG\r\n\x1a\n"
+           + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size,
+                                        8, 6, 0, 0, 0))
+           + chunk(b"IDAT", zlib.compress(bytes(raw), 9))
+           + chunk(b"IEND", b""))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(png)
+
+
+def patch_launcher_icon(root=None) -> None:
+    """Replace the template launcher icon and splash with the
+    GenTech G mark. Raises on any problem: silently shipping
+    the green Android / Flutter template icon is the failure
+    this prevents (Tedd, 2026-12-31). applicationId and signing
+    are untouched, so in-place updates keep working."""
+    base = ROOT if root is None else Path(root)
+    res = base / "android" / "app" / "src" / "main" / "res"
+    if not res.is_dir():
+        raise FileNotFoundError(
+            f"android_patch: {res} not found, cannot install "
+            "the GenTech launcher icon"
+        )
+    # Adaptive icon (API 26+) + vector foreground + bg color.
+    anydpi = res / "mipmap-anydpi-v26"
+    anydpi.mkdir(parents=True, exist_ok=True)
+    (anydpi / "ic_launcher.xml").write_text(
+        ADAPTIVE_ICON_XML, encoding="utf-8")
+    (anydpi / "ic_launcher_round.xml").write_text(
+        ADAPTIVE_ICON_XML, encoding="utf-8")
+    drawable = res / "drawable"
+    drawable.mkdir(parents=True, exist_ok=True)
+    (drawable / "gentech_logo_foreground.xml").write_text(
+        LOGO_FOREGROUND_XML, encoding="utf-8")
+    (drawable / "gentech_splash_icon.xml").write_text(
+        LOGO_FOREGROUND_XML, encoding="utf-8")
+    (drawable / "launch_background.xml").write_text(
+        LAUNCH_BACKGROUND_XML, encoding="utf-8")
+    # Splash bitmap (mark on transparency) for launch_background.
+    _write_png(drawable / "gentech_logo.png", 384, tile=False)
+    values = res / "values"
+    values.mkdir(parents=True, exist_ok=True)
+    (values / "gentech_icon_colors.xml").write_text(
+        ICON_COLORS_XML, encoding="utf-8")
+    # Legacy PNG icons for pre-adaptive launchers: overwrite
+    # every generated density so no template icon survives.
+    for bucket, size in MIPMAP_SIZES.items():
+        _write_png(res / bucket / "ic_launcher.png", size, tile=True)
+        _write_png(res / bucket / "ic_launcher_round.png", size,
+                   tile=True)
+    # Manifest: icon + roundIcon point at our mipmap (the
+    # template already sets android:icon; pin both).
+    manifest = (base / "android" / "app" / "src" / "main"
+                / "AndroidManifest.xml")
+    if not manifest.exists():
+        raise FileNotFoundError(
+            f"android_patch: {manifest} not found, cannot pin "
+            "the launcher icon"
+        )
+    text = manifest.read_text(encoding="utf-8")
+    text = re.sub(r'\s+android:roundIcon="[^"]*"', "", text)
+    if 'android:icon="' in text:
+        text = re.sub(
+            r'android:icon="[^"]*"',
+            'android:icon="@mipmap/ic_launcher" '
+            'android:roundIcon="@mipmap/ic_launcher_round"',
+            text, count=1)
+    else:
+        match = re.search(r"<application\b", text)
+        if not match:
+            raise ValueError(
+                "android_patch: <application> not found in "
+                "manifest, cannot pin the launcher icon")
+        text = (text[:match.end()]
+                + ' android:icon="@mipmap/ic_launcher"'
+                  ' android:roundIcon="@mipmap/ic_launcher_round"'
+                + text[match.end():])
+    manifest.write_text(text, encoding="utf-8")
+    print("android_patch: GenTech launcher icon + splash installed "
+          "(adaptive + legacy PNG + launch_background)")
 
 
 def patch_styles() -> None:
@@ -660,6 +888,7 @@ def main() -> None:
     patch_manifest()  # not cosmetic: L42 generation foreground service
     patch_backup_rules()  # not cosmetic: L49-A secrets stay off backups
     patch_apk_verification()  # not cosmetic: L49 APK id/version/signer
+    patch_launcher_icon()  # not cosmetic: L68 no template icon/splash
     try:
         patch_styles()
     except Exception as exc:  # cosmetics never fail the build

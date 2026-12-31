@@ -413,7 +413,7 @@ void main() {
     expect(decoration.color, const Color(0xFF4A3220),
         reason: 'включённый поиск — тёплая медь/графит');
 
-    final send = tester.getRect(find.byIcon(Icons.arrow_upward_rounded));
+    final send = tester.getRect(find.byIcon(Icons.send_rounded));
     final search = tester.getRect(searchCapsule);
     final reasoning = tester.getRect(
       find.byKey(const ValueKey<String>('composer_reasoning_capsule')),

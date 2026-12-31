@@ -420,7 +420,7 @@ void main() {
           Future<void>.delayed(const Duration(milliseconds: 10)));
       await tester.pump(const Duration(milliseconds: 100));
       dropdownShown =
-          find.byType(DropdownButtonFormField<String>).evaluate().isNotEmpty;
+          find.byKey(const ValueKey<String>('connection_model_pick')).evaluate().isNotEmpty;
     }
     expect(
       dropdownShown,

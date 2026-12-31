@@ -82,7 +82,7 @@ Future<void> _pump(
     reasoning: tester.getRect(find.byKey(_reasoningKey)),
     search: tester.getRect(find.byKey(_searchKey)),
     attach: tester.getRect(find.byIcon(Icons.attach_file)),
-    send: tester.getRect(find.byIcon(Icons.arrow_upward_rounded)),
+    send: tester.getRect(find.byIcon(Icons.send_rounded)),
   );
 }
 

@@ -420,7 +420,7 @@ Future<void> _pumpUntilModels(
     await tester.runAsync(
         () => Future<void>.delayed(const Duration(milliseconds: 10)));
     await tester.pump(const Duration(milliseconds: 100));
-    shown = find.byType(DropdownButtonFormField<String>).evaluate().isNotEmpty;
+    shown = find.byKey(const ValueKey<String>('connection_model_pick')).evaluate().isNotEmpty;
   }
   expect(shown, isTrue,
       reason: 'список моделей не появился за 60 шагов; fakeHttp: '
@@ -484,7 +484,11 @@ void main() {
 
     // Dropdown доступен: поле в дереве и носит семантическое имя
     // (модель ещё не выбрана — объявляется «Выберите модель»).
-    expect(find.byType(DropdownButtonFormField<String>), findsOneWidget);
+    // L68: пустой dropdown убран — компактная строка выбора.
+    expect(find.byType(DropdownButtonFormField<String>), findsNothing);
+    expect(find.byKey(const ValueKey<String>('connection_model_pick')),
+        findsOneWidget);
+    expect(find.text('Не выбрана'), findsOneWidget);
     expect(
       find.byWidgetPredicate(
           (w) => w is Semantics && w.properties.label == 'Выберите модель'),
@@ -511,7 +515,7 @@ void main() {
         _modelsBody(const <String>['m-a', 'm-b']));
 
     // Выбираем вторую модель из списка.
-    await tester.tap(find.byType(DropdownButtonFormField<String>));
+    await tester.tap(find.byKey(const ValueKey<String>('connection_model_pick')));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
     await tester.tap(find.text('m-b').last);
@@ -534,11 +538,9 @@ void main() {
     await _pumpUntilModels(tester, overrides.client,
         _modelsBody(const <String>['m-a', 'm-b']));
 
-    final field = tester.widget<DropdownButtonFormField<String>>(
-      find.byType(DropdownButtonFormField<String>),
-    );
-    expect(field.initialValue, 'm-b',
-        reason: 'после переоткрытия панели модель остаётся выбранной');
+    expect(find.text('M B'), findsOneWidget,
+        reason: 'после переоткрытия панели модель остаётся выбранной '
+            'и показана человеческим именем');
     await _disposePanel(tester);
   });
 
@@ -595,7 +597,8 @@ void main() {
         reason:
             'нажатие кнопки выполнило реальный сетевой запрос — удаление '
             'подписи «обновлено» не отключило кнопку/таймер обновления');
-    expect(find.byType(DropdownButtonFormField<String>), findsOneWidget,
+    expect(find.byKey(const ValueKey<String>('connection_model_pick')),
+        findsOneWidget,
         reason: 'прежний список моделей не исчез при ошибке');
     await _disposePanel(tester);
   });

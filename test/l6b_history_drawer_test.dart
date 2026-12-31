@@ -142,7 +142,7 @@ void main() {
   });
 
   testWidgets(
-      'L6b-T-HIGHLIGHT: «Новый чат» медная кнопка, «Галерея» тихая внизу',
+      'L6b-T-HIGHLIGHT + L68: «Новый чат» медная кнопка, «Галерея» плитка наверху',
       (tester) async {
     await tester.pumpWidget(
       MaterialApp(
@@ -151,8 +151,8 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    // Одна выделенная плитка-действие — медная кнопка нового чата.
-    expect(find.byType(HistoryActionTile), findsOneWidget);
+    // L68: две плитки-действия наверху — новый чат и галерея.
+    expect(find.byType(HistoryActionTile), findsNWidgets(2));
     final Container box =
         tester.widget<Container>(find.byKey(const Key('history_action_new')));
     final d = box.decoration! as BoxDecoration;
@@ -160,15 +160,8 @@ void main() {
     // Заливка сплошная (медь), а не прозрачный акцент.
     expect(d.color!.toARGB32() >> 24, 255);
 
-    // Галерея — тихая строка внизу, не плитка.
+    // Галерея — плитка рядом с «Новым чатом» (L68).
     expect(find.byKey(const Key('history_action_gallery')), findsOneWidget);
-    expect(
-      find.descendant(
-        of: find.byKey(const Key('history_action_gallery')),
-        matching: find.byType(HistoryActionTile),
-      ),
-      findsNothing,
-    );
     expect(find.text('GenTech'), findsOneWidget);
 
     // Обычные строки чатов выделенным стилем не пользуются.

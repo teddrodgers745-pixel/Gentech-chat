@@ -84,6 +84,7 @@ import '../features/chat/continuation_context.dart';
 import '../features/composer/chat_tools.dart';
 import '../features/onboarding/onboarding_state.dart';
 import '../widgets/attachment_strip.dart';
+import '../widgets/gentech_logo.dart';
 import '../widgets/home_actions.dart';
 import '../widgets/message_view.dart';
 import '../widgets/model_header_pill.dart';
@@ -3163,7 +3164,13 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
       ),
     ));
     if (chat.title == 'Новый чат') {
-      chat.title = shown.length > 40 ? '${shown.substring(0, 40)}…' : shown;
+      // L68: чат документа называется по теме, а не «Сделай
+      // пдф про…»; обычный чат — как раньше, по запросу.
+      final docTitle =
+          isDocumentTool ? documentChatTitleFromRequest(txt) : '';
+      final titleText = docTitle.isNotEmpty ? docTitle : shown;
+      chat.title =
+          titleText.length > 40 ? '${titleText.substring(0, 40)}…' : titleText;
     }
     // L41: очищаем ввод/вложения/инструмент только видимого чата;
     // если пользователь уже в другом чате, чистится черновик
@@ -6611,7 +6618,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                             child: TextButton.icon(
                               onPressed: _regenerate,
                               icon: const Icon(Icons.refresh_rounded, size: 18),
-                              label: const Text('Повторить запрос'),
+                              label: const Text('Повторить запрос · платно'),
                             ),
                           ),
                         ],
@@ -6743,7 +6750,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         mainAxisSize: MainAxisSize.min,
         children: [
           const SizedBox(height: 24),
-          Icon(Icons.speed, size: 40, color: p.accent),
+          const GenTechLogo(size: 64),
           const SizedBox(height: 16),
           Text(
             'GenTech Chat',

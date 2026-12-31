@@ -7,8 +7,10 @@ import 'package:flutter/material.dart';
 import '../app_state.dart';
 import '../core/auth/polza_auth_service.dart';
 import '../core/auth/routerai_auth_service.dart';
+import '../core/catalog/model_catalog_browse.dart';
 import '../core/catalog/provider_catalog_service.dart';
 import '../core/models/model_identity.dart';
+import '../theme.dart';
 
 /// Панель моделей внутри карточки подключения.
 class ConnectionModelsPanel extends StatefulWidget {
@@ -40,7 +42,10 @@ class _ConnectionModelsPanelState extends State<ConnectionModelsPanel> {
   bool _loading = false;
   String? _error;
   String? _selectionError;
-  List<String> _models = const <String>[];
+  /// L68: id -> человеческое имя из каталога (humanModelName).
+  /// Сырой id вида mistralai/mistral-5-flash в карточке больше
+  /// не показывается главным текстом.
+  Map<String, String> _models = const <String, String>{};
   Timer? _autoRefreshTimer;
 
   /// Ответ запроса с предыдущими параметрами подключения не должен
@@ -72,7 +77,7 @@ class _ConnectionModelsPanelState extends State<ConnectionModelsPanel> {
     _loading = false;
     _error = null;
     _selectionError = null;
-    _models = const <String>[];
+    _models = const <String, String>{};
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) unawaited(_loadModels());
@@ -146,17 +151,17 @@ class _ConnectionModelsPanelState extends State<ConnectionModelsPanel> {
       );
       if (!mounted || version != _requestVersion) return;
 
-      final ids = <String>{
+      final byId = <String, String>{
         for (final entry in result.entries)
-          if (entry.id.trim().isNotEmpty) entry.id.trim(),
-      }.toList()
-        ..sort();
+          if (entry.id.trim().isNotEmpty)
+            entry.id.trim(): humanModelName(entry),
+      };
 
       setState(() {
         _loading = false;
-        if (ids.isNotEmpty) _models = ids;
+        if (byId.isNotEmpty) _models = byId;
         _error = result.error;
-        if (ids.isEmpty && _error == null) {
+        if (byId.isEmpty && _error == null) {
           _error = 'Сервер не вернул ни одной модели.';
         }
       });
@@ -251,6 +256,72 @@ class _ConnectionModelsPanelState extends State<ConnectionModelsPanel> {
     if (mounted) setState(() {});
   }
 
+  /// L68: выбор модели шторкой: человеческое имя главным,
+  /// точный id мелкой подписью (дубли имён различимы, выбор
+  /// сохраняется по id как раньше).
+  Future<void> _pickModelSheet(
+      BuildContext context, Palette p, String? current) async {
+    final ids = _models.keys.toList()
+      ..sort((a, b) => _models[a]!
+          .toLowerCase()
+          .compareTo(_models[b]!.toLowerCase()));
+    final picked = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: p.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 16, 20, 8),
+              child: Text(
+                'Модель подключения',
+                style: TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w700,
+                  color: p.text,
+                ),
+              ),
+            ),
+            Flexible(
+              child: ListView.builder(
+                shrinkWrap: true,
+                itemCount: ids.length,
+                itemBuilder: (_, i) {
+                  final id = ids[i];
+                  return ListTile(
+                    dense: true,
+                    title: Text(
+                      _models[id]!,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(color: p.text),
+                    ),
+                    subtitle: Text(
+                      id,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 11.5, color: p.muted),
+                    ),
+                    trailing: id == current
+                        ? Icon(Icons.check_rounded, color: p.accent)
+                        : null,
+                    onTap: () => Navigator.pop(ctx, id),
+                  );
+                },
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (picked != null && mounted) await _pickModel(picked);
+  }
+
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
@@ -261,7 +332,7 @@ class _ConnectionModelsPanelState extends State<ConnectionModelsPanel> {
         final matchesConnection = _matchesEffectiveConnection(config);
         final current = config.model.trim();
         final dropdownValue =
-            matchesConnection && _models.contains(current) ? current : null;
+            matchesConnection && _models.containsKey(current) ? current : null;
         return Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -305,37 +376,59 @@ class _ConnectionModelsPanelState extends State<ConnectionModelsPanel> {
                 ),
               ),
             if (_models.isNotEmpty) ...[
-              const SizedBox(height: 4),
-              // L10-model-panel-cleanup: видимая подпись «Выберите модель»
-              // убрана — семантическое имя dropdown сохранено: пока модель
-              // не выбрана, screen reader объявляет «Выберите модель»;
-              // после выбора — идентификатор выбранной модели.
-              // L10-heal1 (анализатор dead_null_aware_expression): в ветке
-              // «модель выбрана» dropdownValue гарантированно не null —
-              // резервный `?? ''` удалён.
+              const SizedBox(height: 8),
+              // L68 (Tedd): пустой выпадающий список убран.
+              // Компактная строка: «Модель» + человеческое имя
+              // текущей (или честное «не выбрана»), выбор —
+              // шторкой со списком человеческих имён.
               Semantics(
                 label: dropdownValue == null
                     ? 'Выберите модель'
-                    : 'Модель: $dropdownValue',
-                child: DropdownButtonFormField<String>(
-                  key: ValueKey<String?>(dropdownValue),
-                  initialValue: dropdownValue,
-                  isExpanded: true,
-                  decoration: const InputDecoration(),
-                  items: [
-                    for (final m in _models)
-                      DropdownMenuItem<String>(
-                        value: m,
-                        child: Text(
-                          m,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
+                    : 'Модель: ${_models[dropdownValue]}',
+                child: InkWell(
+                  key: const ValueKey<String>('connection_model_pick'),
+                  borderRadius: BorderRadius.circular(12),
+                  onTap: () => _pickModelSheet(context, p, dropdownValue),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 12, vertical: 10),
+                    decoration: BoxDecoration(
+                      color: p.bg.withValues(alpha: 0.55),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: p.border),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(Icons.smart_toy_outlined,
+                            size: 18, color: p.accent),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text('Модель',
+                                  style: TextStyle(
+                                      fontSize: 11.5, color: p.muted)),
+                              Text(
+                                dropdownValue == null
+                                    ? 'Не выбрана'
+                                    : _models[dropdownValue]!,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: p.text,
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
-                      ),
-                  ],
-                  onChanged: (v) {
-                    if (v != null) _pickModel(v);
-                  },
+                        Icon(Icons.expand_more_rounded,
+                            size: 20, color: p.muted),
+                      ],
+                    ),
+                  ),
                 ),
               ),
             ],

@@ -444,11 +444,6 @@ class HistoryDrawer extends StatelessWidget {
                             color: p.text,
                           ),
                         ),
-                        const SizedBox(height: 2),
-                        Text(
-                          'чат-бот · Polza + RouterAI',
-                          style: TextStyle(fontSize: 13, color: p.muted),
-                        ),
                       ],
                     ),
                   ),
@@ -472,6 +467,27 @@ class HistoryDrawer extends StatelessWidget {
                     onOpened();
                   },
                 ),
+                // L68 (Tedd): галерея наверх, рядом с «Новым чатом»,
+                // а не тихой строкой внизу меню.
+                HistoryActionTile(
+                  containerKey: const Key('history_action_gallery'),
+                  icon: Icons.photo_library_outlined,
+                  title: 'Галерея',
+                  subtitle: 'Сгенерированные изображения и видео',
+                  accent: p.accent,
+                  muted: p.muted,
+                  enabled: enabled,
+                  onTap: () {
+                    final nav = Navigator.of(context);
+                    nav.pop();
+                    nav.push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => const ArtifactsGalleryScreen(),
+                      ),
+                    );
+                  },
+                ),
+                const SizedBox(height: 6),
                 Expanded(
                   child: store.chats.isEmpty
                       ? Center(
@@ -505,34 +521,6 @@ class HistoryDrawer extends StatelessWidget {
                           onDelete: (c) => store.delete(c),
                         ),
                 ),
-                Divider(height: 1, color: p.divider),
-                ListTile(
-                  key: const Key('history_action_gallery'),
-                  contentPadding: const EdgeInsets.only(left: 24, right: 16),
-                  leading: Icon(
-                    Icons.photo_library_outlined,
-                    color: p.muted,
-                    size: 24,
-                  ),
-                  title: Text(
-                    'Галерея',
-                    style: TextStyle(color: p.text),
-                  ),
-                  subtitle: Text(
-                    'Сгенерированные изображения и видео',
-                    style: TextStyle(color: p.muted, fontSize: 12),
-                  ),
-                  onTap: () {
-                    final nav = Navigator.of(context);
-                    nav.pop();
-                    nav.push(
-                      MaterialPageRoute<void>(
-                        builder: (_) => const ArtifactsGalleryScreen(),
-                      ),
-                    );
-                  },
-                ),
-                const SizedBox(height: 8),
               ],
             );
           },

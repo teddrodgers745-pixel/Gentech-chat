@@ -209,10 +209,10 @@ class _RouterAiAuthSectionState extends State<RouterAiAuthSection> {
             children: [
               Container(
                 key: const ValueKey<String>('routerai_auth_card'),
-                padding: const EdgeInsets.all(16),
+                padding: const EdgeInsets.all(14),
                 decoration: BoxDecoration(
                   color: p.surface,
-                  borderRadius: BorderRadius.circular(20),
+                  borderRadius: BorderRadius.circular(16),
                   border: Border.all(
                     color: connected ? p.accent.withValues(alpha: 0.55) : p.border,
                     width: authed ? 1.4 : 1.0,
@@ -279,7 +279,7 @@ class _RouterAiAuthSectionState extends State<RouterAiAuthSection> {
   /// Информационный бокс «метка + значение» для баланса и лимита.
   Widget _infoBox(Palette p, String label, String value) {
     return Container(
-      padding: const EdgeInsets.all(12),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
       decoration: BoxDecoration(
         color: p.bg.withValues(alpha: 0.55),
         borderRadius: BorderRadius.circular(14),
@@ -366,16 +366,6 @@ class _RouterAiAuthSectionState extends State<RouterAiAuthSection> {
             Expanded(child: _infoBox(p, 'Лимит', _signInValue)),
           ],
         ),
-        const SizedBox(height: 10),
-        Text(
-          'После входа здесь появится панель загрузки моделей каталога '
-          'RouterAI.',
-          softWrap: true,
-          style: TextStyle(
-            fontSize: 12,
-            color: p.muted,
-            height: 1.3,
-          ),
         ),
         if (err != null && err.isNotEmpty) ...[
           const SizedBox(height: 12),
@@ -438,7 +428,7 @@ class _RouterAiAuthSectionState extends State<RouterAiAuthSection> {
               ),
               style: FilledButton.styleFrom(
                 backgroundColor: p.accent,
-                foregroundColor: Colors.white,
+                foregroundColor: const Color(0xFF25180F),
                 padding: const EdgeInsets.symmetric(vertical: 13),
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(14),
@@ -574,16 +564,6 @@ class _RouterAiAuthSectionState extends State<RouterAiAuthSection> {
             Expanded(child: _infoBox(p, 'Лимит', limitText)),
           ],
         ),
-        const SizedBox(height: 8),
-        Text(
-          'Баланс и лимит запрашиваются по ключу подключения и не '
-          'сохраняются между запусками.',
-          softWrap: true,
-          style: TextStyle(
-            fontSize: 11.5,
-            color: p.muted,
-            height: 1.3,
-          ),
         ),
         const SizedBox(height: 12),
         Wrap(

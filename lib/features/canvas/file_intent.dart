@@ -422,3 +422,58 @@ String fileIntentInstructionNote(
       'Не пиши ссылок на скачивание, не изображай вложенный файл '
       'и не упоминай base64.$topicNote';
 }
+
+/// L68: название чата для документа — из темы, а не из запроса
+/// «Сделай пдф про…» (внешний макет, принят Tedd). «Сделай пдф
+/// про криспр» -> «Криспр», «Презентация про историю Рима» ->
+/// «История Рима». Тему выделить не удалось — пустая строка,
+/// вызывающий оставляет прежнее название; существующие чаты
+/// задним числом не переименовываются.
+String documentChatTitleFromRequest(String request) {
+  var text = request.trim().replaceAll(RegExp(r'\s+'), ' ');
+  if (text.isEmpty) return '';
+  text = text.replaceAll(RegExp(r'[.!?]+$'), '').trim();
+  final lower = _normalize(text);
+  // «… про/о/об/на тему/по теме X» — тема после предлога.
+  final topicMatch = RegExp(
+    r'(?:^|\s)(?:на тему|по теме|про|об|о)\s+(.+)$',
+  ).firstMatch(lower);
+  String topic;
+  if (topicMatch != null) {
+    topic = text.substring(topicMatch.start + topicMatch.group(0)!.length -
+        topicMatch.group(1)!.length);
+  } else {
+    // Без предлога: срезаем глагол создания и слова формата/типа
+    // в начале, остаток — тема («Сделай документ История Рима»).
+    topic = text.replaceFirst(
+      RegExp(
+        r'^(сдела[а-я]*|созда[а-я]*|подготов[а-я]*|напиш[а-я]*|'
+        r'собер[а-я]*|состав[а-я]*|сгенерир[а-я]*|make|create|'
+        r'prepare|write)\s+',
+        caseSensitive: false,
+      ),
+      '',
+    );
+    topic = topic.replaceFirst(
+      RegExp(
+        r'^(pdf|пдф|docx|word|ворд[а-я]*|xlsx|excel|эксел[а-я]*|'
+        r'pptx|csv|html|хтмл|markdown|маркдаун|txt|документ[а-я]*|'
+        r'файл[а-я]*|презентаци[а-я]*|таблиц[а-я]*|стать[а-я]*|'
+        r'доклад[а-я]*|отч[её]т[а-я]*)\s+',
+        caseSensitive: false,
+      ),
+      '',
+    );
+    if (topic == text) return '';
+  }
+  topic = topic.trim().replaceAll(RegExp(r'^[«"“]|[»"”]$'), '').trim();
+  if (topic.length < 3) return '';
+  // Тема не должна быть самим служебным словом.
+  if (RegExp(r'^(документ|файл|презентация|таблица)$',
+          caseSensitive: false)
+      .hasMatch(topic)) {
+    return '';
+  }
+  topic = topic[0].toUpperCase() + topic.substring(1);
+  return topic.length > 40 ? '${topic.substring(0, 40)}…' : topic;
+}
