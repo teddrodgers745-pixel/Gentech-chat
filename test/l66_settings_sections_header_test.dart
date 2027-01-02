@@ -432,7 +432,7 @@ void main() {
     // скрепка и отправка вторым рядом справа — «Поиск» не «По…».
     expect(reasoning.right, lessThan(search.left));
     expect(search.bottom, lessThanOrEqualTo(send.top));
-    expect(find.text('Поиск'), findsOneWidget);
+    expect(find.text('Встроенный поиск'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }
