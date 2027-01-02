@@ -428,8 +428,11 @@ void main() {
     );
     expect(send.right, lessThanOrEqualTo(320),
         reason: 'отправка внутри поля на 320px');
-    expect(search.right, lessThan(send.left));
+    // Вечер 2026-12-31: на 320 капсулы целиком первым рядом,
+    // скрепка и отправка вторым рядом справа — «Поиск» не «По…».
     expect(reasoning.right, lessThan(search.left));
+    expect(search.bottom, lessThanOrEqualTo(send.top));
+    expect(find.text('Поиск'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }

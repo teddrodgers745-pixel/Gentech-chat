@@ -244,7 +244,10 @@ void main() {
       expect(find.text('Встроенный поиск'), findsOneWidget);
       final r = _rects(tester);
       expect(r.send.right, lessThanOrEqualTo(360));
-      expect(r.attach.left, greaterThan(r.search.right));
+      // Вечер 2026-12-31: длинная подпись целиком первым рядом,
+      // скрепка и отправка вторым рядом справа внутри поля.
+      expect(r.search.bottom, lessThanOrEqualTo(r.attach.top));
+      expect(r.attach.right, lessThan(r.send.left));
       expect(tester.takeException(), isNull);
     });
 

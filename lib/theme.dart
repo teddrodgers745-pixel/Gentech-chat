@@ -41,12 +41,12 @@ class Palette {
   /// без жёлтого/медного оттенка тёплой палитры, как на старом
   /// скриншоте. Тёмная тема — светло-серый, светлая — графит-серый.
   Color get neutralIcon =>
-      isDark ? const Color(0xFFC9CDD2) : const Color(0xFF5A5E63);
+      isDark ? const Color(0xFFC9C9C9) : const Color(0xFF5A5A5A);
 
   /// Плюс композера: белый на тёмной, графит на светлой — тоже
   /// нейтральный, не тёплый кремовый p.text.
   Color get neutralStrong =>
-      isDark ? const Color(0xFFFFFFFF) : const Color(0xFF33373B);
+      isDark ? const Color(0xFFFFFFFF) : const Color(0xFF333333);
 }
 
 /// Чётко тёплая палитра: warm charcoal (#1B1A19) + copper (#D99A6C).
