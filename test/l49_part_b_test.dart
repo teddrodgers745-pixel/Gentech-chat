@@ -677,10 +677,12 @@ void main() {
       );
       await tester.tap(find.text('открыть'));
       await tester.pumpAndSettle();
-      expect(find.text('vendor/model-x'), findsNWidgets(2));
-      expect(find.text('Polza пресет'), findsOneWidget);
-      expect(find.text('RouterAI пресет'), findsOneWidget);
-      await tester.tap(find.text('RouterAI пресет'));
+      // Вечер 2026-12-31: человеческое имя вместо сырого id,
+      // провайдер и пресет в подписи различимы.
+      expect(find.text('Model X'), findsNWidgets(2));
+      expect(find.textContaining('Polza пресет'), findsOneWidget);
+      expect(find.textContaining('RouterAI пресет'), findsOneWidget);
+      await tester.tap(find.textContaining('RouterAI пресет'));
       await tester.pumpAndSettle();
       expect(presets.active?.id, 'p-router',
           reason: 'выбран именно RouterAI-пресет, а не первый '

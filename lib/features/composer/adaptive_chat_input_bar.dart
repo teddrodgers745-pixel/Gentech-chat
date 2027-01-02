@@ -1876,7 +1876,7 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
                           icon: Icon(
                             Icons.attach_file,
                             size: 24,
-                            color: p.muted,
+                            color: p.neutralIcon,
                           ),
                           onPressed: widget.streaming
                               ? null
@@ -2015,7 +2015,7 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
                         icon: Icon(
                           Icons.attach_file,
                           size: 24,
-                          color: p.muted,
+                          color: p.neutralIcon,
                         ),
                         onPressed:
                             widget.streaming ? null : widget.onAttach,
@@ -2234,7 +2234,7 @@ class _AdaptiveChatInputBarState extends State<AdaptiveChatInputBar> {
                           icon: Icon(
                             Icons.attach_file,
                             size: 24,
-                            color: p.muted,
+                            color: p.neutralIcon,
                           ),
                           onPressed: widget.streaming
                               ? null

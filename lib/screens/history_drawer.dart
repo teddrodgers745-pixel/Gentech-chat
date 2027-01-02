@@ -42,12 +42,16 @@ Future<bool> confirmDeleteChat(BuildContext context, String title) async {
   return ok ?? false;
 }
 
-/// Плитка-действие истории («Новый чат», «Галерея»): выделенный стиль
-/// (заливка + рамка в цвет акцента), визуально отличающийся от
-/// обычных строк чатов (L6b-T-HIGHLIGHT).
+/// Карточка-действие истории («Новый чат», «Галерея»).
+///
+/// Вечер 2026-12-31 (Tedd): две большие медные плиты при смене темы
+/// выглядели плохо. Теперь это две компактные карточки в одном ряду:
+/// «Новый чат» — медная, «Галерея» — нейтральная поверхность темы с
+/// рамкой и обычным цветом текста; обе хорошо читаются в тёмной и
+/// светлой теме, размер одинаковый.
 class HistoryActionTile extends StatelessWidget {
-  /// Ключ ставится на внутренний контейнер с выделением — по нему
-  /// тест читает декорацию.
+  /// Ключ ставится на внутренний контейнер — по нему тест читает
+  /// декорацию и размер.
   final Key containerKey;
   final IconData icon;
   final String title;
@@ -57,8 +61,14 @@ class HistoryActionTile extends StatelessWidget {
   final Color accent;
   final Color muted;
 
-  /// Медная заливка главной кнопки («Новый чат», вариант 1 макета).
+  /// Медная заливка главной карточки («Новый чат»).
   final bool filled;
+
+  /// Фон/текст/рамка нейтральной карточки («Галерея») из палитры
+  /// темы; без них — прозрачный акцент, как раньше.
+  final Color? background;
+  final Color? foreground;
+  final Color? borderColor;
 
   const HistoryActionTile({
     required this.containerKey,
@@ -70,42 +80,60 @@ class HistoryActionTile extends StatelessWidget {
     this.subtitle,
     this.enabled = true,
     this.filled = false,
+    this.background,
+    this.foreground,
+    this.borderColor,
   });
 
   @override
   Widget build(BuildContext context) {
     // Тёмный текст на меди: белый на #D99A6C даёт контраст 2.39:1,
     // графитовый — 7.27:1 (аудит Astra).
-    final fg = filled ? const Color(0xFF25180F) : accent;
+    final fg = filled
+        ? const Color(0xFF25180F)
+        : (foreground ?? accent);
+    final bg = filled
+        ? accent
+        : (background ?? accent.withOpacity(0.08));
     return Container(
       key: containerKey,
-      margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 3),
+      height: 68,
       decoration: BoxDecoration(
-        color: filled ? accent : accent.withOpacity(0.08),
-        borderRadius: BorderRadius.circular(14),
+        color: bg,
+        borderRadius: BorderRadius.circular(16),
         border: filled
             ? null
-            : Border.all(color: accent.withOpacity(0.35)),
+            : Border.all(
+                color: borderColor ?? accent.withOpacity(0.35)),
       ),
-      child: ListTile(
-        // Иконка того же размера, что у чатов в списке (typeIcon: 24),
-        // и на той же оси: контейнер сдвинут margin-ом на 8, поэтому
-        // левый отступ уменьшен так, чтобы иконка стояла на оси
-        // иконок чатов (margin 16 + отступ 7 + рамка 1 = 24).
-        contentPadding: const EdgeInsets.only(left: 7, right: 16),
-        leading: Icon(icon, color: fg, size: 24),
-        title: Text(
-          title,
-          style: TextStyle(fontWeight: FontWeight.w700, color: fg),
-        ),
-        subtitle: subtitle == null
-            ? null
-            : Text(
-                subtitle!,
-                style: TextStyle(color: muted, fontSize: 12),
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(16),
+          onTap: enabled ? onTap : null,
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(icon, color: filled ? fg : accent, size: 24),
+              const SizedBox(height: 6),
+              Text(
+                title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w700,
+                  color: fg,
+                ),
               ),
-        enabled: enabled,
-        onTap: onTap,
+              if (subtitle != null)
+                Text(
+                  subtitle!,
+                  style: TextStyle(color: muted, fontSize: 12),
+                ),
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -382,7 +410,7 @@ class HistoryChatList extends StatelessWidget {
   }
 }
 
-class HistoryDrawer extends StatelessWidget {
+class HistoryDrawer extends StatefulWidget {
   /// L41: история доступна всегда, в том числе во время
   /// генерации в другом чате.
   final bool enabled;
@@ -414,7 +442,25 @@ class HistoryDrawer extends StatelessWidget {
   });
 
   @override
+  State<HistoryDrawer> createState() => _HistoryDrawerState();
+}
+
+class _HistoryDrawerState extends State<HistoryDrawer> {
+  final TextEditingController _search = TextEditingController();
+
+  @override
+  void dispose() {
+    _search.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final enabled = widget.enabled;
+    final onNewChat = widget.onNewChat;
+    final onChatOpening = widget.onChatOpening;
+    final onOpened = widget.onOpened;
+    final generatingChatIds = widget.generatingChatIds;
     final p0 = settings.palette;
     return Drawer(
       backgroundColor: p0.bg,
@@ -448,56 +494,129 @@ class HistoryDrawer extends StatelessWidget {
                     ),
                   ),
                 ),
-                HistoryActionTile(
-                  containerKey: const Key('history_action_new'),
-                  icon: Icons.add,
-                  title: 'Новый чат',
-                  accent: p.accent,
-                  muted: p.muted,
-                  filled: true,
-                  enabled: enabled,
-                  onTap: () {
-                    onNewChat?.call();
-                    store.startNew();
-                    // L6a: новый чат (если создан лениво) фиксирует
-                    // текущую активную модель как модель этого чата.
-                    final current = store.current;
-                    if (current != null) onChatOpening?.call(current);
-                    Navigator.pop(context);
-                    onOpened();
-                  },
-                ),
-                // L68/L70 (Tedd): галерея плиткой как «Новый чат» —
-                // тот же стиль и размер, сразу под ним, без подписи.
-                HistoryActionTile(
-                  containerKey: const Key('history_action_gallery'),
-                  icon: Icons.photo_library_outlined,
-                  title: 'Галерея',
-                  accent: p.accent,
-                  muted: p.muted,
-                  filled: true,
-                  enabled: enabled,
-                  onTap: () {
-                    final nav = Navigator.of(context);
-                    nav.pop();
-                    nav.push(
-                      MaterialPageRoute<void>(
-                        builder: (_) => const ArtifactsGalleryScreen(),
+                // Вечер 2026-12-31 (Tedd): «Новый чат» и «Галерея»
+                // компактными карточками в одном ряду, а не двумя
+                // медными плитами на всю ширину.
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: HistoryActionTile(
+                          containerKey: const Key('history_action_new'),
+                          icon: Icons.add,
+                          title: 'Новый чат',
+                          accent: p.accent,
+                          muted: p.muted,
+                          filled: true,
+                          enabled: enabled,
+                          onTap: () {
+                            onNewChat?.call();
+                            store.startNew();
+                            // L6a: новый чат (если создан лениво)
+                            // фиксирует текущую активную модель как
+                            // модель этого чата.
+                            final current = store.current;
+                            if (current != null) {
+                              onChatOpening?.call(current);
+                            }
+                            Navigator.pop(context);
+                            onOpened();
+                          },
+                        ),
                       ),
-                    );
-                  },
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: HistoryActionTile(
+                          containerKey:
+                              const Key('history_action_gallery'),
+                          icon: Icons.photo_library_outlined,
+                          title: 'Галерея',
+                          accent: p.accent,
+                          muted: p.muted,
+                          background: p.card,
+                          foreground: p.text,
+                          borderColor: p.border,
+                          enabled: enabled,
+                          onTap: () {
+                            final nav = Navigator.of(context);
+                            nav.pop();
+                            nav.push(
+                              MaterialPageRoute<void>(
+                                builder: (_) =>
+                                    const ArtifactsGalleryScreen(),
+                              ),
+                            );
+                          },
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                // Поиск по чатам (вечер 2026-12-31): по названию,
+                // живьём при вводе, сброс крестиком.
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 2),
+                  child: TextField(
+                    key: const ValueKey('history_chat_search'),
+                    controller: _search,
+                    onChanged: (_) => setState(() {}),
+                    style: TextStyle(color: p.text, fontSize: 15),
+                    decoration: InputDecoration(
+                      hintText: 'Поиск по чатам',
+                      hintStyle: TextStyle(color: p.muted),
+                      prefixIcon:
+                          Icon(Icons.search, size: 20, color: p.muted),
+                      suffixIcon: _search.text.isEmpty
+                          ? null
+                          : IconButton(
+                              tooltip: 'Сбросить поиск',
+                              icon: Icon(Icons.clear,
+                                  size: 20, color: p.muted),
+                              onPressed: () =>
+                                  setState(_search.clear),
+                            ),
+                      isDense: true,
+                      filled: true,
+                      fillColor: p.card,
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(14),
+                        borderSide: BorderSide(color: p.border),
+                      ),
+                      enabledBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(14),
+                        borderSide: BorderSide(color: p.border),
+                      ),
+                      focusedBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(14),
+                        borderSide: BorderSide(color: p.accent),
+                      ),
+                    ),
+                  ),
                 ),
                 const SizedBox(height: 6),
                 Expanded(
-                  child: store.chats.isEmpty
-                      ? Center(
+                  child: Builder(
+                    builder: (context) {
+                      final query = _search.text.trim().toLowerCase();
+                      final visible = query.isEmpty
+                          ? store.chats
+                          : store.chats
+                              .where((c) =>
+                                  c.title.toLowerCase().contains(query))
+                              .toList();
+                      if (visible.isEmpty) {
+                        return Center(
                           child: Text(
-                            'Пока пусто',
+                            query.isEmpty
+                                ? 'Пока пусто'
+                                : 'Ничего не нашлось',
                             style: TextStyle(color: p.muted),
                           ),
-                        )
-                      : HistoryChatList(
-                          chats: store.chats,
+                        );
+                      }
+                      return HistoryChatList(
+                          chats: visible,
                           currentChat: store.current,
                           enabled: enabled,
                           generatingChatIds: generatingChatIds,
@@ -519,7 +638,9 @@ class HistoryDrawer extends StatelessWidget {
                             onOpened();
                           },
                           onDelete: (c) => store.delete(c),
-                        ),
+                      );
+                    },
+                  ),
                 ),
               ],
             );

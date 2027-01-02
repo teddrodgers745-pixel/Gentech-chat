@@ -7,6 +7,7 @@ import '../core/catalog/model_catalog_store.dart';
 import '../core/generation/model_type_override_store.dart';
 import '../core/models/model_identity.dart';
 import '../theme.dart';
+import '../widgets/model_header_pill.dart';
 
 /// Шторка «Быстрый доступ»: список моделей из пресетов и общих настроек
 /// и секция «Тип модели» — ручной override типа активной модели
@@ -132,13 +133,12 @@ class _QuickAccessSheetState extends State<QuickAccessSheet> {
                       // Вход в полный каталог моделей; быстрый выбор
                       // ниже сохраняется как был.
                       ListTile(
-                        dense: true,
                         leading: Icon(Icons.menu_book_outlined,
-                            size: 20, color: p.accent),
+                            size: 22, color: p.accent),
                         title: Text(
                           'Каталог моделей',
                           style: TextStyle(
-                            fontSize: 14,
+                            fontSize: 16,
                             fontWeight: FontWeight.w600,
                             color: p.text,
                           ),
@@ -147,7 +147,7 @@ class _QuickAccessSheetState extends State<QuickAccessSheet> {
                           'Все модели провайдеров: поиск, фильтры, цены',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: TextStyle(fontSize: 12, color: p.muted),
+                          style: TextStyle(fontSize: 13, color: p.muted),
                         ),
                         trailing: Icon(Icons.chevron_right,
                             size: 20, color: p.muted),
@@ -168,41 +168,59 @@ class _QuickAccessSheetState extends State<QuickAccessSheet> {
                         )
                       else
                         for (final entry in entries)
-                          ListTile(
-                            dense: true,
-                            title: Text(
-                              entry.identity.modelId.replaceFirst(
-                                RegExp(r'^models/', caseSensitive: false),
-                                '',
-                              ),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 14,
-                                color: p.text,
-                                fontFamily: 'JetBrains Mono',
-                                fontFamilyFallback: const ['monospace'],
-                              ),
-                            ),
-                            // Подпись подключения — только когда
-                            // одна строка модели встречается у
-                            // разных провайдеров и записи иначе не
-                            // различить; раскладка прежняя.
-                            subtitle: duplicatedModels
-                                    .contains(entry.identity.modelId)
-                                ? Text(
-                                    entry.label,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                        fontSize: 12, color: p.muted),
-                                  )
-                                : null,
-                            trailing: entry.isCurrent(
-                                    currentIdentity, activePresetId)
-                                ? Icon(Icons.check, size: 18, color: p.accent)
-                                : null,
-                            onTap: () => _pickEntry(entry),
+                          Builder(
+                            builder: (context) {
+                              // Вечер 2026-12-31 (Tedd): всё мелкое.
+                              // Человеческое имя модели и провайдер
+                              // целиком, крупно, а не технический id
+                              // моноширинным мелким шрифтом.
+                              final label = modelHeaderLabel(
+                                modelId: entry.identity.modelId,
+                                providerId: entry.identity.providerId,
+                                entry: cachedCatalogEntryFor(
+                                      entry.identity.connectionId,
+                                      entry.identity.modelId,
+                                    ) ??
+                                    cachedCatalogEntryFor(
+                                      entry.identity.providerId,
+                                      entry.identity.modelId,
+                                    ),
+                              );
+                              final providerText = <String>[
+                                if (label.provider.isNotEmpty)
+                                  label.provider,
+                                if (duplicatedModels
+                                    .contains(entry.identity.modelId))
+                                  entry.label,
+                              ].join(' · ');
+                              return ListTile(
+                                title: Text(
+                                  label.name,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 16,
+                                    fontWeight: FontWeight.w600,
+                                    color: p.text,
+                                  ),
+                                ),
+                                subtitle: providerText.isEmpty
+                                    ? null
+                                    : Text(
+                                        providerText,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                            fontSize: 13, color: p.muted),
+                                      ),
+                                trailing: entry.isCurrent(
+                                        currentIdentity, activePresetId)
+                                    ? Icon(Icons.check,
+                                        size: 20, color: p.accent)
+                                    : null,
+                                onTap: () => _pickEntry(entry),
+                              );
+                            },
                           ),
                       _typeSection(p),
                       _streamSection(p),

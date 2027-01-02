@@ -101,30 +101,51 @@ List<CatalogBrowseItem> catalogItemsFromCache() {
           providerId: providerId,
           modelId: entry.id,
         ),
+        // Вечер 2026-12-31 (Tedd): «Своё подключение · сейчас
+        // недоступна» непонятно. Называем провайдера, где он
+        // известен, и честно говорим, что сделать.
         providerLabel: cid == 'global'
-            ? 'Своё подключение'
+            ? 'Подключение из настроек'
             : catalogProviderLabel(providerId),
-        connectionLabel: 'сейчас недоступна',
+        connectionLabel: 'подключите, чтобы выбрать',
         syncedAt: syncedAt,
       ));
     }
   }
-  // Дубли одной модели: та же модель того же провайдера из сохранённого
-  // списка или ручного подключения рядом с рабочим подключением только
-  // путает — человек не понимает, что выбирать. Оставляем рабочую
-  // запись; пресеты не трогаем (это осознанно разные подключения).
-  final selectableKeys = <String>{
+  return dedupeCatalogItems(items);
+}
+
+/// Дубли одной модели (вечер 2026-12-31, скриншот Tedd: Qwen3.7
+/// Flash дважды — недоступная запись из кэша «global» с
+/// providerId=custom и рабочая RouterAI с теми же ценами).
+/// Недоступный дубль рабочей модели убираем по modelId, даже если
+/// провайдер записи неизвестен; ручной дубль (global) рабочей
+/// OAuth-модели — тоже. Одна модель у двух РАБОЧИХ провайдеров
+/// (Polza и RouterAI) остаётся обеими записями: провайдер и цена
+/// на виду, выбор по полной идентичности. Пресеты не трогаем —
+/// это осознанно разные подключения.
+List<CatalogBrowseItem> dedupeCatalogItems(
+    List<CatalogBrowseItem> items) {
+  final selectableModelIds = <String>{
     for (final i in items)
       if (i.selectable && !i.identity.connectionId.startsWith('preset:'))
-        '${i.providerId}|${i.modelId}',
+        i.modelId,
   };
-  items.removeWhere((i) {
-    if (i.identity.connectionId.startsWith('preset:')) return false;
-    final key = '${i.providerId}|${i.modelId}';
-    if (!selectableKeys.contains(key)) return false;
-    // Недоступный дубль рабочей модели и ручной дубль OAuth-модели.
-    return !i.selectable || i.identity.connectionId == 'global';
-  });
+  return items.where((i) {
+    if (i.identity.connectionId.startsWith('preset:')) return true;
+    if (!selectableModelIds.contains(i.modelId)) return true;
+    if (!i.selectable) return false;
+    // Рабочий global-дубль: та же модель есть у OAuth-подключения.
+    if (i.identity.connectionId == 'global' &&
+        items.any((o) =>
+            o.selectable &&
+            o.modelId == i.modelId &&
+            o.identity.connectionId != 'global' &&
+            !o.identity.connectionId.startsWith('preset:'))) {
+      return false;
+    }
+    return true;
+  }).toList();
   return items;
 }
 
@@ -685,8 +706,13 @@ class _ModelCatalogScreenState extends State<ModelCatalogScreen> {
     bool withReasons = false,
   }) {
     final current = activeModelIdentity();
-    final isCurrent = current.providerId == item.providerId &&
-        current.modelId == item.modelId;
+    // Текущая — по полной идентичности; пресет с той же моделью не
+    // помечается текущей из-за совпадения провайдера и id.
+    final isCurrent = current.key == item.key ||
+        (current.providerId == item.providerId &&
+            current.modelId == item.modelId &&
+            !current.connectionId.startsWith('preset:') &&
+            !item.identity.connectionId.startsWith('preset:'));
     final price = priceLabel(item.entry);
     final facts = item.facts;
     final factChips = <String>[
@@ -766,10 +792,11 @@ class _ModelCatalogScreenState extends State<ModelCatalogScreen> {
             Padding(
               padding: const EdgeInsets.only(top: 4),
               child: Text(
+                // Вечер 2026-12-31: причина целиком, с переносом,
+                // а не «хорошо работает с р…».
                 'Рекомендуем: ${reasons.first}',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(color: p.muted, fontSize: 12, height: 1.3),
+                maxLines: 2,
+                style: TextStyle(color: p.muted, fontSize: 12.5, height: 1.3),
               ),
             ),
         ],

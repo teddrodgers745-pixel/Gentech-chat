@@ -1007,33 +1007,39 @@ class ProviderCatalogService extends ChangeNotifier {
       m,
       if (topProvider != null) topProvider,
     ];
+    // Стороны независимо из всех мест (вечер 2026-12-31): вход из
+    // корня не должен терять выход из top_provider и наоборот.
+    double? perMillionIn;
+    double? perMillionOut;
+    String? perMillionCurrency;
     for (final spot in spots) {
       final pricing = _asMap(spot['pricing']);
-      final inM = _asDouble(_pick(spot, const <String>[
-        'prompt_per_million', 'input_per_million',
-        'prompt_per_1m', 'input_per_1m',
-      ])) ??
+      perMillionIn ??= _asDouble(_pick(spot, const <String>[
+            'prompt_per_million', 'input_per_million',
+            'prompt_per_1m', 'input_per_1m',
+          ])) ??
           (pricing == null
               ? null
               : _asDouble(_pick(pricing, const <String>[
                   'prompt_per_million', 'input_per_million',
                   'prompt_per_1m', 'input_per_1m',
                 ])));
-      final outM = _asDouble(_pick(spot, const <String>[
-        'completion_per_million', 'output_per_million',
-        'completion_per_1m', 'output_per_1m',
-      ])) ??
+      perMillionOut ??= _asDouble(_pick(spot, const <String>[
+            'completion_per_million', 'output_per_million',
+            'completion_per_1m', 'output_per_1m',
+          ])) ??
           (pricing == null
               ? null
               : _asDouble(_pick(pricing, const <String>[
                   'completion_per_million', 'output_per_million',
                   'completion_per_1m', 'output_per_1m',
                 ])));
-      if (inM != null || outM != null) {
-        final cur = _asString(_pick(spot, const ['currency'])) ??
-            (pricing == null ? null : _asString(pricing['currency']));
-        return (inM, outM, cur);
-      }
+      perMillionCurrency ??=
+          _asString(_pick(spot, const ['currency'])) ??
+              (pricing == null ? null : _asString(pricing['currency']));
+    }
+    if (perMillionIn != null && perMillionOut != null) {
+      return (perMillionIn, perMillionOut, perMillionCurrency);
     }
     for (final spot in spots) {
       final pricing = _asMap(spot['pricing']);
@@ -1063,10 +1069,12 @@ class ProviderCatalogService extends ChangeNotifier {
         final priceIn = side(inTok, const <String>['prompt', 'input']);
         final priceOut =
             side(outTok, const <String>['completion', 'output']);
-        if (priceIn == null && priceOut == null) continue;
+        final mergedIn = perMillionIn ?? priceIn;
+        final mergedOut = perMillionOut ?? priceOut;
+        if (mergedIn == null && mergedOut == null) continue;
         return (
-          priceIn,
-          priceOut,
+          mergedIn,
+          mergedOut,
           _asString(pricing['currency']) ??
               _asString(spot['currency']) ??
               'RUB',
@@ -1074,7 +1082,14 @@ class ProviderCatalogService extends ChangeNotifier {
       }
       double? s(double? v) =>
           v == null ? null : (v < 0.01 ? v * 1000000 : v);
-      return (s(inTok), s(outTok), _asString(pricing['currency']) ?? 'USD');
+      return (
+        perMillionIn ?? s(inTok),
+        perMillionOut ?? s(outTok),
+        perMillionCurrency ?? _asString(pricing['currency']) ?? 'USD',
+      );
+    }
+    if (perMillionIn != null || perMillionOut != null) {
+      return (perMillionIn, perMillionOut, perMillionCurrency);
     }
     return (null, null, null);
   }

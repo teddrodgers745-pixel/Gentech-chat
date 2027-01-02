@@ -151,7 +151,9 @@ void main() {
       final newChat =
           tester.getTopLeft(find.byKey(const Key('history_action_new')));
       final chatRow = tester.getTopLeft(find.text('Чат'));
-      expect(gallery.dy, greaterThan(newChat.dy));
+      // Вечер 2026-12-31: карточки в одном ряду рядом.
+      expect(gallery.dy, closeTo(newChat.dy, 0.01));
+      expect(gallery.dx, greaterThan(newChat.dx));
       expect(gallery.dy, lessThan(chatRow.dy),
           reason: 'галерея над списком чатов, а не внизу меню');
     });
@@ -199,7 +201,9 @@ void main() {
           ),
         );
         final fg = button.style?.foregroundColor?.resolve(<WidgetState>{});
-        expect(fg, p.text,
+        // Вечер 2026-12-31: нейтральный серый/белый без тёплого
+        // оттенка p.text.
+        expect(fg, icon == Icons.add_rounded ? p.neutralStrong : p.neutralIcon,
             reason: 'иконка $icon нейтральная, не медная/жёлтая');
         expect(fg, isNot(p.accent));
       }

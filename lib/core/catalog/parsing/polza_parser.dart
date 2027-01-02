@@ -420,45 +420,54 @@ abstract final class PolzaParser {
       m,
       if (topProvider != null) topProvider,
     ];
-    // 1) Явные цены за миллион токенов.
+    // Стороны собираются независимо из всех мест записи (корень и
+    // top_provider, явные цены за миллион и цены за токен): раньше
+    // ранний return терял выход, если вход нашёлся в другом месте
+    // (вечер 2026-12-31: «цена за выход не везде»).
+    double? priceIn;
+    double? priceOut;
+    String? currency;
     for (final spot in spots) {
       final pricing = asMap(spot['pricing']);
-      final inM = asDouble(pick(spot, const <String>[
-        'prompt_per_million', 'input_per_million',
-        'prompt_per_1m', 'input_per_1m',
-      ])) ??
+      priceIn ??= asDouble(pick(spot, const <String>[
+            'prompt_per_million', 'input_per_million',
+            'prompt_per_1m', 'input_per_1m',
+          ])) ??
           (pricing == null
               ? null
               : asDouble(pick(pricing, const <String>[
                   'prompt_per_million', 'input_per_million',
                   'prompt_per_1m', 'input_per_1m',
                 ])));
-      final outM = asDouble(pick(spot, const <String>[
-        'completion_per_million', 'output_per_million',
-        'completion_per_1m', 'output_per_1m',
-      ])) ??
+      priceOut ??= asDouble(pick(spot, const <String>[
+            'completion_per_million', 'output_per_million',
+            'completion_per_1m', 'output_per_1m',
+          ])) ??
           (pricing == null
               ? null
               : asDouble(pick(pricing, const <String>[
                   'completion_per_million', 'output_per_million',
                   'completion_per_1m', 'output_per_1m',
                 ])));
-      if (inM != null || outM != null) {
-        final cur = asStr(pick(spot, const <String>['currency'])) ??
-            (pricing == null ? null : asStr(pricing['currency']));
-        return (inM, outM, cur);
+      currency ??= asStr(pick(spot, const <String>['currency'])) ??
+          (pricing == null ? null : asStr(pricing['currency']));
+    }
+    if (priceIn == null || priceOut == null) {
+      // Цены за один токен — переводятся в цену за миллион.
+      for (final spot in spots) {
+        final pricing = asMap(spot['pricing']);
+        if (pricing == null) continue;
+        double? scale(double? v) =>
+            v == null ? null : (v < 0.01 ? v * 1000000 : v);
+        priceIn ??=
+            scale(asDouble(pricing['prompt'] ?? pricing['input']));
+        priceOut ??= scale(
+            asDouble(pricing['completion'] ?? pricing['output']));
+        currency ??= asStr(pricing['currency']);
       }
     }
-    // 2) Цены за один токен — переводятся в цену за миллион.
-    for (final spot in spots) {
-      final pricing = asMap(spot['pricing']);
-      if (pricing == null) continue;
-      final inTok = asDouble(pricing['prompt'] ?? pricing['input']);
-      final outTok = asDouble(pricing['completion'] ?? pricing['output']);
-      if (inTok == null && outTok == null) continue;
-      double? scale(double? v) =>
-          v == null ? null : (v < 0.01 ? v * 1000000 : v);
-      return (scale(inTok), scale(outTok), asStr(pricing['currency']) ?? 'USD');
+    if (priceIn != null || priceOut != null) {
+      return (priceIn, priceOut, currency ?? 'USD');
     }
     return (null, null, null);
   }

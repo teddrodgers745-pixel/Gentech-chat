@@ -6105,7 +6105,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
         final p = settings.palette;
         return Scaffold(
           appBar: AppBar(
-            toolbarHeight: 76,
+            toolbarHeight: 86,
             // U1-chat-pinch: собственная кнопка шторки — щипок сбрасывается
             // ДО открытия HistoryDrawer, состояние жеста не переживает
             // переход экрана. Builder нужен, чтобы Scaffold.of(ctx)
@@ -6129,7 +6129,7 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
-                    fontSize: 17,
+                    fontSize: 19,
                     fontWeight: FontWeight.w600,
                   ),
                 ),

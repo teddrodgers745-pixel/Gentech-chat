@@ -347,11 +347,15 @@ String? priceLabel(CatalogEntry entry) {
   final zeroTokens =
       tokenPrices.isNotEmpty && tokenPrices.every((v) => v == 0);
   if (tokenPrices.isNotEmpty && !(zeroTokens && (isMedia || entry.mediaPrice != null))) {
+    // Одна сторона без другой не молчит: где каталог цену не дал —
+    // честное «нет данных», а не пропавший выход (вечер 2026-12-31).
     final parts = <String>[
-      if (entry.priceIn != null)
-        'вход ${_money(entry.priceIn!, currency)}',
-      if (entry.priceOut != null)
-        'выход ${_money(entry.priceOut!, currency)}',
+      entry.priceIn != null
+          ? 'вход ${_money(entry.priceIn!, currency)}'
+          : 'вход: нет данных',
+      entry.priceOut != null
+          ? 'выход ${_money(entry.priceOut!, currency)}'
+          : 'выход: нет данных',
     ];
     return '${parts.join(' · ')} / 1M токенов';
   }

@@ -116,7 +116,7 @@ class ModelHeaderPill extends StatelessWidget {
           borderRadius: BorderRadius.circular(20),
           onTap: onTap,
           child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
             decoration: BoxDecoration(
               color: p.accent.withValues(alpha: 0.12),
               borderRadius: BorderRadius.circular(20),
@@ -125,7 +125,7 @@ class ModelHeaderPill extends StatelessWidget {
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Icon(Icons.auto_awesome, size: 14, color: p.accent),
+                Icon(Icons.auto_awesome, size: 17, color: p.accent),
                 const SizedBox(width: 5),
                 // L66-heal1 (#1103): имя и провайдер — один rich-текст
                 // в одном Flexible: два Flexible с разделителем
@@ -154,7 +154,7 @@ class ModelHeaderPill extends StatelessWidget {
                     softWrap: false,
                     style: fontStyle(
                       settings.bodyFont,
-                      size: 12.5,
+                      size: 15,
                       height: 1.2,
                       weight: FontWeight.w600,
                       color: p.accent,
@@ -163,7 +163,7 @@ class ModelHeaderPill extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(width: 4),
-                Icon(Icons.expand_more, size: 15, color: p.accent),
+                Icon(Icons.expand_more, size: 18, color: p.accent),
               ],
             ),
           ),

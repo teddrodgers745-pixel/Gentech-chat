@@ -160,13 +160,22 @@ void main() {
     // Заливка сплошная (медь), а не прозрачный акцент.
     expect(d.color!.toARGB32() >> 24, 255);
 
-    // Галерея — плитка как «Новый чат» (L68/L70): та же медная
-    // заливка и тот же размер, без подписи под названием.
+    // Вечер 2026-12-31 (Tedd): галерея — нейтральная карточка
+    // рядом с медным «Новым чатом», не вторая медная плита; размер
+    // тот же, подписи под названием нет.
     expect(find.byKey(const Key('history_action_gallery')), findsOneWidget);
     final Container galleryBox = tester
         .widget<Container>(find.byKey(const Key('history_action_gallery')));
     final gd = galleryBox.decoration! as BoxDecoration;
-    expect(gd.color, d.color);
+    expect(gd.color, isNot(d.color));
+    expect(gd.border, isNotNull);
+    expect(
+      tester.getTopLeft(find.byKey(const Key('history_action_gallery'))).dy,
+      closeTo(
+          tester.getTopLeft(find.byKey(const Key('history_action_new'))).dy,
+          0.01),
+      reason: 'карточки в одном ряду',
+    );
     expect(
       tester.getSize(find.byKey(const Key('history_action_gallery'))),
       tester.getSize(find.byKey(const Key('history_action_new'))),
@@ -216,10 +225,11 @@ void main() {
     final chatIcon = find.byKey(const Key('chat_icon_axis'));
     expect(tester.widget<Icon>(actionIcon).size, 24);
     expect(tester.widget<Icon>(chatIcon).size, 24);
-    // Одна вертикальная ось: левые края иконок совпадают.
+    // Вечер 2026-12-31: карточка-действие, иконка по центру над
+    // подписью (прежняя ось со строками чатов больше не нужна).
     expect(
-      tester.getTopLeft(actionIcon).dx,
-      tester.getTopLeft(chatIcon).dx,
+      tester.getCenter(actionIcon).dx,
+      closeTo(tester.getCenter(find.byType(HistoryActionTile)).dx, 0.01),
     );
   });
 }

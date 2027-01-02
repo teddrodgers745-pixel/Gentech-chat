@@ -391,28 +391,65 @@ class _TextChatInputState extends State<TextChatInput> {
                     builder: (context, constraints) {
                       final widths =
                           _capsuleWidths(context, constraints.maxWidth);
+                      final reasoningCapsule = SizedBox(
+                        key: const ValueKey(
+                            'composer_reasoning_capsule'),
+                        width: widths.$1,
+                        child: _reasoningCapsule(),
+                      );
+                      final searchCapsule = SizedBox(
+                        key: const ValueKey('composer_search_capsule'),
+                        width: widths.$2,
+                        child: _searchCapsule(p),
+                      );
+                      final rightGroup = <Widget>[
+                        if (widget.config.supportsAttachments) ...[
+                          _attachButton(p),
+                          const SizedBox(width: 4),
+                        ],
+                        _sendButton(p),
+                      ];
+                      if (widths.$3) {
+                        // Узкий экран (320px) или длинная подпись
+                        // «Встроенный поиск»: капсулы целиком в
+                        // первом ряду, скрепка и отправка — вторым
+                        // рядом справа внутри поля. Ничего не
+                        // обрезается в «По…».
+                        return Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Row(
+                              children: [
+                                _toolsButton(p),
+                                const SizedBox(width: 4),
+                                reasoningCapsule,
+                                const SizedBox(width: 6),
+                                searchCapsule,
+                                const Spacer(),
+                              ],
+                            ),
+                            const SizedBox(height: 6),
+                            Row(
+                              children: [
+                                const Spacer(),
+                                ...rightGroup,
+                              ],
+                            ),
+                          ],
+                        );
+                      }
+                      // Spacer МЕЖДУ капсулами: поиск, скрепка и
+                      // отправка закреплены у правого края, смена
+                      // уровня соседей не двигает.
                       return Row(
                         children: [
                           _toolsButton(p),
                           const SizedBox(width: 4),
-                          SizedBox(
-                            key: const ValueKey(
-                                'composer_reasoning_capsule'),
-                            width: widths.$1,
-                            child: _reasoningCapsule(),
-                          ),
-                          const SizedBox(width: 8),
-                          SizedBox(
-                            key: const ValueKey('composer_search_capsule'),
-                            width: widths.$2,
-                            child: _searchCapsule(p),
-                          ),
+                          reasoningCapsule,
                           const Spacer(),
-                          if (widget.config.supportsAttachments) ...[
-                            _attachButton(p),
-                            const SizedBox(width: 4),
-                          ],
-                          _sendButton(p),
+                          searchCapsule,
+                          const SizedBox(width: 6),
+                          ...rightGroup,
                         ],
                       );
                     },
@@ -432,15 +469,13 @@ class _TextChatInputState extends State<TextChatInput> {
       key: const ValueKey('chat_tools_plus'),
       tooltip: 'Инструменты',
       padding: EdgeInsets.zero,
-      constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+      constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
       style: IconButton.styleFrom(
         tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-        // L68 (Tedd): плюс и скрепка белые / нейтральный серый
-        // металлик, не медные и не жёлтые. p.text — белый на
-        // тёмной теме и графит на светлой; подложка — тот же
-        // нейтральный тон с малой альфой.
-        backgroundColor: p.text.withValues(alpha: 0.08),
-        foregroundColor: p.text,
+        // Вечер 2026-12-31 (Tedd): плюс нейтральный — белый на
+        // тёмной, графит на светлой, без тёплого оттенка p.text.
+        backgroundColor: p.neutralStrong.withValues(alpha: 0.08),
+        foregroundColor: p.neutralStrong,
         shape: const CircleBorder(),
       ),
       visualDensity: VisualDensity.compact,
@@ -882,17 +917,20 @@ class _TextChatInputState extends State<TextChatInput> {
   /// Если обе не влезают рядом с плюсом, скрепкой и отправкой,
   /// ужимаются поровну: текст уходит в ellipsis, ряд
   /// целиком остаётся внутри поля (фикс L62 не ломается).
-  (double, double) _capsuleWidths(BuildContext context, double maxWidth) {
+  /// (ширина размышлений, ширина поиска, нужен ли второй ряд).
+  /// Капсулы крупные, как на старом скриншоте Tedd: высота 44,
+  /// шрифт 14. Обе подписи целиком: если в один ряд рядом с
+  /// плюсом, скрепкой и отправкой не влезают — второй ряд, а не
+  /// ellipsis («По…» был дефектом #1116).
+  (double, double, bool) _capsuleWidths(
+      BuildContext context, double maxWidth) {
     double textWidth(String label) {
-      // Меряем тем же шрифтом, что рисуется (тема — Literata, шире
-      // системного): иначе «Medium» обрезался в «Medi…» при формально
-      // достаточной ширине.
       final base = DefaultTextStyle.of(context).style;
       final painter = TextPainter(
         text: TextSpan(
           text: label,
           style: base.copyWith(
-            fontSize: 13,
+            fontSize: 14,
             height: 1.2,
             fontWeight: FontWeight.w700,
           ),
@@ -913,54 +951,51 @@ class _TextChatInputState extends State<TextChatInput> {
           formatReasoningLabel(id),
       ];
     }
-    // Иконка 24 + зазор 6 + padding 12*2 + обводка 2 + запас 8.
-    var reasoning = 24.0 + 6 + 24 + 10;
+    // Иконка 20 + зазор 5 + padding 10*2 + обводка 2 + запас 3.
+    const chrome = 20.0 + 5 + 20 + 2 + 3;
+    var reasoning = chrome;
     for (final label in reasoningLabels) {
-      final w = textWidth(label) + 24 + 6 + 24 + 10;
+      final w = textWidth(label) + chrome;
       if (w > reasoning) reasoning = w;
     }
-    // Иконка поиска 20 + зазор 6 + padding 14*2 + обводка 2 + запас 2.
     final searchLabel =
         widget.capabilities.supportsNativeSearch ? 'Встроенный поиск' : 'Поиск';
-    var search = textWidth(searchLabel) + 20 + 6 + 28 + 4;
+    final search = textWidth(searchLabel) + chrome;
 
-    // Плюс 34 + 4, зазоры 8 + 8, скрепка 34 + 4, отправка 48.
-    final fixed = 34 + 4 + 8 + 8 + 48 +
-        (widget.config.supportsAttachments ? 34 + 4 : 0);
+    // Плюс 30 + 4, зазор перед скрепкой 6, скрепка 30 + 4,
+    // отправка 48, минимальный Spacer 6.
+    final fixed = 30 + 4 + 6 + 48 + 6 +
+        (widget.config.supportsAttachments ? 30 + 4 : 0);
     final available = maxWidth - fixed;
-    if (available <= 0) return (0, 0);
-    final total = reasoning + search;
-    if (total > available) {
-      // Уровень размышлений не обрезается никогда («Medium» целиком):
-      // капсула размышлений получает свою полную ширину первой,
-      // поиску достаётся остаток (его подпись ужимается первой).
-      // Ширина при этом по-прежнему одна на все уровни модели —
-      // соседи при смене уровня не двигаются.
-      // Поиску — минимум под иконку и отступы (56), иначе его
-      // внутренний ряд переполняется на узком экране.
-      const searchMin = 56.0;
-      if (available <= searchMin) {
-        reasoning = available;
-        search = 0;
-      } else {
-        if (reasoning > available - searchMin) {
-          reasoning = available - searchMin;
-        }
-        search = available - reasoning;
+    final twoRows = reasoning + search > available;
+    if (twoRows) {
+      // В двух рядах капсулам доступна ширина без скрепки/отправки:
+      // плюс 30 + 4 + зазор 6. Если и туда не влезают (экран уже
+      // 320 или крупный системный шрифт) — ужимаются поровну, текст
+      // масштабируется FittedBox-ом целиком, без ellipsis.
+      final rowAvailable = maxWidth - 30 - 4 - 6;
+      final total = reasoning + search;
+      if (total > rowAvailable && total > 0) {
+        final scale = rowAvailable / total;
+        return (reasoning * scale, search * scale, true);
       }
     }
-    return (reasoning, search);
+    return (reasoning, search, twoRows);
   }
 
   Widget _attachButton(Palette p) {
     return IconButton(
+      key: const ValueKey('composer_attach'),
       tooltip: 'Прикрепить файл',
       padding: EdgeInsets.zero,
-      constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+      constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
       style: IconButton.styleFrom(
         tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-        backgroundColor: p.text.withValues(alpha: 0.08),
-        foregroundColor: p.text,
+        // Вечер 2026-12-31 (Tedd): скрепка нейтральная серая/
+        // металлическая, как на старом скриншоте, без жёлтого и
+        // медного оттенка и без тёплого круга подложки.
+        backgroundColor: Colors.transparent,
+        foregroundColor: p.neutralIcon,
         shape: const CircleBorder(),
       ),
       visualDensity: VisualDensity.compact,
@@ -1015,9 +1050,9 @@ class _TextChatInputState extends State<TextChatInput> {
       _ => level.icon,
     };
     return SizedBox(
-      width: 24,
-      height: 24,
-      child: Center(child: Icon(icon, size: 24, color: levelColor)),
+      width: 20,
+      height: 20,
+      child: Center(child: Icon(icon, size: 20, color: levelColor)),
     );
   }
 
@@ -1037,9 +1072,9 @@ class _TextChatInputState extends State<TextChatInput> {
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 180),
           curve: Curves.easeOutCubic,
-          height: 36,
+          height: 44,
           alignment: Alignment.center,
-          padding: const EdgeInsets.symmetric(horizontal: 12),
+          padding: const EdgeInsets.symmetric(horizontal: 10),
           decoration: BoxDecoration(
             color: const Color(0xFF3A3733).withValues(alpha: 0.25),
             borderRadius: BorderRadius.circular(_radius),
@@ -1051,21 +1086,25 @@ class _TextChatInputState extends State<TextChatInput> {
             children: [
               Icon(
                 Icons.psychology_outlined,
-                size: 24,
+                size: 20,
                 color: Colors.grey,
               ),
-              SizedBox(width: 6),
+              SizedBox(width: 5),
               Flexible(
-                child: Text(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: Text(
                 'Мышление',
                 maxLines: 1,
-                overflow: TextOverflow.ellipsis,
+                softWrap: false,
                 style: TextStyle(
-                  fontSize: 13,
+                  fontSize: 14,
                   height: 1.2,
                   fontWeight: FontWeight.w700,
                   color: Colors.grey,
                 ),
+                  ),
                 ),
               ),
             ],
@@ -1100,9 +1139,9 @@ class _TextChatInputState extends State<TextChatInput> {
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 180),
           curve: Curves.easeOutCubic,
-          height: 36,
+          height: 44,
           alignment: Alignment.center,
-          padding: const EdgeInsets.symmetric(horizontal: 12),
+          padding: const EdgeInsets.symmetric(horizontal: 10),
           decoration: BoxDecoration(
             color: fill,
             borderRadius: BorderRadius.circular(_radius),
@@ -1120,7 +1159,7 @@ class _TextChatInputState extends State<TextChatInput> {
             crossAxisAlignment: CrossAxisAlignment.center,
             children: [
               leading,
-              const SizedBox(width: 6),
+              const SizedBox(width: 5),
               Flexible(
                 child: FittedBox(
                   fit: BoxFit.scaleDown,
@@ -1128,8 +1167,9 @@ class _TextChatInputState extends State<TextChatInput> {
                   child: Text(
                 label,
                 maxLines: 1,
+                softWrap: false,
                 style: TextStyle(
-                  fontSize: 13,
+                  fontSize: 14,
                   height: 1.2,
                   fontWeight: FontWeight.w700,
                   color: levelColor,
@@ -1179,8 +1219,8 @@ class _TextChatInputState extends State<TextChatInput> {
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 160),
         curve: Curves.easeOut,
-        height: 36,
-        padding: const EdgeInsets.symmetric(horizontal: 14),
+        height: 44,
+        padding: const EdgeInsets.symmetric(horizontal: 10),
         alignment: Alignment.center,
         decoration: BoxDecoration(
           color: fill,
@@ -1196,18 +1236,22 @@ class _TextChatInputState extends State<TextChatInput> {
               height: 20,
               colorFilter: ColorFilter.mode(content, BlendMode.srcIn),
             ),
-            const SizedBox(width: 6),
+            const SizedBox(width: 5),
             Flexible(
-              child: Text(
-              nativeSupported ? 'Встроенный поиск' : 'Поиск',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 13,
-                height: 1.2,
-                fontWeight: FontWeight.w700,
-                color: content,
-              ),
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  nativeSupported ? 'Встроенный поиск' : 'Поиск',
+                  maxLines: 1,
+                  softWrap: false,
+                  style: TextStyle(
+                    fontSize: 14,
+                    height: 1.2,
+                    fontWeight: FontWeight.w700,
+                    color: content,
+                  ),
+                ),
               ),
             ),
           ],
