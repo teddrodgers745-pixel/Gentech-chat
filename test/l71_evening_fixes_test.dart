@@ -11,7 +11,6 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:gentech_chat/app_state.dart';
-import 'package:gentech_chat/core/catalog/catalog_entry.dart';
 import 'package:gentech_chat/core/catalog/model_catalog_browse.dart';
 import 'package:gentech_chat/core/catalog/model_catalog_store.dart';
 import 'package:gentech_chat/core/catalog/parsing/polza_parser.dart';

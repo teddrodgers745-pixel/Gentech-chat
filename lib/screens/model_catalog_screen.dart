@@ -146,7 +146,6 @@ List<CatalogBrowseItem> dedupeCatalogItems(
     }
     return true;
   }).toList();
-  return items;
 }
 
 /// Выбор модели каталога. Возвращает null при успехе либо честный текст
